@@ -36,7 +36,7 @@ const warOnly = computed(() => catalog.value?.operation_mode === "deploy_war");
 const switchMode = computed(() => catalog.value?.operation_mode === "switch_version");
 const selectWar = computed(() => warOnly.value || switchMode.value);
 const selectedWar = computed(() => catalog.value?.wars?.find(item => item.id === warId.value));
-const currentStatus = computed(() => current.value?.status ?? (!catalog.value
+const currentStatus = computed(() => catalog.value && !catalog.value.enabled ? "MANAGER DISABLED" : current.value?.status ?? (!catalog.value
   ? (loading.value ? "LOADING" : "CONFIGURATION UNAVAILABLE")
   : (switchMode.value ? "NO RECORDED SWITCH" : warOnly.value ? "NO RECORDED DEPLOYMENT" : "NOT PREPARED")));
 const databases = computed(() => catalog.value?.databases.filter(item => item.schema === (switchMode.value ? selectedWar.value?.schema : bundle.value?.databaseSchema)) ?? []);
@@ -209,7 +209,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       </div>
       <p v-if="current?.operation_mode === 'deploy_war'" class="mb-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-900">{{ current.status === 'DEPLOYED' ? `WAR copied to ${current.destination}.` : 'WAR deployment status is uncertain; check the run log and destination file.' }} Application reload/restart is controlled by the existing Tomcat setup. Application health and database schema were not checked.</p>
       <p v-if="current?.operation_mode === 'switch_version' && current.schema_verified === false" class="mb-4 rounded-lg bg-neutral-50 p-3 text-sm text-neutral-700">Database compatibility is based on catalog manifests. The schema-version query was skipped because it was not configured.</p>
-      <dl v-if="current" class="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+      <dl v-if="current && catalog?.enabled" class="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <div><dt class="text-neutral-500">ConTrack version</dt><dd class="mt-1 font-medium">{{ current.display_name || 'Unknown' }}</dd></div>
         <div><dt class="text-neutral-500">WAR</dt><dd class="mt-1 break-all">{{ current.war || '—' }}</dd></div>
         <template v-if="current.operation_mode !== 'deploy_war'">
@@ -219,6 +219,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
           <div><dt class="text-neutral-500">Last successful health check</dt><dd class="mt-1">{{ date(current.checked_at) }}</dd></div>
         </template>
       </dl>
+      <p v-else-if="catalog && !catalog.enabled" class="text-sm text-amber-800">Environment Manager is disabled in the running backend. Saved environment state and history are not loaded. Restore the configured deployment to access them.</p>
       <p v-else-if="!catalog" class="text-sm text-neutral-500">{{ loading ? 'Loading deployment configuration…' : 'Deployment configuration could not be loaded. Check the catalog error above.' }}</p>
       <p v-else-if="switchMode" class="text-sm text-neutral-500">No version switch has been recorded by this tool yet. Adding baseline files or rebuilding Docker does not switch the application. Select a ConTrack WAR and Database Profile below, then use Validate selection and Switch Version. Your existing Tomcat may already be running.</p>
       <p v-else class="text-sm text-neutral-500">{{ warOnly ? 'No WAR deployment has been recorded by this tool yet. Your existing Tomcat may already be running. Select a catalog WAR below and use Deploy WAR to record a deployment.' : 'No environment has been prepared yet.' }}</p>
@@ -283,7 +284,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
           <tbody><tr v-for="run in runs" :key="run.run_id" class="border-b border-neutral-100"><td class="whitespace-nowrap p-2">{{ date(run.created_at) }}</td><td class="p-2">{{ run.display_name }}</td><td class="p-2">{{ run.actor }}</td><td class="p-2"><span class="rounded-full px-2 py-1 text-xs" :class="statusClass(run.status)">{{ run.status }}</span></td><td class="p-2"><button class="whitespace-nowrap text-[#3E6AE1] underline" @click="viewRun(run.run_id)">View run</button></td></tr></tbody>
         </table>
       </div>
-      <p v-if="!runs.length" class="py-3 text-sm text-neutral-500">No preparation runs yet.</p>
+      <p v-if="!runs.length" class="py-3 text-sm text-neutral-500">{{ catalog && !catalog.enabled ? 'Saved history is not loaded while Environment Manager is disabled.' : 'No preparation runs yet.' }}</p>
       <div v-if="total > 10" class="mt-3 flex items-center justify-end gap-3 text-sm"><button :disabled="offset === 0 || historyLoading" class="disabled:opacity-40" @click="page(Math.max(0, offset - 10))">Previous</button><span>{{ offset + 1 }}–{{ Math.min(offset + 10, total) }} / {{ total }}</span><button :disabled="offset + 10 >= total || historyLoading" class="disabled:opacity-40" @click="page(offset + 10)">Next</button></div>
     </section>
 

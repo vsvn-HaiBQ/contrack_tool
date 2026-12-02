@@ -8,6 +8,8 @@ backend/contrack.db
 backend/.env
 contrack.db
 .env
+.env.contrack-switch.bak
+.contrack-env-*.tmp
 
 node_modules
 frontend/node_modules

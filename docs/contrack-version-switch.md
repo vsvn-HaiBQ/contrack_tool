@@ -196,24 +196,39 @@ Nếu SSH dùng port khác, thêm `-p PORT` vào ssh/ssh-keyscan và cấu hình
 ```bash
 cd /home/vsvndev/contrack_tool
 cp -n deploy/contrack-environments/config.switch-version.example.yaml \
-  /home/vsvndev/Contrack-Recreate/config/switch-version.yaml
-nano /home/vsvndev/Contrack-Recreate/config/switch-version.yaml
+  /home/vsvndev/Contrack-Recreate/config/environment.yaml
+nano /home/vsvndev/Contrack-Recreate/config/environment.yaml
 ```
 
 Điền `switch_version.ssh_host` cùng IP đã ghi vào `known_hosts`, `ssh_user: vsvndev`, port thật. Không chỉnh file `war-deploy.generated.yaml`; launcher WAR cũ có thể tạo lại file đó.
 
 ```bash
 CT_ENV_ROOT=/home/vsvndev/Contrack-Recreate/contrack-env \
-CT_ENV_CONFIG=/home/vsvndev/Contrack-Recreate/config/switch-version.yaml \
+CT_ENV_CONFIG=/home/vsvndev/Contrack-Recreate/config/environment.yaml \
 CT_SWITCH_SSH_DIR=/home/vsvndev/Contrack-Recreate/secrets/switch-ssh \
   bash deploy/contrack-environments/start-version-switch.sh
 ```
 
-Launcher build backend gốc (giữ các assets/local-server hiện có), thêm SSH client bằng image mở rộng và build frontend. Chỉ recreate backend/frontend; không xóa volume. Cuối cùng kiểm tra host runner, root, JDBC selector, kết nối PostgreSQL và số catalog. Không switch WAR/DB trong launcher.
+Launcher build trực tiếp backend/Dockerfile từ source hiện tại, bao gồm assets/local-server và SSH client qua build arg opt-in, rồi build frontend. Không phụ thuộc image `switch-base` tạo thủ công. Chỉ recreate backend/frontend; không xóa volume. Cuối cùng kiểm tra host runner, root, JDBC selector, kết nối PostgreSQL và số catalog. Không switch WAR/DB trong launcher.
 
 Backend và runner phải dùng cùng root/layout. Backend Docker mặc định chạy root, runner chạy vsvndev; khi bắt đầu run, tool chuyển ownership **các file state/lock và run mới** sang UID/GID của runner để giữ quyền private 0700/0600. Không chmod 777 và không đổi ownership toàn bộ Tomcat/catalog. Nếu backend chạy non-root, cần bố trí cùng UID/GID và quyền state tương thích.
 
-Không chạy lại `start-war-deploy.sh` hoặc `docker compose up` chỉ với base file sau khi đã bật luồng mới; các lệnh đó có thể đưa backend về cấu hình WAR-only hoặc bỏ mount. Khi cập nhật tool, chạy lại launcher `start-version-switch.sh` với cùng biến cấu hình.
+### Giữ cấu hình qua các lần cập nhật code
+
+Launcher mới lưu `CT_ENV_ROOT`, `CT_ENV_CONFIG`, `CT_SWITCH_SSH_DIR`, `COMPOSE_FILE` và `COMPOSE_PATH_SEPARATOR` vào `.env` local của contrack_tool. File này được Git/Docker build bỏ qua, nên cập nhật source không thay đường dẫn triển khai. Các biến khác được giữ nguyên; `.env` cũ được backup một lần vào `.env.contrack-switch.bak` (private, cũng được ignore). Không ghi mật khẩu SSH vào phần cấu hình do launcher quản lý.
+
+Mặc định ưu tiên file thật `Contrack-Recreate/config/environment.yaml`; nếu chưa có mới dùng tên cũ `switch-version.yaml`. Giá trị đã lưu được dùng lại khi không truyền biến shell. Có thể đổi đường dẫn bằng cách truyền CT_ENV_* rõ ràng khi chạy lại launcher.
+
+Sau lần chạy launcher mới đầu tiên, `docker compose up --build -d` thông thường từ thư mục contrack_tool sẽ tự nạp override Switch Version qua COMPOSE_FILE trong `.env`. `create-version.bat --deploy` cũng dùng cấu hình Compose này. Những override local khác được giữ, override chế độ cũ được thay bằng override switch, và override switch được đặt cuối để giữ mount/build args bắt buộc. Có thể chạy lại launcher không kèm biến mỗi lần update:
+
+```bash
+cd /home/vsvndev/contrack_tool
+bash deploy/contrack-environments/start-version-switch.sh
+```
+
+`--env-file`, `-f`, COMPOSE_FILE/CT_ENV_* export trong shell hoặc COMPOSE_ENV_FILES/COMPOSE_DISABLE_ENV_FILE có thể thay đổi cách Docker đọc `.env`; dùng chúng có chủ đích và giữ override/mount tương ứng. Không chạy `start-war-deploy.sh` để cập nhật một môi trường đang dùng switch_version. Không xóa `.env` khi đồng bộ source hoặc copy các file `.env` giữa Windows/Linux.
+
+Nếu backend bị recreate bằng Compose gốc mà không có cấu hình, `load_settings()` mặc định enabled=false: API trả current=null và history=[] mà không đọc dữ liệu đã lưu. Đây không chứng minh file history/DB bị xóa. Bản UI mới hiển thị MANAGER DISABLED để phân biệt với môi trường chưa từng chuẩn bị. Chạy launcher mới để nạp lại đúng root/config; không tạo/xóa version.yaml hoặc runs để chữa lỗi này.
 
 ## 6. Demo user trên giao diện
 

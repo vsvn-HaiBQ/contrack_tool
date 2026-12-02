@@ -1,3 +1,5 @@
+# Legacy manual wrapper. Compose now builds backend/Dockerfile with CONTRACK_SWITCH_SSH=true
+# so code updates never depend on a previously tagged switch-base image.
 ARG BASE_IMAGE=contrack-tool-backend:switch-base
 FROM ${BASE_IMAGE}
 USER root

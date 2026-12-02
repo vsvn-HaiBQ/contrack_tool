@@ -23,10 +23,12 @@ RUN npm run build --prefix frontend && node local-server/scripts/build.cjs
 FROM python:3.12-slim
 
 WORKDIR /app
+ARG CONTRACK_SWITCH_SSH=false
 
 COPY backend/requirements.txt ./requirements.txt
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
+    && if [ "$CONTRACK_SWITCH_SSH" = "true" ]; then apt-get install -y --no-install-recommends openssh-client sshpass; fi \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir -r requirements.txt
 

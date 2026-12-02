@@ -16,6 +16,8 @@ Contrack-Client-*-portable.exe
 contrack.db
 backend/contrack.db
 .env
+.env.contrack-switch.bak
+/.contrack-env-*.tmp
 backend/.env
 src_build
 build_output

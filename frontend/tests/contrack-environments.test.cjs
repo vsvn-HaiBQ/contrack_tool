@@ -118,6 +118,7 @@ test("validation does not prepare and changing selection invalidates its preview
 test("disabled manager prevents requests and keeps an empty catalog usable", async t => {
   const { state, calls } = mount(t, { catalog: async () => ({ enabled: false, busy: false, versions: [], databases: [], repositories: [], message: "Not configured" }) });
   await flush();
+  assert.equal(state.currentStatus.value, "MANAGER DISABLED");
   assert.equal(state.valid.value, false);
   await state.prepare();
   assert.equal(calls.length, 0);

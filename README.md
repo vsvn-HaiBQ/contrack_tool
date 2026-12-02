@@ -50,6 +50,8 @@ docker compose up --build
 
 The backend image builds the frontend and local-server release artifacts inside Docker, then copies them into the Python runtime image. A clean Linux server does not need a pre-existing `build_output` directory before running Docker Compose.
 
+For the Linux ConTrack Environment Manager, enable deployment once with `deploy/contrack-environments/start-version-switch.sh`. It saves the selected paths and Compose override in the project's git-ignored `.env`, so normal Compose rebuilds retain configuration and history mounts. See [persistent switch deployment](docs/contrack-version-switch.md#giữ-cấu-hình-qua-các-lần-cập-nhật-code). Explicit `-f`/`--env-file` or exported Compose variables can override that selection.
+
 Services:
 
 - Frontend: `http://localhost:8888`

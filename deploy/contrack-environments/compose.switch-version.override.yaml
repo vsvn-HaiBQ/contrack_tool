@@ -3,7 +3,9 @@ services:
   backend:
     build:
       context: .
-      dockerfile: deploy/contrack-environments/Dockerfile.switch-version
+      dockerfile: backend/Dockerfile
+      args:
+        CONTRACK_SWITCH_SSH: "true"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
