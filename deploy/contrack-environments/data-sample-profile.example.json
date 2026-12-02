@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "name": "Customer A - volume sample",
+  "schema_version": "5.2.0",
+  "tables": [
+    {
+      "schema": "public", "name": "projects", "rows": 1000,
+      "columns": { "name": { "kind": "text", "prefix": "Sample project " } }
+    },
+    {
+      "schema": "public", "name": "items", "rows": 100000,
+      "columns": { "name": { "kind": "text", "prefix": "Sample item " } },
+      "indexes": [
+        { "name": "sample_items_project_idx", "columns": ["project_id"], "unique": false, "method": "btree" }
+      ]
+    }
+  ]
+}

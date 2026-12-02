@@ -495,6 +495,8 @@ class HostRunner:
                 "schema_verification": "query" if self.schema_query else "manifest_only",
                 "parallel_deployments": [path.name for path in self.parallel_apps()],
                 "http_connector_ports": ports,
+                "data_samples_protocol": 1 if all((Path(__file__).parent / name).is_file()
+                                                  for name in ("sample_runner.py", "sample_profile.py")) else 0,
                 "uid": os.getuid() if hasattr(os, "getuid") else 0,
                 "gid": os.getgid() if hasattr(os, "getgid") else 0}
 
@@ -507,8 +509,14 @@ class HostRunner:
             if not is_locked(lock):
                 raise RunnerError("ORCHESTRATOR_NOT_LOCKED")
             directory = inside(inside(self.root, self.layout["runs"]), run_id)
+            sample_job = False
+            if not directory.exists():
+                directory = inside(inside(inside(self.root, self.layout["runs"]), "data-samples"), run_id)
+                sample_job = True
             request = json.loads((directory / "host-request.json").read_text(encoding="utf-8"))
             recipe, state = request["recipe"], request["state"]
+            if sample_job != (state.get("operation_mode") == "data_sample"):
+                raise RunnerError("INVALID_REQUEST")
             if state["run_id"] != run_id or not DB_NAME.fullmatch(state["working_database"]):
                 raise RunnerError("INVALID_REQUEST")
             if recipe["working_database"] != state["working_database"]:
@@ -516,6 +524,12 @@ class HostRunner:
             # An exclusive marker prevents replaying a stale SSH request, even after a crash.
             with (directory / "host-started").open("x") as marker:
                 marker.write(stamp())
+            if sample_job:
+                if __package__:
+                    from .sample_runner import SampleRunner
+                else:
+                    from sample_runner import SampleRunner
+                return SampleRunner(self).execute(directory, request, state)
             self._execute(directory, recipe, state)
             return {"ok": state["status"] == "READY", "code": (state.get("error") or {}).get("code", "HOST_OPERATION_FAILED")}
 

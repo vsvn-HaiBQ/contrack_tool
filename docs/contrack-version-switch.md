@@ -321,6 +321,10 @@ Riêng sửa JSON không cần rebuild image. Để dùng lệnh recovery mới,
 
 Rollback chỉ khôi phục các file triển khai và kết nối DB; không hoàn tác thao tác trên repository hoặc dịch vụ bên ngoài. Các DB cũ không bị migration trong luồng này. Candidate DB có thể đã có dữ liệu do app tạo trước khi health lỗi, nên được giữ lại.
 
+## Data samples sau khi switch
+
+Xem [luồng import thống kê, build DB tạm, validate và activate dataset](contrack-data-samples.md). Chức năng này giữ nguyên WAR và chỉ đổi JDBC khi Activate.
+
 ## Kiểm chứng trong source
 
 Unit tests chạy orchestration thực trên filesystem tạm, giả lập biên PostgreSQL/Tomcat: chọn schema, restore trước stop, checksum, backup/rollback, khóa sau mất SSH, và chỉnh JDBC XML/properties. Frontend tests kiểm tra chọn baseline tương thích, chặn click trùng và gọi đúng endpoint. Docker build/SSH/Tomcat/PostgreSQL thật phải được kiểm chứng trên server bằng các bước trên; không có truy cập server từ workspace Windows này.

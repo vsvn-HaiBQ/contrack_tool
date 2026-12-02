@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { environmentsApi } from "./api";
+import DataSamplesPanel from "./DataSamplesPanel.vue";
 import type { Catalog, Environment, EnvironmentRun, Recipe, Selection } from "./api";
 
 const catalog = ref<Catalog | null>(null);
@@ -222,6 +223,8 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       <p v-else-if="switchMode" class="text-sm text-neutral-500">No version switch has been recorded by this tool yet. Adding baseline files or rebuilding Docker does not switch the application. Select a ConTrack WAR and Database Profile below, then use Validate selection and Switch Version. Your existing Tomcat may already be running.</p>
       <p v-else class="text-sm text-neutral-500">{{ warOnly ? 'No WAR deployment has been recorded by this tool yet. Your existing Tomcat may already be running. Select a catalog WAR below and use Deploy WAR to record a deployment.' : 'No environment has been prepared yet.' }}</p>
     </section>
+
+    <DataSamplesPanel v-if="switchMode && catalog?.enabled" :environment="current" :busy="busy" @updated="refresh(true)" />
 
     <section v-if="catalog" class="rounded-2xl border border-neutral-200 bg-white p-5">
       <h2 class="mb-4 text-lg font-semibold">{{ switchMode ? 'Switch version and database' : warOnly ? 'Deploy WAR to existing Tomcat' : 'Prepare environment' }}</h2>

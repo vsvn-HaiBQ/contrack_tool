@@ -1,0 +1,450 @@
+"""Isolated data-sample jobs for the existing host runner. Standard library only."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+if __package__:
+    from .host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
+    from .sample_profile import ProfileError, fingerprint, literal, make_plan, qi, relation, table_key
+else:
+    from host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
+    from sample_profile import ProfileError, fingerprint, literal, make_plan, qi, relation, table_key
+
+
+SCHEMA_SQL = r"""
+SELECT COALESCE(json_agg(t ORDER BY t.schema,t.name),'[]'::json)::text FROM (
+ SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,c.relispartition AS partition,c.relrowsecurity AS rls,
+ pg_total_relation_size(c.oid) AS bytes,
+ COALESCE((SELECT json_agg(json_build_object('name',a.attname,'type',ty.typname,
+ 'sql_type',format_type(a.atttypid,a.atttypmod),'nullable',NOT a.attnotnull,
+ 'generated',a.attgenerated <> '','identity',a.attidentity <> '',
+ 'default',pg_get_expr(d.adbin,d.adrelid)) ORDER BY a.attnum)
+ FROM pg_attribute a JOIN pg_type ty ON ty.oid=a.atttypid
+ LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+ WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),'[]'::json) AS columns,
+ COALESCE((SELECT json_agg(a.attname ORDER BY k.ord) FROM pg_constraint co,
+ unnest(co.conkey) WITH ORDINALITY k(num,ord),pg_attribute a
+ WHERE co.conrelid=c.oid AND co.contype='p' AND a.attrelid=c.oid AND a.attnum=k.num),'[]'::json) AS pk,
+ COALESCE((SELECT json_agg(u.cols) FROM (SELECT array_agg(a.attname ORDER BY k.ord) AS cols
+ FROM pg_constraint co,unnest(co.conkey) WITH ORDINALITY k(num,ord),pg_attribute a
+ WHERE co.conrelid=c.oid AND co.contype='u' AND a.attrelid=c.oid AND a.attnum=k.num GROUP BY co.oid) u),'[]'::json) AS unique,
+ COALESCE((SELECT json_agg(json_build_object('name',co.conname,'schema',pn.nspname,'table',pc.relname,'match',co.confmatchtype,
+ 'columns',(SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(co.conkey) WITH ORDINALITY k(num,ord)
+ JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.num),
+ 'references',(SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(co.confkey) WITH ORDINALITY k(num,ord)
+ JOIN pg_attribute a ON a.attrelid=pc.oid AND a.attnum=k.num)) ORDER BY co.conname)
+ FROM pg_constraint co JOIN pg_class pc ON pc.oid=co.confrelid JOIN pg_namespace pn ON pn.oid=pc.relnamespace
+ WHERE co.conrelid=c.oid AND co.contype='f'),'[]'::json) AS fks,
+ COALESCE((SELECT json_agg(json_build_object('name',ic.relname,'unique',i.indisunique,'method',am.amname,
+ 'simple',i.indexprs IS NULL AND i.indpred IS NULL AND i.indnatts=i.indnkeyatts
+          AND NOT EXISTS(SELECT 1 FROM unnest(i.indoption::smallint[]) opt WHERE opt<>0),
+ 'columns',(SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(i.indkey::smallint[]) WITH ORDINALITY k(num,ord)
+ LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.num),
+ 'definition',pg_get_indexdef(i.indexrelid)) ORDER BY ic.relname)
+ FROM pg_index i JOIN pg_class ic ON ic.oid=i.indexrelid JOIN pg_am am ON am.oid=ic.relam
+ WHERE i.indrelid=c.oid),'[]'::json) AS indexes,
+ (SELECT count(*) FROM pg_trigger tr WHERE tr.tgrelid=c.oid AND NOT tr.tgisinternal AND tr.tgenabled <> 'D') AS triggers,
+ COALESCE((SELECT json_agg(pg_get_constraintdef(co.oid) ORDER BY co.conname) FROM pg_constraint co
+ WHERE co.conrelid=c.oid AND co.contype='c'),'[]'::json) AS checks
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE c.relkind IN ('r','p') AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+) t
+"""
+
+
+class SampleRunner:
+    def __init__(self, host):
+        self.h = host
+        self.root = host.root
+        self.jobs = inside(inside(self.root, host.layout['runs']), 'data-samples')
+
+    def job(self, job_id):
+        if not isinstance(job_id, str) or not RUN_ID.fullmatch(job_id):
+            raise RunnerError('INVALID_SAMPLE_JOB')
+        return inside(self.jobs, job_id)
+
+    def read(self, path):
+        return json.loads(path.read_text(encoding='utf-8'))
+
+    def sql(self, database, query):
+        return self.h.pg_command('psql', ['-X', '-qAt', '--no-password', '-U', self.h.pg['user'],
+            '--set=ON_ERROR_STOP=1', '--dbname=' + database, '--command=' + query], capture=True,
+            timeout=self.h.config.get('command_timeout', 1800))
+
+    def source(self):
+        current = inside(inside(self.root, self.h.layout['current']), 'version.yaml')
+        raw = current.read_bytes()
+        value = json.loads(raw)
+        database = value.get('database', '')
+        run_id = value.get('run_id', '')
+        if value.get('operation_mode') != 'switch_version' or value.get('status') != 'RUNNING' or \
+                not isinstance(database, str) or not DB_NAME.fullmatch(database) or not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+            raise RunnerError('SAMPLE_ENVIRONMENT_NOT_READY')
+        previous_dir = inside(inside(self.root, self.h.layout['runs']), run_id)
+        previous = self.read(previous_dir / 'state.yaml')
+        if previous.get('status') != 'READY' or not self.h.target.is_file():
+            raise RunnerError('SAMPLE_ENVIRONMENT_NOT_READY')
+        expected_war = self.read(previous_dir / 'host-request.json')['recipe']['war_sha256']
+        if sha256(self.h.target) != expected_war or self.h.parallel_apps():
+            raise RunnerError('SAMPLE_SOURCE_WAR_CHANGED')
+        # Replacing the selected URL with its recorded name must be a no-op.
+        jdbc = self.h.jdbc.read_bytes()
+        if change_jdbc(jdbc.decode('utf-8'), self.h.config['jdbc'], database).encode('utf-8') != jdbc:
+            raise RunnerError('SAMPLE_JDBC_DATABASE_MISMATCH')
+        signature = fingerprint({'current': raw.hex(), 'jdbc': jdbc.hex(), 'war': sha256(self.h.target)})
+        return {'signature': signature, 'database': database, 'schema_version': value.get('schema_version'),
+                'war': value.get('war'), 'run_id': run_id, 'current': value}
+
+    def require_source(self, expected):
+        source = self.source()
+        if source['signature'] != expected['signature']:
+            raise RunnerError('SAMPLE_SOURCE_CHANGED')
+        return source
+
+    def inspect(self, database):
+        metadata = json.loads(self.sql(database, SCHEMA_SQL))
+        if not isinstance(metadata, list) or len(metadata) > 2000:
+            raise RunnerError('SAMPLE_SCHEMA_UNSUPPORTED')
+        for table in metadata:
+            table['count'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)))
+        return metadata
+
+    @staticmethod
+    def schema_hash(metadata):
+        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes')} for t in metadata])
+
+    def dump(self, database, destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open('wb') as output:
+            os.chmod(destination, 0o600)
+            result = subprocess.run(['docker', 'exec', '-i', self.h.pg['container'], 'pg_dump', '--no-password',
+                                     '-U', self.h.pg['user'], '--format=custom', '--no-owner', '--dbname=' + database],
+                                    cwd=self.h.cwd, stdout=output, stderr=subprocess.DEVNULL,
+                                    timeout=self.h.config.get('command_timeout', 1800), check=False)
+            output.flush()
+            os.fsync(output.fileno())
+        if result.returncode or not destination.stat().st_size:
+            raise RunnerError('SAMPLE_DUMP_FAILED')
+
+    def clone(self, source, database, directory):
+        info = json.loads(self.sql(source, "SELECT json_build_object('encoding',pg_encoding_to_char(encoding),"
+            "'collate',datcollate,'ctype',datctype,'provider',datlocprovider,'icu',daticulocale)::text "
+            "FROM pg_database WHERE datname=current_database()"))
+        archive = directory / 'source.dump'
+        self.dump(source, archive)
+        options = ['--no-password', '-U', self.h.pg['user'], '--template=template0', '--encoding=' + info['encoding'],
+                   '--lc-collate=' + info['collate'], '--lc-ctype=' + info['ctype']]
+        if info['provider'] == 'i':
+            options += ['--locale-provider=icu', '--icu-locale=' + info['icu']]
+        self.h.pg_command('createdb', [*options, '--', database])
+        with archive.open('rb') as data:
+            # Same PostgreSQL cluster: preserve grants to the existing application role.
+            self.h.pg_command('pg_restore', ['--no-password', '-U', self.h.pg['user'], '--exit-on-error',
+                '--single-transaction', '--no-owner', '--no-tablespaces', '--dbname=' + database], source=data)
+
+    def column_expression(self, table, column, entry, seed, maximum, has_seed):
+        name, typ = column['name'], column['type']
+        rule = entry['columns'].get(name)
+        serial = f'({maximum}+g.i)'
+        if rule:
+            kind = rule['kind']
+            if kind == 'constant':
+                return literal(rule['value']) + '::' + column['sql_type']
+            if kind == 'choice':
+                vals = ','.join(literal(v) for v in rule['values'])
+                return f'(ARRAY[{vals}]::' + column['sql_type'] + f'[])[1+((g.i-1+{seed})%{len(rule["values"])})::int]'
+            if kind == 'sequence':
+                return f'({rule["start"]}+g.i-1)::' + column['sql_type']
+            if kind == 'text':
+                return '(' + literal(rule.get('prefix', '')) + '||g.i::text||' + literal(rule.get('suffix', '')) + ')::' + column['sql_type']
+            if kind == 'uuid':
+                return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + '||g.i::text)::uuid'
+        unique = name in table['pk'] or any(u == [name] for u in table['unique']) or any(
+            i.get('unique') and i['columns'] == [name] for i in [*table['indexes'], *entry['indexes']])
+        if unique:
+            if typ in ('int2', 'int4', 'int8'):
+                return serial + '::' + column['sql_type']
+            if typ == 'uuid':
+                return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid'
+            if typ in ('text', 'varchar', 'bpchar'):
+                return '(' + literal(f'ds{seed}_') + f'||{serial}::text)::' + column['sql_type']
+            raise RunnerError('SAMPLE_COLUMN_RULE_REQUIRED')
+        if has_seed:
+            return 's.' + qi(name)
+        if column.get('default'):
+            return column['default']  # Trusted expression from this source database, never from the import.
+        if column['nullable']:
+            return 'NULL::' + column['sql_type']
+        raise RunnerError('SAMPLE_COLUMN_RULE_REQUIRED')
+
+    def generate_table(self, database, table, entry, catalog, seed, progress=None):
+        additional = entry['additional']
+        if not additional:
+            return
+        target = relation(table)
+        ctes, joins, fk_values = [], [], {}
+        for index, fk in enumerate(table['fks']):
+            parent = catalog[fk['schema'] + '.' + fk['table']]
+            present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
+            parent_count = int(self.sql(database, 'SELECT count(*) FROM ' + relation(parent) + ' WHERE ' + present))
+            if not parent_count:
+                raise RunnerError('SAMPLE_PARENT_EMPTY')
+            alias = 'p' + str(index)
+            rank = '__ds_rank'
+            while rank in {c['name'] for c in parent['columns']}:
+                rank += '_'
+            refs = ','.join(qi(c) for c in fk['references'])
+            ctes.append(f'{alias} AS MATERIALIZED (SELECT {refs},row_number() OVER (ORDER BY {refs})-1 AS {qi(rank)} FROM {relation(parent)} WHERE {present})')
+            joins.append(f'JOIN {alias} ON {alias}.{qi(rank)}=((g.i-1+{seed})%{parent_count})')
+            for column, ref in zip(fk['columns'], fk['references']):
+                fk_values[column] = alias + '.' + qi(ref)
+        columns, expressions = [], []
+        maximums = {}
+        for column in table['columns']:
+            name = column['name']
+            if column.get('generated'):
+                continue
+            unique = name in table['pk'] or any(u == [name] for u in table['unique']) or any(
+                i.get('unique') and i['columns'] == [name] for i in [*table['indexes'], *entry['indexes']])
+            if unique and column['type'] in ('int2', 'int4', 'int8'):
+                maximums[name] = int(self.sql(database, f'SELECT COALESCE(max({qi(name)}),0) FROM {target}'))
+            if name in fk_values:
+                expression = fk_values[name]
+            else:
+                expression = self.column_expression(table, column, entry, seed, maximums.get(name, table['count']), bool(table['count']))
+            columns.append(qi(name))
+            expressions.append(expression)
+        # Bounded batches keep FK trigger queues and transaction sizes bounded. Parent ranks are
+        # materialized by PostgreSQL; no table/ID list is held in Python memory.
+        batch_size = int(self.h.config.get('data_samples', {}).get('batch_rows', 100_000))
+        batch_size = max(1000, min(batch_size, 1_000_000))
+        for start in range(1, additional + 1, batch_size):
+            end = min(additional, start + batch_size - 1)
+            seed_join = f'CROSS JOIN (SELECT * FROM {target} ORDER BY {qi(table["pk"][0])} LIMIT 1) s' if table['count'] else ''
+            sql = ('WITH ' + ','.join(ctes) + ' ' if ctes else '') + f'INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
+            sql += ','.join(expressions) + f' FROM generate_series({start},{end}) g(i) {seed_join} ' + ' '.join(joins)
+            self.sql(database, sql)
+            if progress:
+                progress(table_key(table) + ': ' + str(end) + '/' + str(additional) + ' new rows loaded')
+        for column in table['columns']:
+            if column.get('identity') or (column.get('default') or '').startswith('nextval('):
+                col = qi(column['name'])
+                self.sql(database, f'SELECT setval(pg_get_serial_sequence({literal(target)},{literal(column["name"])}),'
+                           f'GREATEST(COALESCE(max({col}),1),1),count(*)>0) FROM {target}')
+
+    def add_indexes(self, database, plan, metadata):
+        for entry in plan['tables']:
+            existing = {i['name'] for i in metadata[table_key(entry)]['indexes']}
+            for index in entry['indexes']:
+                if index['name'] not in existing:
+                    self.sql(database, 'CREATE ' + ('UNIQUE ' if index['unique'] else '') + 'INDEX ' + qi(index['name']) +
+                               ' ON ' + relation(entry) + ' USING btree (' + ','.join(qi(c) for c in index['columns']) + ')')
+
+    def validate_database(self, database, dataset):
+        metadata = self.inspect(database)
+        if self.schema_hash(metadata) != dataset['built_schema']:
+            raise RunnerError('SAMPLE_SCHEMA_CHANGED')
+        catalog = {table_key(t): t for t in metadata}
+        for entry in dataset['plan']['tables']:
+            if catalog[table_key(entry)]['count'] != entry['target']:
+                raise RunnerError('SAMPLE_ROW_COUNT_MISMATCH')
+        for table in metadata:
+            for fk in table['fks']:
+                # MATCH SIMPLE: a tuple containing NULL does not require a parent row.
+                present = ' AND '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
+                match = ' AND '.join('p.' + qi(p) + '=c.' + qi(c) for c, p in zip(fk['columns'], fk['references']))
+                parent = qi(fk['schema']) + '.' + qi(fk['table'])
+                invalid = f'({present} AND NOT EXISTS (SELECT 1 FROM {parent} p WHERE {match}))'
+                if fk.get('match') == 'f':
+                    some_null = ' OR '.join('c.' + qi(c) + ' IS NULL' for c in fk['columns'])
+                    some_present = ' OR '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
+                    invalid += f' OR (({some_null}) AND ({some_present}))'
+                if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} c WHERE {invalid})') == 't':
+                    raise RunnerError('SAMPLE_FOREIGN_KEY_INVALID')
+        return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
+                'business_validation': 'Application smoke test required when activating the dataset.'}
+
+    def dataset(self, job_id):
+        directory = self.job(job_id)
+        data = self.read(directory / 'dataset.json')
+        if data.get('id') != job_id or not DB_NAME.fullmatch(data.get('database', '')) or not data['database'].startswith('ct_ds_'):
+            raise RunnerError('INVALID_SAMPLE_DATASET')
+        return directory, data
+
+    def activate(self, directory, dataset, log):
+        source = self.require_source(dataset['source'])
+        self.validate_database(dataset['database'], dataset)
+        self.h.check()
+        if not self.h.running():
+            raise RunnerError('SAMPLE_ENVIRONMENT_NOT_READY')
+        current = inside(inside(self.root, self.h.layout['current']), 'version.yaml')
+        original_state, original_jdbc = current.read_bytes(), self.h.jdbc.read_bytes()
+        atomic(directory / 'jdbc.original', original_jdbc)
+        atomic(directory / 'previous-version.yaml', original_state)
+        changed = False
+        try:
+            save_json(current, {**source['current'], 'status': 'SWITCHING', 'attempt_run_id': directory.name})
+            changed = True
+            self.h.stop()
+            atomic(self.h.jdbc, change_jdbc(original_jdbc.decode(), self.h.config['jdbc'], dataset['database']).encode(),
+                   self.h.jdbc.stat().st_mode & 0o777)
+            self.h.command(self.h.config['start_command'], timeout=120)
+            self.h.health(dataset['database'])
+            dataset.update(status='ACTIVE', activated_at=stamp(), previous_database=source['database'])
+            save_json(self.job(dataset['id']) / 'dataset.json', dataset)
+            save_json(current, {**source['current'], 'status': 'RUNNING', 'database': dataset['database'],
+                                'dataset_id': dataset['id'], 'dataset_profile': dataset['plan']['profile']['name'],
+                                'checked_at': stamp(), 'dataset_activation_job': directory.name})
+            return {'dataset_id': dataset['id'], 'database': dataset['database'], 'status': 'ACTIVE'}
+        except Exception:
+            if changed:
+                try:
+                    self.h.stop()
+                    atomic(self.h.jdbc, original_jdbc, self.h.jdbc.stat().st_mode & 0o777)
+                    self.h.command(self.h.config['start_command'], timeout=120)
+                    self.h.health(source['database'])
+                    dataset['status'] = 'VALIDATED'
+                    dataset.pop('activated_at', None)
+                    dataset.pop('previous_database', None)
+                    save_json(self.job(dataset['id']) / 'dataset.json', dataset)
+                    atomic(current, original_state)
+                    log('rollback', 'Previous JDBC/database restored; WAR was not modified.')
+                except Exception:
+                    save_json(current, {'status': 'UNKNOWN', 'operation_mode': 'switch_version', 'attempt_run_id': directory.name,
+                                        'sample_activation': True})
+                    log('rollback', 'FAILED; inspect sample job backups and Tomcat before retrying.')
+            raise
+
+    def publish(self, dataset):
+        directory = self.job(dataset['id'])
+        archive = directory / 'validated.dump'
+        if dataset['status'] not in ('VALIDATED', 'ACTIVE') or sha256(archive) != dataset.get('snapshot_sha256'):
+            raise RunnerError('SAMPLE_NOT_VALIDATED')
+        schema = dataset['source']['schema_version']
+        if not isinstance(schema, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,59}', schema) or '..' in schema:
+            raise RunnerError('SAMPLE_SCHEMA_UNSUPPORTED')
+        parent = inside(inside(self.root, self.h.layout['databases']), schema)
+        parent.mkdir(parents=True, exist_ok=True)
+        target = inside(parent, 'sample-' + dataset['id'])
+        baseline_id = 'SAMPLE-' + dataset['id']
+        if target.exists():
+            manifest = self.read(target / 'manifest.yaml')
+            if manifest.get('database_id') != baseline_id or sha256(target / 'baseline.dump') != dataset['snapshot_sha256']:
+                raise RunnerError('SAMPLE_PUBLISH_CONFLICT')
+            dataset['published_baseline_id'] = baseline_id
+            save_json(directory / 'dataset.json', dataset)
+            return {'baseline_id': baseline_id}
+        # Keep manifests outside the recursively scanned database catalog until rename commits publication.
+        temporary = inside(directory, 'publish-' + uuid.uuid4().hex)
+        temporary.mkdir(mode=0o700)
+        try:
+            shutil.copyfile(archive, temporary / 'baseline.dump')
+            os.chmod(temporary / 'baseline.dump', 0o600)
+            if sha256(temporary / 'baseline.dump') != dataset['snapshot_sha256']:
+                raise RunnerError('SAMPLE_SNAPSHOT_CHANGED')
+            save_json(temporary / 'manifest.yaml', {'database_id': baseline_id, 'schema_version': schema,
+                'profile_type': dataset['plan']['profile']['name'], 'artifact': {'file': 'baseline.dump', 'sha256': dataset['snapshot_sha256']},
+                'status': 'available'})
+            # Catalog visibility is atomic; an incomplete archive is never advertised.
+            temporary.rename(target)
+        finally:
+            if temporary.exists():
+                for path in temporary.iterdir():
+                    path.unlink()
+                temporary.rmdir()
+        dataset['published_baseline_id'] = baseline_id
+        save_json(directory / 'dataset.json', dataset)
+        return {'baseline_id': baseline_id}
+
+    def execute(self, directory, request, state):
+        def save():
+            state['updated_at'] = stamp()
+            save_json(directory / 'state.yaml', state)
+
+        def log(step, message):
+            state['step'] = step
+            save()
+            with (directory / 'run.log').open('a', encoding='utf-8') as output:
+                os.chmod(directory / 'run.log', 0o600)
+                output.write(f'{stamp()} [{step}] {message}\n')
+
+        try:
+            state['status'] = 'RUNNING'
+            action, payload = request['action'], request['payload']
+            log(action, 'Started')
+            if action == 'preview':
+                source = self.source()
+                if payload['profile']['schema_version'] != source['schema_version']:
+                    raise RunnerError('SAMPLE_SCHEMA_VERSION_MISMATCH')
+                metadata = self.inspect(source['database'])
+                plan = make_plan(payload['profile'], metadata, payload['scale'], payload['seed'],
+                                 self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
+                self.require_source(source)
+                state['result'] = {'plan': plan, 'source': source, 'schema_hash': self.schema_hash(metadata)}
+            elif action == 'build':
+                preview = self.read(self.job(payload['preview_id']) / 'state.yaml')
+                if preview.get('action') != 'preview' or preview.get('status') != 'SUCCESS' or preview['result']['plan']['issues']:
+                    raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
+                source = self.require_source(preview['result']['source'])
+                database = state['working_database']
+                expected_database = 'ct_ds_' + directory.name.lower().replace('-', '_')
+                if database != expected_database or database == source['database']:
+                    raise RunnerError('INVALID_SAMPLE_DATASET')
+                log('clone', 'Snapshotting the active DB and restoring a new staging DB; application remains running.')
+                self.clone(source['database'], database, directory)
+                metadata = self.inspect(database)
+                if self.schema_hash(metadata) != preview['result']['schema_hash']:
+                    raise RunnerError('SAMPLE_SCHEMA_CHANGED')
+                old_plan = preview['result']['plan']
+                plan = make_plan(old_plan['profile'], metadata, old_plan['scale'], old_plan['seed'],
+                                 self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
+                if plan['issues']:
+                    raise RunnerError('SAMPLE_PLAN_CHANGED')
+                catalog = {table_key(t): t for t in metadata}
+                entries = {table_key(t): t for t in plan['tables']}
+                for key in plan['order']:
+                    log('generate', key + ': adding ' + str(entries[key]['additional']) + ' rows')
+                    self.generate_table(database, catalog[key], entries[key], catalog, plan['seed'], lambda msg: log('generate', msg))
+                log('indexes', 'Checking and adding requested indexes on staging DB.')
+                self.add_indexes(database, plan, catalog)
+                self.sql(database, 'ANALYZE')
+                metadata = self.inspect(database)
+                dataset = {'id': directory.name, 'database': database, 'source': source, 'plan': plan,
+                           'built_schema': self.schema_hash(metadata), 'status': 'BUILT', 'created_at': stamp()}
+                save_json(directory / 'dataset.json', dataset)
+                state['result'] = {'dataset_id': directory.name, 'database': database, 'status': 'BUILT'}
+            elif action in ('validate', 'activate', 'publish'):
+                target_dir, dataset = self.dataset(payload['dataset_id'])
+                if action == 'validate':
+                    if dataset['status'] not in ('BUILT', 'VALIDATED'):
+                        raise RunnerError('SAMPLE_NOT_BUILT')
+                    self.require_source(dataset['source'])
+                    report = self.validate_database(dataset['database'], dataset)
+                    # Freeze an immutable validated snapshot for later publication, even after activation.
+                    self.dump(dataset['database'], target_dir / 'validated.dump')
+                    dataset.update(status='VALIDATED', validation=report, validated_at=stamp(),
+                                   snapshot_sha256=sha256(target_dir / 'validated.dump'))
+                    save_json(target_dir / 'dataset.json', dataset)
+                    state['result'] = {'dataset_id': dataset['id'], 'status': 'VALIDATED', 'report': report}
+                elif action == 'activate':
+                    if dataset['status'] != 'VALIDATED':
+                        raise RunnerError('SAMPLE_NOT_VALIDATED')
+                    state['result'] = self.activate(directory, dataset, log)
+                else:
+                    state['result'] = self.publish(dataset)
+            else:
+                raise RunnerError('INVALID_SAMPLE_ACTION')
+            state.update(status='SUCCESS', completed_at=stamp())
+            log(action, 'Completed')
+        except Exception as exc:
+            code = exc.code if isinstance(exc, RunnerError) else 'SAMPLE_OPERATION_FAILED'
+            state.update(status='FAILED', completed_at=stamp(), error={'code': code,
+                'message': 'Sample job failed; inspect this job and host configuration.' + health_diagnostic(exc)})
+            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + '; staging DB and backups retained.')
+        return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'SAMPLE_OPERATION_FAILED')}

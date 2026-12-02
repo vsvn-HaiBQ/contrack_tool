@@ -43,6 +43,7 @@ function mount(t, overrides = {}) {
   new Function("require", "module", "exports", code)(id => {
     if (id === "vue") return vue;
     if (id === "./api") return { environmentsApi: api };
+    if (id === "./DataSamplesPanel.vue") return { default: {} };
     throw new Error(`Unexpected dependency ${id}`);
   }, module, module.exports);
   let state;

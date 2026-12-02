@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import Field
+
+from app.dependencies import require_menu_permission
+from app.models import User
+from .catalog import StrictModel
+from .config import EnvironmentError, load_settings
+from .sample_service import SampleService
+
+router = APIRouter(prefix='/data-samples', tags=['contrack-data-samples'])
+
+
+def service():
+    try:
+        return SampleService(load_settings())
+    except EnvironmentError as exc:
+        raise HTTPException(exc.status_code, detail=str(exc)) from exc
+
+
+def call(operation):
+    try:
+        return operation()
+    except EnvironmentError as exc:
+        raise HTTPException(exc.status_code, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, detail='Sample storage is unavailable; check host permissions.') from exc
+
+
+class ImportProfile(StrictModel):
+    profile: dict
+
+
+class Preview(StrictModel):
+    profile_id: str = Field(max_length=60)
+    scale: float = Field(default=100, gt=0, le=1000, allow_inf_nan=False)
+    seed: int = Field(default=1, ge=0, le=2147483647)
+
+
+class Build(StrictModel):
+    preview_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
+
+
+class DatasetAction(StrictModel):
+    dataset_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
+
+
+@router.get('')
+def overview(s: SampleService = Depends(service)):
+    return call(s.overview)
+
+
+@router.get('/jobs/{job_id}')
+def get_job(job_id: str, s: SampleService = Depends(service)):
+    def operation():
+        s.enabled()
+        return s.get_job(job_id)
+    return call(operation)
+
+
+@router.post('/profiles')
+def import_profile(body: ImportProfile, actor: User = Depends(require_menu_permission('contrack_environments')),
+                   s: SampleService = Depends(service)):
+    return call(lambda: s.import_profile(body.profile, actor.username))
+
+
+def enqueue(action, body, tasks, actor, s):
+    state, lock = call(lambda: s.begin(action, body.model_dump(), actor.username))
+    tasks.add_task(s.execute, state.copy(), lock)
+    return state
+
+
+@router.post('/preview', status_code=202)
+def preview(body: Preview, tasks: BackgroundTasks, actor: User = Depends(require_menu_permission('contrack_environments')),
+            s: SampleService = Depends(service)):
+    return enqueue('preview', body, tasks, actor, s)
+
+
+@router.post('/build', status_code=202)
+def build(body: Build, tasks: BackgroundTasks, actor: User = Depends(require_menu_permission('contrack_environments')),
+          s: SampleService = Depends(service)):
+    return enqueue('build', body, tasks, actor, s)
+
+
+@router.post('/validate', status_code=202)
+def validate(body: DatasetAction, tasks: BackgroundTasks, actor: User = Depends(require_menu_permission('contrack_environments')),
+             s: SampleService = Depends(service)):
+    return enqueue('validate', body, tasks, actor, s)
+
+
+@router.post('/activate', status_code=202)
+def activate(body: DatasetAction, tasks: BackgroundTasks, actor: User = Depends(require_menu_permission('contrack_environments')),
+             s: SampleService = Depends(service)):
+    return enqueue('activate', body, tasks, actor, s)
+
+
+@router.post('/publish', status_code=202)
+def publish(body: DatasetAction, tasks: BackgroundTasks, actor: User = Depends(require_menu_permission('contrack_environments')),
+            s: SampleService = Depends(service)):
+    return enqueue('publish', body, tasks, actor, s)
