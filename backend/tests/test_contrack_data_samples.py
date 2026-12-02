@@ -45,6 +45,7 @@ def profile():
 
 CSV_HEADER = 'status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans\n'
 CSV_DATA = CSV_HEADER + 'Estimated,None,FALSE,public,items,6,8192,32768,30,0\nExact,,TRUE,public,projects,3,8192,49152,6,2\n'
+CSV_METADATA_ONLY = CSV_HEADER + 'Estimated,None,FALSE,public,items,6,8192,32768,30,0\nUnavailable,MetadataOnly,FALSE,public,projects,,8192,49152,6,2\n'
 
 
 class SampleHost(HostRunner):
@@ -152,6 +153,35 @@ class ProfileTests(unittest.TestCase):
         p = csv_profile(content, 'Customer DB', '5.2.0')
         self.assertEqual(p['tables'][0]['statistics']['reason'], 'stats, collected')
         self.assertFalse(p['tables'][0]['statistics']['is_sample'])
+
+    def test_unavailable_counts_keep_baseline_rows_instead_of_becoming_zero_targets(self):
+        for cell in ('', 'None', 'null', 'N/A', '0', '8192'):
+            with self.subTest(cell=cell):
+                p = csv_profile(CSV_METADATA_ONLY.replace('projects,,', 'projects,' + cell + ','), 'Customer', '5.2.0')
+                table = p['tables'][1]
+                self.assertIsNone(table['rows'])
+                self.assertTrue(table['protected'])
+                self.assertEqual(table['statistics']['reason'], 'MetadataOnly')
+                self.assertEqual(table['statistics']['index_bytes'], 49152)
+                self.assertEqual(p, validate_profile(p))
+                plan = make_plan(p, metadata(), 100, 1)
+                self.assertEqual(plan['issues'], [])
+                self.assertEqual(plan['tables'][1]['target'], 1)
+                self.assertEqual(plan['tables'][1]['additional'], 0)
+                self.assertEqual(plan['additional_rows'], 5)
+                self.assertTrue(any('public.projects: customer row count is unavailable' in w for w in plan['warnings']))
+
+    def test_unavailable_measurements_cannot_bypass_protection_or_parent_readiness(self):
+        p = csv_profile(CSV_METADATA_ONLY, 'Customer', '5.2.0')
+        for change in ({'protected': False}, {'rows': 0}, {'statistics': None}):
+            invalid = copy.deepcopy(p)
+            invalid['tables'][1].update(change)
+            with self.subTest(change=change), self.assertRaises(ProfileError):
+                validate_profile(invalid)
+        data = metadata()
+        data[0]['count'] = 0
+        plan = make_plan(p, data, 100, 1)
+        self.assertTrue(any('referenced table public.projects has no rows' in issue for issue in plan['issues']))
 
     def test_csv_rejects_invalid_measurements_with_row_numbers(self):
         row = 'Estimated,None,FALSE,public,items,6,8192,32768,30,0'
@@ -408,10 +438,23 @@ class SampleWorkflowTests(EnvironmentTestCase):
             self.s.import_csv(CSV_DATA, 'Customer', 'user')
         self.assertEqual(caught.exception.code, 'SAMPLE_ENVIRONMENT_NOT_READY')
 
+    def test_metadata_only_rows_survive_import_build_and_validation_without_insertion(self):
+        imported = self.s.import_csv(CSV_METADATA_ONLY, 'Metadata measurements', 'user')
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['status'], 'SUCCESS', preview)
+        build = self.action('build', {'preview_id': preview['run_id']})
+        self.assertEqual(build['status'], 'SUCCESS', build)
+        self.assertEqual([t['count'] for t in self.host.databases[build['working_database']]], [1, 6])
+        self.assertFalse(any('INSERT INTO "public"."projects"' in query for _, query in self.host.queries))
+        validated = self.action('validate', {'dataset_id': build['run_id']})
+        self.assertEqual(validated['status'], 'SUCCESS', validated)
+        self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
+        self.assertNotIn('stop', self.host.calls)
+
     def test_old_host_is_rejected_before_queueing_profiles_with_statistics(self):
         imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
         actual = self.host.check()
-        actual['data_samples_protocol'] = 1
+        actual['data_samples_protocol'] = 2
         with patch.object(self.host, 'check', return_value=actual), self.assertRaises(EnvironmentError) as caught:
             self.s.begin('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1}, 'user')
         self.assertEqual(caught.exception.code, 'SAMPLE_HOST_UPDATE_REQUIRED')
@@ -455,6 +498,10 @@ class SampleWorkflowTests(EnvironmentTestCase):
         imported_csv = client.post(base + '/profiles/csv', json={'name': 'Customer CSV', 'content': CSV_DATA})
         self.assertEqual(imported_csv.status_code, 200, imported_csv.text)
         self.assertEqual(imported_csv.json()['profile']['schema_version'], '5.2.0')
+        metadata_csv = client.post(base + '/profiles/csv', json={'name': 'Metadata only', 'content': CSV_METADATA_ONLY})
+        self.assertEqual(metadata_csv.status_code, 200, metadata_csv.text)
+        self.assertIsNone(metadata_csv.json()['profile']['tables'][1]['rows'])
+        self.assertTrue(metadata_csv.json()['profile']['tables'][1]['protected'])
         self.assertEqual(client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_DATA, 'schema_version': 'other'}).status_code, 422)
         invalid_csv = client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_HEADER + 'bad'})
         self.assertEqual(invalid_csv.status_code, 400, invalid_csv.text)

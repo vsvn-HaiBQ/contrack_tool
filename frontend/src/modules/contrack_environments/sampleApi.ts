@@ -1,7 +1,7 @@
 import { http } from "../../shared/http";
 
-export type SampleStatistics = { status: "Estimated" | "Exact"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
-export type SampleTable = { schema: string; name: string; rows: number; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics };
+export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
+export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics };
 export type SamplePlan = { tables: SampleTable[]; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
 export type SampleJob = {
   run_id: string; action: string; status: string; created_at: string; working_database: string;

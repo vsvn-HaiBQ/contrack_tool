@@ -125,7 +125,7 @@ class SampleService:
             current = self.ready()
             # Same SSH transport and same root identity as a normal switch. No new SSH permission is needed.
             actual = VersionSwitchService(self.settings, self.runner)._check_host()
-            if actual.get('data_samples_protocol') != 2:
+            if actual.get('data_samples_protocol') != 3:
                 raise EnvironmentError('Update host_runner.py, sample_runner.py and sample_profile.py together on the Linux host.',
                                        'SAMPLE_HOST_UPDATE_REQUIRED', 503)
             if action == 'preview':

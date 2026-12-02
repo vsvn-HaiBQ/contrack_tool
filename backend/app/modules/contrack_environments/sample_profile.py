@@ -40,8 +40,8 @@ STAT_COUNTERS = ('table_bytes', 'index_bytes', 'dead_tuples', 'index_scans')
 def validate_statistics(value):
     keys = ('status', 'reason', 'is_sample', *STAT_COUNTERS)
     fields(value, keys, keys)
-    if value['status'] not in ('Estimated', 'Exact'):
-        raise ProfileError('status must be Estimated or Exact; exclude failed/unavailable measurements before import.')
+    if value['status'] not in ('Estimated', 'Exact', 'Unavailable'):
+        raise ProfileError('status must be Estimated, Exact or Unavailable.')
     if type(value['is_sample']) is not bool:
         raise ProfileError('is_sample must be TRUE or FALSE.')
     if value['reason'] is not None and (not isinstance(value['reason'], str) or len(value['reason']) > 500 or
@@ -69,21 +69,27 @@ def csv_profile(content, name, schema_version):
                 if len(values) != len(headers):
                     raise ProfileError('Expected exactly 10 columns; quote values containing commas.')
                 row = dict(zip(headers, (v.strip() for v in values)))
+                status = {'estimated': 'Estimated', 'exact': 'Exact', 'unavailable': 'Unavailable'}.get(row['status'].lower(), row['status'])
                 counters = {}
                 for key in ('estimated_rows', *STAT_COUNTERS):
+                    if key == 'estimated_rows' and status == 'Unavailable' and row[key].lower() in ('', 'none', 'null', 'n/a'):
+                        counters[key] = None
+                        continue
                     if not re.fullmatch(r'[0-9]{1,19}', row[key]):
                         raise ProfileError(key + ' must be a nonnegative integer, without separators or decimals.')
                     counters[key] = int(row[key])
                 if row['is_sample'].lower() not in ('true', 'false'):
                     raise ProfileError('is_sample must be TRUE or FALSE.')
                 statistics = validate_statistics({
-                    'status': {'estimated': 'Estimated', 'exact': 'Exact'}.get(row['status'].lower(), row['status']),
+                    'status': status,
                     'reason': None if row['reason'].lower() in ('', 'none', 'null') else row['reason'],
                     'is_sample': row['is_sample'].lower() == 'true',
                     **{k: counters[k] for k in STAT_COUNTERS},
                 })
                 # Validate every row here to attach its line number to errors. The final validation checks duplicates.
-                table = {'schema': row['schema'], 'name': row['table'], 'rows': counters['estimated_rows'],
+                table = {'schema': row['schema'], 'name': row['table'],
+                         'rows': None if status == 'Unavailable' else counters['estimated_rows'],
+                         'protected': status == 'Unavailable',
                          'statistics': statistics}
                 validate_profile({'format_version': 1, 'name': name, 'schema_version': schema_version, 'tables': [table]})
                 if any(t['schema'] == table['schema'] and t['name'] == table['name'] for t in tables):
@@ -115,7 +121,11 @@ def validate_profile(value):
         if schema.startswith("pg_") or schema == "information_schema" or (schema, name) in seen:
             raise ProfileError("Duplicate or system tables are not allowed.")
         seen.add((schema, name))
-        if type(table["rows"]) is not int or not 0 <= table["rows"] <= 1_000_000_000:
+        statistics = validate_statistics(table['statistics']) if 'statistics' in table else None
+        unavailable = statistics is not None and statistics['status'] == 'Unavailable'
+        if unavailable and (table['rows'] is not None or table.get('protected') is not True):
+            raise ProfileError('Unavailable measurements require rows: null and protected: true to retain baseline data.')
+        if not unavailable and (type(table["rows"]) is not int or not 0 <= table["rows"] <= 1_000_000_000):
             raise ProfileError("rows must be an integer between 0 and 1000000000.")
         if type(table.get("protected", False)) is not bool:
             raise ProfileError("protected must be a boolean.")
@@ -166,7 +176,7 @@ def validate_profile(value):
         result["tables"].append({"schema": schema, "name": name, "rows": table["rows"],
                                  "protected": table.get("protected", False), "columns": clean_columns,
                                  "indexes": clean_indexes, **({"index_count": table["index_count"]} if "index_count" in table else {}),
-                                 **({'statistics': validate_statistics(table['statistics'])} if 'statistics' in table else {})})
+                                 **({'statistics': statistics} if statistics is not None else {})})
     return result
 
 
@@ -210,6 +220,8 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         warnings.append('is_sample is source metadata, not protection or a table filter. Table/index bytes, dead tuples and index scans are observational; existing indexes are retained. Supply index definitions separately to add indexes.')
     for entry in profile["tables"]:
         key = table_key(entry)
+        if entry.get('statistics', {}).get('status') == 'Unavailable':
+            warnings.append(key + ': customer row count is unavailable; keep baseline rows unchanged and do not generate additional rows for this table.')
         if key not in catalog:
             issues.append(key + ": table not found in the active schema.")
             continue

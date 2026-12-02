@@ -495,7 +495,7 @@ class HostRunner:
                 "schema_verification": "query" if self.schema_query else "manifest_only",
                 "parallel_deployments": [path.name for path in self.parallel_apps()],
                 "http_connector_ports": ports,
-                "data_samples_protocol": 2 if all((Path(__file__).parent / name).is_file()
+                "data_samples_protocol": 3 if all((Path(__file__).parent / name).is_file()
                                                   for name in ("sample_runner.py", "sample_profile.py")) else 0,
                 "uid": os.getuid() if hasattr(os, "getuid") else 0,
                 "gid": os.getgid() if hasattr(os, "getgid") else 0}

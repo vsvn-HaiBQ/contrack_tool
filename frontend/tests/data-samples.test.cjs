@@ -89,7 +89,7 @@ test('activation requires a validated dataset and explicit selection of its conf
 test('oversized or malformed imported JSON is rejected before any API mutation',async t=>{
   const {state,calls}=mount(t);await flush();
   const event=file=>({target:{files:[file],value:'profile.json'}});
-  await state.importFile(event({size:1_000_001,text:async()=>'{ }'}));assert.match(state.error.value,/1 MB/);
+  await state.importFile(event({size:1_000_001,text:async()=>'{ }'}));assert.match(state.importError.value,/1 MB/);
   await state.importFile(event({size:10,text:async()=>'{ invalid'}));assert.equal(calls.length,0);
 });
 
@@ -102,14 +102,33 @@ test('CSV import sends the original measurements to the server and derives a pro
   assert.equal(input.value,'');assert.equal(state.error.value,'');assert.equal(state.profileId.value,'profile-1');
 });
 
-test('CSV parser errors are visible and failed imports preserve the previous profile selection',async t=>{
-  const {state,calls}=mount(t,{importCsv:async()=>{throw Error('CSV row 2: estimated_rows must be a nonnegative integer.');}});
-  await flush();await importJson(state);calls.length=0;
+test('failed CSV import stops preview/build and keeps its error through refresh until a successful import',async t=>{
+  const {state,calls}=mount(t,{importCsv:async()=>{throw Error('CSV row 3: estimated_rows must be a nonnegative integer.');}});
+  await flush();await importJson(state);await state.preview();await state.refresh();
+  assert.equal(state.canBuild.value,true);calls.length=0;
   const input={files:[{name:'customer.csv',size:10,text:async()=> 'invalid'}],value:'customer.csv'};
   await state.importFile({target:input});
-  assert.match(state.error.value,/CSV row 2/);assert.equal(state.profileId.value,'profile-1');
-  assert.equal(state.importedFile.value.name,'input.json');
+  assert.match(state.importError.value,/customer.csv.*CSV row 3/);assert.equal(state.profileId.value,'');
+  assert.equal(state.importedFile.value,null);assert.equal(state.plan.value,undefined);assert.equal(state.canBuild.value,false);
+  const error=state.importError.value;
+  await state.preview();await state.build();
+  for(let i=0;i<3;i++){await state.refresh();assert.equal(state.importError.value,error);}
   assert.equal(state.sending.value,false);assert.equal(input.value,'');assert.equal(calls.length,0);
+  await importJson(state);
+  assert.equal(state.importError.value,'');assert.equal(state.profileId.value,'profile-1');
+});
+
+test('a refresh already in flight cannot erase an import error',async t=>{
+  let finishRefresh;
+  let pending=false;
+  const data={enabled:true,ready:true,busy:false,profiles:[],datasets:[],jobs:[]};
+  const {state}=mount(t,{overview:async()=>pending?await new Promise(resolve=>{finishRefresh=resolve;}):data,
+    importCsv:async()=>{throw Error('CSV row 3: estimated_rows is empty.');}});
+  await flush();pending=true;const refreshing=state.refresh();
+  await state.importFile({target:{files:[{name:'broken.csv',size:10,text:async()=> 'invalid'}],value:'broken.csv'}});
+  const error=state.importError.value;assert.match(error,/CSV row 3/);
+  finishRefresh(data);await refreshing;
+  assert.equal(state.importError.value,error);assert.equal(state.canBuild.value,false);
 });
 
 test('JSON profiles and UTF-8 BOM JSON remain importable',async t=>{

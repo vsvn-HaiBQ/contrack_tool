@@ -8,6 +8,7 @@ const props = defineProps<{ environment: Environment | null; busy: boolean }>();
 const emit = defineEmits<{ updated: [] }>();
 const overview = ref<SamplesOverview | null>(null);
 const error = ref("");
+const importError = ref("");
 const sending = ref(false);
 const importedFile = ref<{ id: string; name: string } | null>(null);
 const profileId = computed(() => importedFile.value?.id ?? "");
@@ -23,7 +24,7 @@ const running = computed(() => Boolean(selectedJob.value && ["QUEUED", "RUNNING"
 const locked = computed(() => sending.value || props.busy || Boolean(overview.value?.busy) || running.value);
 const ready = computed(() => props.environment?.status === "RUNNING" && Boolean(overview.value?.ready));
 const plan = computed(() => previewJob.value?.status === "SUCCESS" ? previewJob.value.result?.plan : undefined);
-const canBuild = computed(() => ready.value && !locked.value && Boolean(plan.value && !plan.value.issues.length));
+const canBuild = computed(() => ready.value && !locked.value && Boolean(profileId.value && plan.value && !plan.value.issues.length));
 const activation = computed(() => overview.value?.datasets.find(d => d.id === activationId.value));
 const profileTemplate = computed(() => JSON.stringify({ format_version: 1, name: "Sample data", schema_version: props.environment?.schema_version || "5.2.0", tables: [{ schema: "public", name: "replace_with_table_name", rows: 1000, protected: false, columns: {}, indexes: [] }] }, null, 2));
 const csvTemplate = "status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans\nEstimated,None,FALSE,public,admin_user,2,8192,49152,6,0\nEstimated,None,FALSE,public,ai,6,8192,32768,30,0\nEstimated,None,FALSE,public,ai_booking_training,204,40960,49152,0,0";
@@ -75,6 +76,8 @@ async function importFile(event: Event) {
   if (!file || !ready.value || sending.value || locked.value) return;
   sending.value = true;
   error.value = "";
+  importedFile.value = null;
+  invalidatePreview();
   const revision = selectionRevision;
   try {
     if (file.size > 1_000_000) throw new Error("Profile must be at most 1 MB.");
@@ -85,8 +88,13 @@ async function importFile(event: Event) {
       : await samplesApi.importProfile(JSON.parse(content.replace(/^\uFEFF/, "")));
     if (disposed || revision !== selectionRevision) return;
     importedFile.value = { id: imported.id, name: file.name };
+    importError.value = "";
     await refresh();
-  } catch (e) { if (!disposed) error.value = message(e); }
+  } catch (e) {
+    if (!disposed && revision === selectionRevision) {
+      importError.value = `Import failed (${file.name || "selected file"}): ${message(e)} Fix the file and import it again.`;
+    }
+  }
   finally { sending.value = false; input.value = ""; }
 }
 
@@ -145,19 +153,20 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
     <p v-if="!ready" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">A successful Switch Version with a RUNNING environment is required. Sample generation does not repair an uncertain deployment.</p>
     <p class="text-sm text-neutral-600">Build uses a separate snapshot of the current DB. The application keeps its current DB until Activate. Changes made after the snapshot are retained in the old DB and are not merged into the sample DB.</p>
     <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>
+    <p v-if="importError" role="alert" class="whitespace-pre-wrap rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ importError }}</p>
     <fieldset :disabled="!ready || locked" class="space-y-2 disabled:opacity-60">
       <label class="space-y-2 text-sm"><span class="block font-medium">Import DB statistics (.csv / .json)</span><input type="file" accept=".csv,text/csv,.json,application/json" @change="importFile" /></label>
     </fieldset>
     <p class="text-sm text-neutral-600">{{ importedFile ? `Imported file: ${importedFile.name}` : 'Import a CSV or JSON file to preview and build its data.' }}</p>
     <p class="text-sm text-neutral-500">The latest imported file supplies the row targets and generation rules directly. Protected tables keep their current seed/configuration rows. Version 1 supports single-column primary keys and acyclic foreign keys; preview reports unsupported structures before build.</p>
-    <details class="text-sm text-neutral-600"><summary>CSV statistics format</summary><p class="my-2">UTF-8 CSV, comma separated, up to 1 MB / 500 tables. The profile uses the current environment's schema version. estimated_rows sets the total target directly. Status accepts Estimated or Exact. is_sample is source metadata; FALSE does not exclude a table. Size, dead-tuple and scan counters are kept for comparison; index definitions and generation rules can be supplied using JSON.</p><pre class="overflow-auto rounded-lg bg-neutral-50 p-3 text-xs">{{ csvTemplate }}</pre></details>
+    <details class="text-sm text-neutral-600"><summary>CSV statistics format</summary><p class="my-2">UTF-8 CSV, comma separated, up to 1 MB / 500 tables. The profile uses the current environment's schema version. estimated_rows sets the total target directly. Status accepts Estimated, Exact or Unavailable. Unavailable counts can be blank; those tables retain their baseline rows without additional generation. is_sample is source metadata; FALSE does not exclude a table. Size, dead-tuple and scan counters are kept for comparison; index definitions and generation rules can be supplied using JSON.</p><pre class="overflow-auto rounded-lg bg-neutral-50 p-3 text-xs">{{ csvTemplate }}</pre></details>
     <details class="text-sm text-neutral-600"><summary>Profile JSON format</summary><p class="my-2">Replace the table name with the actual schema table. Optional column rules: constant, choice, sequence, text and uuid. Optional index definitions use name, columns, unique and method: btree. Unspecified non-key fields reuse a seed row.</p><pre class="max-h-64 overflow-auto rounded-lg bg-neutral-50 p-3 text-xs">{{ profileTemplate }}</pre></details>
     <div class="flex gap-3"><button type="button" class="rounded-lg border px-4 py-2 text-sm disabled:opacity-50" :disabled="!ready || locked || !profileId" @click="preview">Preview generation plan</button><button type="button" class="rounded-lg bg-[#3E6AE1] px-4 py-2 text-sm text-white disabled:opacity-50" :disabled="!canBuild" @click="build">Build Data Sample</button></div>
     <div v-if="previewJob?.error" role="alert" class="text-sm text-red-800">{{ previewJob.error.message }} ({{ previewJob.error.code }})</div>
     <div v-if="plan" class="space-y-3">
       <p class="text-sm font-medium">Additional rows: {{ plan.additional_rows.toLocaleString() }}</p>
       <p class="text-sm text-neutral-500">Estimated table/index growth: {{ plan.estimated_growth_bytes == null ? 'unknown for empty tables' : `${(plan.estimated_growth_bytes / 1048576).toFixed(1)} MiB` }}. Staging DB, dump snapshots, WAL and index-build workspace require additional storage.</p>
-      <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Table</th><th class="p-2">Imported rows</th><th class="p-2">Existing</th><th class="p-2">Target</th><th class="p-2">Additional</th></tr></thead><tbody><tr v-for="t in plan.tables" :key="`${t.schema}.${t.name}`" class="border-b"><td class="p-2">{{ t.schema }}.{{ t.name }} {{ t.protected ? '(protected)' : '' }}<details v-if="t.statistics" class="mt-1 text-xs text-neutral-500"><summary>Source statistics</summary><p>Table: {{ t.statistics.table_bytes.toLocaleString() }} bytes; indexes: {{ t.statistics.index_bytes.toLocaleString() }} bytes</p><p>Dead tuples: {{ t.statistics.dead_tuples.toLocaleString() }}; index scans: {{ t.statistics.index_scans.toLocaleString() }}; is_sample: {{ t.statistics.is_sample ? 'TRUE' : 'FALSE' }}</p><p v-if="t.statistics.reason">Reason: {{ t.statistics.reason }}</p></details></td><td class="p-2">{{ t.rows.toLocaleString() }}<span v-if="t.statistics" class="block text-xs text-neutral-500">{{ t.statistics.status }}</span></td><td class="p-2">{{ t.existing.toLocaleString() }}</td><td class="p-2">{{ t.target.toLocaleString() }}</td><td class="p-2">{{ t.additional.toLocaleString() }}</td></tr></tbody></table></div>
+      <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Table</th><th class="p-2">Imported rows</th><th class="p-2">Existing</th><th class="p-2">Target</th><th class="p-2">Additional</th></tr></thead><tbody><tr v-for="t in plan.tables" :key="`${t.schema}.${t.name}`" class="border-b"><td class="p-2">{{ t.schema }}.{{ t.name }} {{ t.protected ? '(protected)' : '' }}<details v-if="t.statistics" class="mt-1 text-xs text-neutral-500"><summary>Source statistics</summary><p>Table: {{ t.statistics.table_bytes.toLocaleString() }} bytes; indexes: {{ t.statistics.index_bytes.toLocaleString() }} bytes</p><p>Dead tuples: {{ t.statistics.dead_tuples.toLocaleString() }}; index scans: {{ t.statistics.index_scans.toLocaleString() }}; is_sample: {{ t.statistics.is_sample ? 'TRUE' : 'FALSE' }}</p><p v-if="t.statistics.reason">Reason: {{ t.statistics.reason }}</p></details></td><td class="p-2">{{ t.rows == null ? 'Not available' : t.rows.toLocaleString() }}<span v-if="t.statistics" class="block text-xs text-neutral-500">{{ t.statistics.status }}</span></td><td class="p-2">{{ t.existing.toLocaleString() }}</td><td class="p-2">{{ t.target.toLocaleString() }}</td><td class="p-2">{{ t.additional.toLocaleString() }}</td></tr></tbody></table></div>
       <ul v-if="plan.issues.length" role="alert" class="list-inside list-disc text-sm text-red-800"><li v-for="issue in plan.issues" :key="issue">{{ issue }}</li></ul>
       <details v-if="plan.warnings.length" class="text-sm text-amber-900"><summary>Generation assumptions and index notes</summary><ul class="mt-2 list-inside list-disc"><li v-for="warning in plan.warnings" :key="warning">{{ warning }}</li></ul></details>
     </div>

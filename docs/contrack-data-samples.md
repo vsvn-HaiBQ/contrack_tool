@@ -12,7 +12,7 @@ Update the backend/frontend source and rebuild using the existing switch-version
 - `backend/app/modules/contrack_environments/sample_runner.py`
 - `backend/app/modules/contrack_environments/sample_profile.py`
 
-SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 2` (including imported CSV statistics); the backend refuses to queue sample jobs if the host helper has not been updated.
+SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 3` (including unavailable row-count measurements); the backend refuses to queue sample jobs if the host helper has not been updated.
 
 The panel is shown in switch_version mode. Import/build actions require Current environment RUNNING backed by a successful READY version-switch record. It does not repair a failed WAR deployment. Existing `contrack_environments` permission protects every sample API.
 
@@ -35,17 +35,30 @@ Estimated,None,FALSE,public,ai_booking_training,204,40960,49152,0,0
 
 UTF-8 CSV (optional BOM), comma separated, at most 1 MB / 500 distinct schema/table rows. Headers may be reordered, but all ten headers are required with no extras or duplicates. CRLF and quoted fields containing commas are accepted. Use whole nonnegative integers without thousands separators or decimals. `estimated_rows` is limited to 1 billion per table; other counters are limited to signed 64-bit integers. Errors identify the CSV line; invalid files do not create a partial profile.
 
+If import fails, the UI stops the import flow, clears the previous file/preview and disables Preview/Build. The error includes the filename and CSV line and stays visible across automatic/manual refresh and other request errors. Only a successful new import clears it; reloading the whole page resets UI messages.
+
 | CSV column | Meaning in the tool |
 |---|---|
 | `schema`, `table` | Match tables in the actual active schema; preview blocks missing tables. |
 | `estimated_rows` | Desired **total** rows, not the number to append. Preview shows imported, existing, target and additional rows. |
-| `status` | `Estimated` or `Exact`, case insensitive. Estimated counts remain labeled approximate. Exclude rows whose measurements failed or are unavailable; do not replace missing counts with zero. |
+| `status` | `Estimated`, `Exact` or `Unavailable`, case insensitive. Estimated counts remain labeled approximate. Unavailable counts are not generation targets: keep that table's existing baseline rows. |
 | `reason` | Optional collection note, shown in source statistics. Empty, `None` or `null` is stored as no note. |
 | `is_sample` | Source metadata, TRUE/FALSE (case insensitive). FALSE rows are still imported and can grow; this flag does not protect a table or indicate a source seed row. |
 | `table_bytes`, `index_bytes` | Observed storage in bytes, retained for comparison. They do not define index count/columns or impose an exact resulting DB size. |
 | `dead_tuples`, `index_scans` | Observed activity counters, retained for comparison. Generation does not reproduce dead tuples or past workload statistics. |
 
 All statistics remain in the saved profile and generation plan. Preview exposes them under **Source statistics**. Existing indexes are retained. Bytes/scans cannot reconstruct index definitions; supply additional definitions or application-specific column rules using the advanced JSON profile below. JSON can retain CSV observations in each table's optional `statistics` object (`status`, `reason`, `is_sample`, `table_bytes`, `index_bytes`, `dead_tuples`, `index_scans`).
+
+`Unavailable / MetadataOnly` rows can have an empty `estimated_rows` cell (also `None`, `null` or `N/A`). Keep the empty CSV cell and its comma, so the storage counters stay in their original columns:
+
+```csv
+status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans
+Estimated,None,FALSE,public,admin_user,3,8192,49152,4,0
+Unavailable,MetadataOnly,FALSE,public,ai,,0,16384,0,0
+Unavailable,MetadataOnly,FALSE,public,ai_training_schedule_setting,,8192,16384,0,44
+```
+
+Unavailable tables appear as **Not available / Unavailable (protected)**, with target equal to the actual baseline count and additional rows = 0. Even a numeric placeholder in an Unavailable count cell is not treated as a measured target. Internally these entries have `rows: null`, `protected: true` and `statistics.status: "Unavailable"`; retain this combination when editing an advanced JSON profile. Empty/noninteger counts on Estimated or Exact rows still reject the entire import. Missing tables and an empty parent table needed by growing FK children can still block preview; the tool cannot infer missing data volumes.
 
 If the baseline already has more rows than the imported target, preview blocks generation for that table: use a cleaner baseline or an advanced JSON profile with `protected: true` for reference/configuration tables. A CSV with volume statistics alone may need seeds/rules for empty required columns or application constraints; preview explains blockers before build.
 
