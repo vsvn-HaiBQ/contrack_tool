@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import csv
+import io
 import json
 import math
 import re
@@ -30,6 +32,72 @@ def fields(value, allowed, required=()):
         raise ProfileError("Profile contains missing or unsupported fields.")
 
 
+CSV_COLUMNS = ('status', 'reason', 'is_sample', 'schema', 'table', 'estimated_rows',
+               'table_bytes', 'index_bytes', 'dead_tuples', 'index_scans')
+STAT_COUNTERS = ('table_bytes', 'index_bytes', 'dead_tuples', 'index_scans')
+
+
+def validate_statistics(value):
+    keys = ('status', 'reason', 'is_sample', *STAT_COUNTERS)
+    fields(value, keys, keys)
+    if value['status'] not in ('Estimated', 'Exact'):
+        raise ProfileError('status must be Estimated or Exact; exclude failed/unavailable measurements before import.')
+    if type(value['is_sample']) is not bool:
+        raise ProfileError('is_sample must be TRUE or FALSE.')
+    if value['reason'] is not None and (not isinstance(value['reason'], str) or len(value['reason']) > 500 or
+                                      any(ord(c) < 32 for c in value['reason'])):
+        raise ProfileError('reason must be empty or text of at most 500 characters without control characters.')
+    if any(type(value[k]) is not int or not 0 <= value[k] <= 9_223_372_036_854_775_807 for k in STAT_COUNTERS):
+        raise ProfileError('Statistics counters must be nonnegative 64-bit integers.')
+    return dict(value)
+
+
+def csv_profile(content, name, schema_version):
+    """Convert customer measurements to a declarative profile, never executable SQL."""
+    if not isinstance(content, str) or len(content.encode('utf-8')) > 1_000_000:
+        raise ProfileError('CSV must be UTF-8 text of at most 1 MB.')
+    reader = csv.reader(io.StringIO(content.removeprefix('\ufeff'), newline=''), strict=True)
+    tables = []
+    try:
+        headers = [h.strip() for h in next(reader, [])]
+        if len(headers) != len(CSV_COLUMNS) or set(headers) != set(CSV_COLUMNS):
+            raise ProfileError('CSV headers must be: ' + ','.join(CSV_COLUMNS))
+        for values in reader:
+            if not values:
+                continue
+            try:
+                if len(values) != len(headers):
+                    raise ProfileError('Expected exactly 10 columns; quote values containing commas.')
+                row = dict(zip(headers, (v.strip() for v in values)))
+                counters = {}
+                for key in ('estimated_rows', *STAT_COUNTERS):
+                    if not re.fullmatch(r'[0-9]{1,19}', row[key]):
+                        raise ProfileError(key + ' must be a nonnegative integer, without separators or decimals.')
+                    counters[key] = int(row[key])
+                if row['is_sample'].lower() not in ('true', 'false'):
+                    raise ProfileError('is_sample must be TRUE or FALSE.')
+                statistics = validate_statistics({
+                    'status': {'estimated': 'Estimated', 'exact': 'Exact'}.get(row['status'].lower(), row['status']),
+                    'reason': None if row['reason'].lower() in ('', 'none', 'null') else row['reason'],
+                    'is_sample': row['is_sample'].lower() == 'true',
+                    **{k: counters[k] for k in STAT_COUNTERS},
+                })
+                # Validate every row here to attach its line number to errors. The final validation checks duplicates.
+                table = {'schema': row['schema'], 'name': row['table'], 'rows': counters['estimated_rows'],
+                         'statistics': statistics}
+                validate_profile({'format_version': 1, 'name': name, 'schema_version': schema_version, 'tables': [table]})
+                if any(t['schema'] == table['schema'] and t['name'] == table['name'] for t in tables):
+                    raise ProfileError('Duplicate schema/table measurement.')
+                tables.append(table)
+                if len(tables) > 500:
+                    raise ProfileError('Supply between 1 and 500 tables.')
+            except ProfileError as exc:
+                raise ProfileError(f'CSV row {reader.line_num}: {exc}') from exc
+    except csv.Error as exc:
+        raise ProfileError(f'CSV row {reader.line_num}: malformed CSV quoting.') from exc
+    return validate_profile({'format_version': 1, 'name': name, 'schema_version': schema_version, 'tables': tables})
+
+
 def validate_profile(value):
     fields(value, ("format_version", "name", "schema_version", "tables"), ("format_version", "name", "schema_version", "tables"))
     if type(value["format_version"]) is not int or value["format_version"] != 1:
@@ -42,7 +110,7 @@ def validate_profile(value):
     seen, index_names = set(), set()
     result = {"format_version": 1, "name": value["name"], "schema_version": value["schema_version"], "tables": []}
     for table in value["tables"]:
-        fields(table, ("schema", "name", "rows", "protected", "columns", "indexes", "index_count"), ("schema", "name", "rows"))
+        fields(table, ("schema", "name", "rows", "protected", "columns", "indexes", "index_count", "statistics"), ("schema", "name", "rows"))
         schema, name = identifier(table["schema"]), identifier(table["name"])
         if schema.startswith("pg_") or schema == "information_schema" or (schema, name) in seen:
             raise ProfileError("Duplicate or system tables are not allowed.")
@@ -97,7 +165,8 @@ def validate_profile(value):
             raise ProfileError("index_count must be between 0 and 1000.")
         result["tables"].append({"schema": schema, "name": name, "rows": table["rows"],
                                  "protected": table.get("protected", False), "columns": clean_columns,
-                                 "indexes": clean_indexes, **({"index_count": table["index_count"]} if "index_count" in table else {})})
+                                 "indexes": clean_indexes, **({"index_count": table["index_count"]} if "index_count" in table else {}),
+                                 **({'statistics': validate_statistics(table['statistics'])} if 'statistics' in table else {})})
     return result
 
 
@@ -135,6 +204,10 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     catalog = {table_key(t): t for t in metadata}
     index_owners = {(t['schema'], i['name']): table_key(t) for t in metadata for i in t['indexes']}
     issues, warnings, tables = [], [], []
+    if any(t.get('statistics', {}).get('status') == 'Estimated' for t in profile['tables']):
+        warnings.append('Customer row counts marked Estimated are approximate measurements, used as total generation targets after scaling.')
+    if any('statistics' in t for t in profile['tables']):
+        warnings.append('is_sample is source metadata, not protection or a table filter. Table/index bytes, dead tuples and index scans are observational; existing indexes are retained. Supply index definitions separately to add indexes.')
     for entry in profile["tables"]:
         key = table_key(entry)
         if key not in catalog:

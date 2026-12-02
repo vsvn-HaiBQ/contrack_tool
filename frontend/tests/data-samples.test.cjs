@@ -8,6 +8,9 @@ const vue = require('vue');
 const renderer = vue.createRenderer({ createElement: type => ({type}), createText: text => ({text}), createComment: () => ({}),
   setText(){},setElementText(){},patchProp(){},insert(){},remove(){},parentNode(){},nextSibling(){} });
 const flush = async () => { await new Promise(r=>setImmediate(r)); await vue.nextTick(); };
+const importJson = (state, rows=204) => state.importFile({target:{files:[{
+  name:'input.json',size:200,text:async()=>JSON.stringify({format_version:1,name:'Input data',schema_version:'5.2.0',
+    tables:[{schema:'public',name:'ai_booking_training',rows}]})}],value:'input.json'}});
 function mount(t, overrides={}) {
   const calls=[];
   const data={enabled:true,ready:true,busy:false,profiles:[{id:'profile-1',profile:{name:'Customer A',schema_version:'5.2.0',tables:[]}}],datasets:[],jobs:[]};
@@ -16,6 +19,7 @@ function mount(t, overrides={}) {
     preview:async(...args)=>{calls.push(['preview',...args]);return {...job};},
     build:async id=>{calls.push(['build',id]);return {...job,action:'build'};},
     importProfile:async p=>{calls.push(['import',p]);return data.profiles[0];},
+    importCsv:async(...args)=>{calls.push(['importCsv',...args]);return data.profiles[0];},
     action:async(...args)=>{calls.push(args);return {...job,action:args[0]};},...overrides};
   const file=path.join(__dirname,'../src/modules/contrack_environments/DataSamplesPanel.vue');
   const parsed=parse(fs.readFileSync(file,'utf8'),{filename:file});
@@ -38,27 +42,32 @@ function mount(t, overrides={}) {
 
 test('samples require a RUNNING environment and cannot preview while shared environment lock is busy',async t=>{
   const {state,props,calls}=mount(t);await flush();
+  await importJson(state);calls.length=0;
   props.environment.status='UNKNOWN';await state.preview();assert.equal(calls.length,0);
   props.environment.status='RUNNING';props.busy=true;await state.preview();assert.equal(calls.length,0);
 });
 
-test('preview freezes selected values, blocks duplicate clicks immediately and gates build on completed preview',async t=>{
+test('preview uses the imported file with backend defaults, blocks duplicate clicks and gates build on completed preview',async t=>{
   const {state,calls}=mount(t);await flush();
   await state.build();assert.equal(calls.length,0);
-  state.scale.value=10;state.seed.value=42;
+  await importJson(state);calls.length=0;
   await state.preview();await state.preview();
-  assert.deepEqual(calls,[['preview','profile-1',10,42]]);
+  assert.deepEqual(calls,[['preview','profile-1']]);
   assert.equal(state.locked.value,true);
   await state.refresh();assert.equal(state.canBuild.value,true);
   await state.build();assert.deepEqual(calls[1],['build','20261202T100000-aaaaaaaaaaaa']);
 });
 
-test('changing profile inputs or source DB invalidates preview',async t=>{
-  const {state,props}=mount(t);await flush();await state.preview();await state.refresh();
+test('reimporting a file invalidates preview, and changing environments requires a fresh import',async t=>{
+  const {state,props,calls}=mount(t);await flush();
+  await state.preview();assert.equal(calls.length,0);assert.equal(state.profileId.value,'');
+  await importJson(state);await state.preview();await state.refresh();
   assert.ok(state.plan.value);
-  state.scale.value=25;await flush();assert.equal(state.plan.value,undefined);
+  await importJson(state,300);await flush();assert.equal(state.plan.value,undefined);
   state.previewJob.value={status:'SUCCESS',result:{plan:{issues:[]}}};
   props.environment.database='ct_other';await flush();assert.equal(state.plan.value,undefined);
+  await state.refresh();assert.equal(state.profileId.value,'');assert.equal(state.importedFile.value,null);
+  const before=calls.length;await state.preview();assert.equal(calls.length,before);
 });
 
 test('a preview with blockers cannot build',async t=>{
@@ -82,6 +91,32 @@ test('oversized or malformed imported JSON is rejected before any API mutation',
   const event=file=>({target:{files:[file],value:'profile.json'}});
   await state.importFile(event({size:1_000_001,text:async()=>'{ }'}));assert.match(state.error.value,/1 MB/);
   await state.importFile(event({size:10,text:async()=>'{ invalid'}));assert.equal(calls.length,0);
+});
+
+test('CSV import sends the original measurements to the server and derives a profile name from the filename',async t=>{
+  const {state,calls}=mount(t);await flush();
+  const content='\ufeffstatus,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans\r\nEstimated,None,FALSE,public,admin_user,2,8192,49152,6,0\r\n';
+  const input={files:[{name:'Customer DB.CSV',size:content.length,text:async()=>content}],value:'Customer DB.CSV'};
+  await state.importFile({target:input});
+  assert.deepEqual(calls,[['importCsv','Customer DB',content]]);
+  assert.equal(input.value,'');assert.equal(state.error.value,'');assert.equal(state.profileId.value,'profile-1');
+});
+
+test('CSV parser errors are visible and failed imports preserve the previous profile selection',async t=>{
+  const {state,calls}=mount(t,{importCsv:async()=>{throw Error('CSV row 2: estimated_rows must be a nonnegative integer.');}});
+  await flush();await importJson(state);calls.length=0;
+  const input={files:[{name:'customer.csv',size:10,text:async()=> 'invalid'}],value:'customer.csv'};
+  await state.importFile({target:input});
+  assert.match(state.error.value,/CSV row 2/);assert.equal(state.profileId.value,'profile-1');
+  assert.equal(state.importedFile.value.name,'input.json');
+  assert.equal(state.sending.value,false);assert.equal(input.value,'');assert.equal(calls.length,0);
+});
+
+test('JSON profiles and UTF-8 BOM JSON remain importable',async t=>{
+  const {state,calls}=mount(t);await flush();
+  const profile={format_version:1,name:'Advanced rules',schema_version:'5.2.0',tables:[]};
+  await state.importFile({target:{files:[{name:'advanced.json',size:100,text:async()=> '\ufeff'+JSON.stringify(profile)}],value:'advanced.json'}});
+  assert.deepEqual(calls,[['import',profile]]);
 });
 
 test('finished sample jobs notify parent to refresh runtime/catalog and retain job errors',async t=>{

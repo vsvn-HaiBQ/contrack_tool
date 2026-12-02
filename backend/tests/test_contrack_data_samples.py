@@ -14,7 +14,7 @@ from test_contrack_environments import EnvironmentTestCase
 from app.modules.contrack_environments.catalog import DatabaseBaseline, VersionCatalogService
 from app.modules.contrack_environments.config import EnvironmentError
 from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, change_jdbc, file_lock, save_json, sha256
-from app.modules.contrack_environments.sample_profile import ProfileError, literal, make_plan, validate_profile
+from app.modules.contrack_environments.sample_profile import ProfileError, csv_profile, literal, make_plan, validate_profile
 from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL
 from app.modules.contrack_environments.sample_service import SampleService
 from app.modules.contrack_environments.state import EnvironmentLock, RunHistoryService, read_yaml
@@ -41,6 +41,10 @@ def profile():
     return {'format_version': 1, 'name': 'Customer A', 'schema_version': '5.2.0', 'tables': [
         {'schema': 'public', 'name': 'items', 'rows': 6},
         {'schema': 'public', 'name': 'projects', 'rows': 3}]}
+
+
+CSV_HEADER = 'status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans\n'
+CSV_DATA = CSV_HEADER + 'Estimated,None,FALSE,public,items,6,8192,32768,30,0\nExact,,TRUE,public,projects,3,8192,49152,6,2\n'
 
 
 class SampleHost(HostRunner):
@@ -126,6 +130,51 @@ class Bridge:
 
 
 class ProfileTests(unittest.TestCase):
+    def test_csv_example_preserves_statistics_and_false_rows_are_generation_targets(self):
+        path = Path(__file__).resolve().parents[2] / 'deploy/contrack-environments/data-sample-statistics.example.csv'
+        p = csv_profile('\ufeff' + path.read_text(encoding='utf-8').replace('\n', '\r\n'), 'Customer DB', '5.2.0')
+        self.assertEqual([t['rows'] for t in p['tables']], [2, 6, 204])
+        self.assertTrue(all(not t['protected'] for t in p['tables']))
+        self.assertEqual(p, validate_profile(p))
+        table = p['tables'][0]
+        self.assertEqual(table['statistics'], {'status': 'Estimated', 'reason': None, 'is_sample': False,
+            'table_bytes': 8192, 'index_bytes': 49152, 'dead_tuples': 6, 'index_scans': 0})
+        plan = make_plan(p, [metadata_table(t['name']) for t in p['tables']], 100, 1)
+        self.assertEqual(plan['issues'], [])
+        self.assertEqual(plan['additional_rows'], 209)
+        self.assertEqual(plan['tables'][0]['statistics'], table['statistics'])
+        self.assertTrue(any('approximate' in w for w in plan['warnings']))
+        self.assertTrue(all(not t['indexes'] for t in plan['tables']))
+
+    def test_csv_handles_reordered_headers_quoted_reason_and_lowercase_boolean(self):
+        content = ('table,schema,status,reason,is_sample,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans\r\n'
+                   'items,public,estimated,"stats, collected",false,6,8192,32768,30,0\r\n\r\n')
+        p = csv_profile(content, 'Customer DB', '5.2.0')
+        self.assertEqual(p['tables'][0]['statistics']['reason'], 'stats, collected')
+        self.assertFalse(p['tables'][0]['statistics']['is_sample'])
+
+    def test_csv_rejects_invalid_measurements_with_row_numbers(self):
+        row = 'Estimated,None,FALSE,public,items,6,8192,32768,30,0'
+        invalid = [(0, 'Error'), (2, 'yes'), (3, 'pg_catalog'), (4, 'items; DROP TABLE items'),
+                   (5, '-1'), (5, '1.5'), (5, ''), (5, '1000000001'), (6, '9223372036854775808'),
+                   (7, 'NaN'), (8, '-1'), (9, '1e6')]
+        for column, value in invalid:
+            values = row.split(',')
+            values[column] = value
+            with self.subTest(column=column, value=value), self.assertRaisesRegex(ProfileError, 'CSV row 2:'):
+                csv_profile(CSV_HEADER + ','.join(values), 'Customer', '5.2.0')
+        for content in [CSV_HEADER + row + ',extra', CSV_HEADER + row + '\n' + row,
+                        CSV_HEADER + 'Estimated,"unterminated']:
+            with self.subTest(content=content), self.assertRaisesRegex(ProfileError, 'CSV row'):
+                csv_profile(content, 'Customer', '5.2.0')
+
+    def test_csv_rejects_bad_headers_empty_and_oversized_files(self):
+        for content in ['', CSV_HEADER, CSV_DATA.replace('index_scans', 'table_bytes'),
+                        CSV_DATA.replace('index_scans', 'sql'), 'x' * 1_000_001, '\u00e9' * 500_001,
+                        CSV_HEADER + ''.join(f'Exact,,FALSE,public,t{i},0,0,0,0,0\n' for i in range(501))]:
+            with self.subTest(size=len(content)), self.assertRaises(ProfileError):
+                csv_profile(content, 'Customer', '5.2.0')
+
     def test_dependency_order_counts_and_protected_seed_rows(self):
         plan = make_plan(profile(), metadata(), 100, 7)
         self.assertEqual(plan['issues'], [])
@@ -336,6 +385,38 @@ class SampleWorkflowTests(EnvironmentTestCase):
         p['tables'][0]['columns'] = {'name': {'kind': 'constant', 'value': float('nan')}}
         with self.assertRaises(EnvironmentError): self.s.import_profile(p, 'user')
 
+    def test_csv_profile_uses_running_schema_and_builds_only_in_staging(self):
+        imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
+        self.assertEqual(imported['profile']['schema_version'], '5.2.0')
+        self.assertEqual(self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')['id'], imported['id'])
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['status'], 'SUCCESS', preview)
+        self.assertEqual(preview['result']['plan']['tables'][0]['statistics']['index_bytes'], 32768)
+        build = self.action('build', {'preview_id': preview['run_id']})
+        self.assertEqual(build['status'], 'SUCCESS', build)
+        self.assertEqual([t['count'] for t in self.host.databases[build['working_database']]], [3, 6])
+        self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
+        self.assertNotIn('stop', self.host.calls)
+        self.assertFalse(any(q.startswith('CREATE INDEX') for _, q in self.host.queries))
+
+    def test_csv_import_requires_current_environment_and_leaves_no_partial_profile_on_error(self):
+        with self.assertRaisesRegex(EnvironmentError, 'CSV row 2'):
+            self.s.import_csv(CSV_HEADER + 'Estimated,None,FALSE,public,items,-1,0,0,0,0', 'Customer', 'user')
+        self.assertFalse(self.s.profiles.exists())
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'status': 'UNKNOWN'})
+        with self.assertRaises(EnvironmentError) as caught:
+            self.s.import_csv(CSV_DATA, 'Customer', 'user')
+        self.assertEqual(caught.exception.code, 'SAMPLE_ENVIRONMENT_NOT_READY')
+
+    def test_old_host_is_rejected_before_queueing_profiles_with_statistics(self):
+        imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
+        actual = self.host.check()
+        actual['data_samples_protocol'] = 1
+        with patch.object(self.host, 'check', return_value=actual), self.assertRaises(EnvironmentError) as caught:
+            self.s.begin('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1}, 'user')
+        self.assertEqual(caught.exception.code, 'SAMPLE_HOST_UPDATE_REQUIRED')
+        self.assertFalse(EnvironmentLock.busy(self.settings.path('lock')))
+
     def test_existing_host_lock_blocks_sample_jobs_and_host_request_cannot_replay(self):
         p = self.s.import_profile(profile(), 'user')
         lock_path = self.settings.path('lock')
@@ -364,15 +445,31 @@ class SampleWorkflowTests(EnvironmentTestCase):
         client = TestClient(app)
         base = '/api/contrack-environments/data-samples'
         self.assertEqual(client.get(base).status_code, 401)
+        self.assertEqual(client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_DATA}).status_code, 401)
         for route in router.routes:
             for dependency in route.dependant.dependencies:
                 if dependency.call is not service:
                     app.dependency_overrides[dependency.call] = lambda: SimpleNamespace(username='api-user')
         imported = client.post(base + '/profiles', json={'profile': profile()})
         self.assertEqual(imported.status_code, 200, imported.text)
-        payload = {'profile_id': imported.json()['id'], 'scale': 100, 'seed': 1}
+        imported_csv = client.post(base + '/profiles/csv', json={'name': 'Customer CSV', 'content': CSV_DATA})
+        self.assertEqual(imported_csv.status_code, 200, imported_csv.text)
+        self.assertEqual(imported_csv.json()['profile']['schema_version'], '5.2.0')
+        self.assertEqual(client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_DATA, 'schema_version': 'other'}).status_code, 422)
+        invalid_csv = client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_HEADER + 'bad'})
+        self.assertEqual(invalid_csv.status_code, 400, invalid_csv.text)
+        self.assertIn('CSV row 2', invalid_csv.json()['detail'])
+        payload = {'profile_id': imported.json()['id']}
         self.assertEqual(client.post(base + '/preview', json={**payload, 'sql': 'DROP DATABASE postgres'}).status_code, 422)
         queued = client.post(base + '/preview', json=payload)
         self.assertEqual(queued.status_code, 202, queued.text)
         job = client.get(base + '/jobs/' + queued.json()['run_id'])
         self.assertEqual(job.json()['status'], 'SUCCESS', job.text)
+        self.assertEqual(job.json()['result']['plan']['scale'], 100)
+        self.assertEqual(job.json()['result']['plan']['seed'], 1)
+        self.assertEqual([t['target'] for t in job.json()['result']['plan']['tables']], [6, 3])
+        queued_csv = client.post(base + '/preview', json={**payload, 'profile_id': imported_csv.json()['id']})
+        self.assertEqual(queued_csv.status_code, 202, queued_csv.text)
+        csv_job = client.get(base + '/jobs/' + queued_csv.json()['run_id'])
+        self.assertEqual(csv_job.json()['status'], 'SUCCESS', csv_job.text)
+        self.assertEqual(csv_job.json()['result']['plan']['tables'][0]['statistics']['dead_tuples'], 30)

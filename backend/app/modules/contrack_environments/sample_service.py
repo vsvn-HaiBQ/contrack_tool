@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 
 from .config import EnvironmentError, contained
-from .sample_profile import ProfileError, canonical, fingerprint, validate_profile
+from .sample_profile import ProfileError, canonical, csv_profile, fingerprint, validate_profile
 from .state import EnvironmentLock, RuntimeStateService, now, read_yaml, write_atomic_text
 from .version_switch import SSHHostRunner, VersionSwitchService
 
@@ -65,6 +65,14 @@ class SampleService:
             write_atomic_text(path, canonical({'id': profile_id, 'profile': profile, 'actor': actor, 'imported_at': now()}))
         return self.profile(profile_id)
 
+    def import_csv(self, content, name, actor):
+        current = self.ready()
+        try:
+            profile = csv_profile(content, name, current.get('schema_version'))
+        except ProfileError as exc:
+            raise EnvironmentError(str(exc), 'INVALID_SAMPLE_PROFILE') from exc
+        return self.import_profile(profile, actor)
+
     def get_job(self, job_id, include_log=True):
         directory = self.job_dir(job_id)
         state = read_yaml(directory / 'state.yaml')
@@ -117,7 +125,7 @@ class SampleService:
             current = self.ready()
             # Same SSH transport and same root identity as a normal switch. No new SSH permission is needed.
             actual = VersionSwitchService(self.settings, self.runner)._check_host()
-            if actual.get('data_samples_protocol') != 1:
+            if actual.get('data_samples_protocol') != 2:
                 raise EnvironmentError('Update host_runner.py, sample_runner.py and sample_profile.py together on the Linux host.',
                                        'SAMPLE_HOST_UPDATE_REQUIRED', 503)
             if action == 'preview':

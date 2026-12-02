@@ -1,6 +1,7 @@
 import { http } from "../../shared/http";
 
-export type SampleTable = { schema: string; name: string; existing: number; target: number; additional: number; protected: boolean };
+export type SampleStatistics = { status: "Estimated" | "Exact"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
+export type SampleTable = { schema: string; name: string; rows: number; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics };
 export type SamplePlan = { tables: SampleTable[]; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
 export type SampleJob = {
   run_id: string; action: string; status: string; created_at: string; working_database: string;
@@ -20,7 +21,8 @@ export const samplesApi = {
   overview: () => http<SamplesOverview>(base),
   job: (id: string) => http<SampleJob>(`${base}/jobs/${encodeURIComponent(id)}`),
   importProfile: (profile: unknown) => post<SampleProfile>("profiles", { profile }),
-  preview: (profile_id: string, scale: number, seed: number) => post<SampleJob>("preview", { profile_id, scale, seed }),
+  importCsv: (name: string, content: string) => post<SampleProfile>("profiles/csv", { name, content }),
+  preview: (profile_id: string) => post<SampleJob>("preview", { profile_id }),
   build: (preview_id: string) => post<SampleJob>("build", { preview_id }),
   action: (action: "validate" | "activate" | "publish", dataset_id: string) => post<SampleJob>(action, { dataset_id }),
 };

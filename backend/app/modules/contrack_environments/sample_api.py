@@ -32,6 +32,11 @@ class ImportProfile(StrictModel):
     profile: dict
 
 
+class ImportCSV(StrictModel):
+    name: str = Field(min_length=1, max_length=100)
+    content: str = Field(min_length=1, max_length=1_000_000)
+
+
 class Preview(StrictModel):
     profile_id: str = Field(max_length=60)
     scale: float = Field(default=100, gt=0, le=1000, allow_inf_nan=False)
@@ -63,6 +68,12 @@ def get_job(job_id: str, s: SampleService = Depends(service)):
 def import_profile(body: ImportProfile, actor: User = Depends(require_menu_permission('contrack_environments')),
                    s: SampleService = Depends(service)):
     return call(lambda: s.import_profile(body.profile, actor.username))
+
+
+@router.post('/profiles/csv')
+def import_csv(body: ImportCSV, actor: User = Depends(require_menu_permission('contrack_environments')),
+               s: SampleService = Depends(service)):
+    return call(lambda: s.import_csv(body.content, body.name, actor.username))
 
 
 def enqueue(action, body, tasks, actor, s):

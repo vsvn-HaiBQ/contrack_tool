@@ -12,19 +12,52 @@ Update the backend/frontend source and rebuild using the existing switch-version
 - `backend/app/modules/contrack_environments/sample_runner.py`
 - `backend/app/modules/contrack_environments/sample_profile.py`
 
-SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 1`; the backend refuses to queue sample jobs if the host helper has not been updated.
+SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 2` (including imported CSV statistics); the backend refuses to queue sample jobs if the host helper has not been updated.
 
 The panel is shown in switch_version mode. Import/build actions require Current environment RUNNING backed by a successful READY version-switch record. It does not repair a failed WAR deployment. Existing `contrack_environments` permission protects every sample API.
 
 The target is PostgreSQL 16 in the existing Docker container. pg_dump, pg_restore and createdb run inside it. Clone preserves source encoding/locale and object grants within the same cluster. The PostgreSQL role needs CREATE DATABASE, dump/restore and privileges to restore existing application-role grants.
 
-## Profile format
+## CSV statistics import
+
+Use **Import DB statistics (.csv / .json)** after a successful Switch Version. CSV imports use the current RUNNING environment's schema version and the filename (without `.csv`) as the profile name. The same file can be imported again after switching versions to create a profile for that schema version. Import and preview do not insert data.
+
+The UI uses the file just imported directly. There are no Customer profile, Target scale or Random seed controls. Counts/rules come from the input without rescaling; generation uses the backend defaults (scale 100%, seed 1). The imported filename is shown for reference. Import again after reloading the page or switching environments; saved profiles and job history remain available for audit.
+
+Example: [`data-sample-statistics.example.csv`](../deploy/contrack-environments/data-sample-statistics.example.csv), matching the supplied customer measurements:
+
+```csv
+status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans
+Estimated,None,FALSE,public,admin_user,2,8192,49152,6,0
+Estimated,None,FALSE,public,ai,6,8192,32768,30,0
+Estimated,None,FALSE,public,ai_booking_training,204,40960,49152,0,0
+```
+
+UTF-8 CSV (optional BOM), comma separated, at most 1 MB / 500 distinct schema/table rows. Headers may be reordered, but all ten headers are required with no extras or duplicates. CRLF and quoted fields containing commas are accepted. Use whole nonnegative integers without thousands separators or decimals. `estimated_rows` is limited to 1 billion per table; other counters are limited to signed 64-bit integers. Errors identify the CSV line; invalid files do not create a partial profile.
+
+| CSV column | Meaning in the tool |
+|---|---|
+| `schema`, `table` | Match tables in the actual active schema; preview blocks missing tables. |
+| `estimated_rows` | Desired **total** rows, not the number to append. Preview shows imported, existing, target and additional rows. |
+| `status` | `Estimated` or `Exact`, case insensitive. Estimated counts remain labeled approximate. Exclude rows whose measurements failed or are unavailable; do not replace missing counts with zero. |
+| `reason` | Optional collection note, shown in source statistics. Empty, `None` or `null` is stored as no note. |
+| `is_sample` | Source metadata, TRUE/FALSE (case insensitive). FALSE rows are still imported and can grow; this flag does not protect a table or indicate a source seed row. |
+| `table_bytes`, `index_bytes` | Observed storage in bytes, retained for comparison. They do not define index count/columns or impose an exact resulting DB size. |
+| `dead_tuples`, `index_scans` | Observed activity counters, retained for comparison. Generation does not reproduce dead tuples or past workload statistics. |
+
+All statistics remain in the saved profile and generation plan. Preview exposes them under **Source statistics**. Existing indexes are retained. Bytes/scans cannot reconstruct index definitions; supply additional definitions or application-specific column rules using the advanced JSON profile below. JSON can retain CSV observations in each table's optional `statistics` object (`status`, `reason`, `is_sample`, `table_bytes`, `index_bytes`, `dead_tuples`, `index_scans`).
+
+If the baseline already has more rows than the imported target, preview blocks generation for that table: use a cleaner baseline or an advanced JSON profile with `protected: true` for reference/configuration tables. A CSV with volume statistics alone may need seeds/rules for empty required columns or application constraints; preview explains blockers before build.
+
+Backend endpoint: `POST /api/contrack-environments/data-samples/profiles/csv` with JSON body `{ "name": "Customer DB", "content": "<CSV text>" }`. The server selects schema_version from the current environment; the caller cannot supply a DB name or override the schema version. The original JSON endpoint remains available.
+
+## Advanced JSON profile format
 
 Use `deploy/contrack-environments/data-sample-profile.example.json` as a format example. **Its table/column names are illustrative: replace them with actual names in your schema.**
 
-The file is JSON, at most 1 MB, with format_version 1, name, schema_version and tables. schema_version must match the switched environment. Each table supplies schema, name and rows. Only listed tables have targets; other tables are cloned and retained.
+Advanced JSON files are at most 1 MB, with format_version 1, name, schema_version and tables. schema_version must match the switched environment. Each table supplies schema, name and rows. Only listed tables have targets; other tables are cloned and retained. CSV imports produce the same normalized profile format internally.
 
-- `rows` is the desired total, not an append count. Target = round(rows × scale / 100). Lower targets block preview rather than deleting existing records.
+- `rows` is the desired total, not an append count. The UI uses this target directly. Lower targets block preview rather than deleting existing records.
 - `protected: true` keeps existing rows irrespective of scale/imported count; use for configuration/reference tables.
 - PK/FK metadata comes from the real schema. Profiles cannot supply SQL, FK definitions, shell commands or a DB name.
 - `columns` contains optional generation rules. FK columns are assigned together from actual parent keys, including composite FK tuples; do not assign independent rules to these columns.
@@ -46,7 +79,7 @@ The seed makes generated keys, FK assignment and choices reproducible for the sa
 ## User workflow
 
 1. Complete Switch Version and confirm RUNNING.
-2. Import profile JSON in **Data samples**, then choose scale/seed.
+2. Import customer CSV (or advanced profile JSON) in **Data samples**. The file is used automatically with its original row counts/rules. The example targets totals of 2 admin_user, 6 ai and 204 ai_booking_training rows.
 3. Select **Preview generation plan**. Inspect existing/target/additional counts, estimates, notes and blockers. Preview does not insert anything.
 4. **Build Data Sample** captures a pg_dump snapshot, restores a fresh `ct_ds_*` DB, generates parent-first, adds indexes and runs ANALYZE. The application continues using the old DB.
 5. **Validate** checks exact targets, schema fingerprint and orphan FK tuples. A validated dump is frozen for reuse.

@@ -1,0 +1,4 @@
+status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans
+Estimated,None,FALSE,public,admin_user,2,8192,49152,6,0
+Estimated,None,FALSE,public,ai,6,8192,32768,30,0
+Estimated,None,FALSE,public,ai_booking_training,204,40960,49152,0,0
