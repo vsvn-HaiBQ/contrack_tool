@@ -80,8 +80,8 @@ class SampleService:
             schema_version = self.ready().get('schema_version')
         try:
             profile, collection = collection_profile(content, name, schema_version)
-            if schema_version == '5.2.2':
-                profile['source_model'] = builtin_model('contrack-5.2.2')
+            if schema_version in ('5.2.1', '5.2.2'):
+                profile['source_model'] = builtin_model('contrack-' + schema_version)
         except ProfileError as exc:
             raise EnvironmentError(str(exc), 'INVALID_CUSTOMER_ZIP') from exc
         return self.import_profile(profile, actor, collection=collection)
@@ -105,8 +105,8 @@ class SampleService:
         current = self.ready()
         try:
             profile = csv_profile(content, name, current.get('schema_version'))
-            if current.get('schema_version') == '5.2.2':
-                profile['source_model'] = builtin_model('contrack-5.2.2')
+            if current.get('schema_version') in ('5.2.1', '5.2.2'):
+                profile['source_model'] = builtin_model('contrack-' + current['schema_version'])
         except ProfileError as exc:
             raise EnvironmentError(str(exc), 'INVALID_SAMPLE_PROFILE') from exc
         return self.import_profile(profile, actor)

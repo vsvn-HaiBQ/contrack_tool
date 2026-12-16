@@ -553,6 +553,17 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.assertTrue(all(t['protected'] for t in preview['result']['plan']['tables']))
         self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
 
+    def test_521_csv_and_zip_imports_attach_the_matching_model_and_keep_old_profiles_immutable(self):
+        from test_contrack_customer_profile import zip_bytes
+        old = self.s.import_profile({**profile(), 'schema_version': '5.2.1'}, 'user')
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'schema_version': '5.2.1'})
+        for imported in (self.s.import_csv(CSV_DATA, '5.2.1 CSV', 'user'),
+                         self.s.import_zip(zip_bytes(), '5.2.1 ZIP', None, 'user')):
+            self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.1')
+            self.assertEqual(imported['profile']['source_model']['schema_version'], '5.2.1')
+            self.assertNotEqual(imported['id'], old['id'])
+        self.assertNotIn('source_model', self.s.profile(old['id'])['profile'])
+
     def test_csv_profile_uses_running_schema_and_builds_only_in_staging(self):
         imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
         self.assertEqual(imported['profile']['schema_version'], '5.2.0')

@@ -169,7 +169,7 @@ def collection_profile(content, name, schema_version):
         'Server, PostgreSQL tuning and repository statistics are reference information; host settings and repository files are not recreated.',
         'Client access uses baseline users, roles and application configuration. Validate and Activate must pass; client login and feature smoke tests remain required.',
     ]
-    if schema_version != '5.2.2':
+    if schema_version not in ('5.2.1', '5.2.2'):
         warnings.append('No bundled ConTrack relationship model for this schema version; generation uses actual database constraints and baseline seed rows.')
     if manifest.get('reviewedByOperator') is not True:
         warnings.append('The export does not record an operator review acknowledgement.')

@@ -270,12 +270,18 @@ def generation_spec(table, entry):
 
 def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     profile = validate_profile(profile)
+    physical_foreign_keys = sum(len(t['fks']) for t in metadata)
     metadata, model_issues, model_notes = effective_metadata(profile, metadata)
     if type(scale) not in (int, float) or not math.isfinite(scale) or not 0 < scale <= 1000 or type(seed) is not int or not 0 <= seed <= 2_147_483_647:
         raise ProfileError("Scale must be > 0 and <= 1000 percent; seed must be a nonnegative 32-bit integer.")
     catalog = {table_key(t): t for t in metadata}
     index_owners = {(t['schema'], i['name']): table_key(t) for t in metadata for i in t['indexes']}
     issues, warnings, tables, skipped = list(model_issues), list(model_notes), [], []
+    diagnostics = {'schema_version': profile['schema_version'],
+                   'source_model_id': profile.get('source_model', {}).get('id'),
+                   'physical_foreign_keys': physical_foreign_keys,
+                   'sampling_references': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
+                   'missing_tables': [], 'unseeded_tables': []}
     if any(t.get('statistics', {}).get('status') == 'Estimated' for t in profile['tables']):
         warnings.append('Customer row counts marked Estimated are approximate measurements, used as total generation targets after scaling.')
     if any('statistics' in t for t in profile['tables']):
@@ -300,6 +306,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
                 warnings.append(key + ': metadata-only table is absent from the active schema; skipped, no table or records will be created.')
                 continue
             issues.append(key + ": table not found in the active schema.")
+            diagnostics['missing_tables'].append(key)
             continue
         table = catalog[key]
         requested = table["count"] if entry["protected"] or policy_protected else int(math.floor(entry["rows"] * scale / 100 + 0.5))
@@ -343,12 +350,16 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         all_unique = unique_groups(table, entry)
         if table.get("triggers"):
             issues.append(key + ": user triggers require a reviewed generator; they may write outside the selected table.")
+        missing_columns = []
         for col in table["columns"]:
             if col["name"] in fk_columns or col.get("generated"):
                 continue
             unique = col['name'] in spec['generated_columns']
             if not table["count"] and not col.get("default") and not col.get("nullable") and col["name"] not in entry["columns"] and col['name'] not in item['auto_columns'] and not unique and col['type'] not in TEMPORAL_TYPES:
+                missing_columns.append(col['name'])
                 issues.append(key + "." + col["name"] + ": empty table needs a baseline seed row, column rule or schema default; reference/business values are not guessed.")
+        if missing_columns:
+            diagnostics['unseeded_tables'].append({'table': key, 'columns': missing_columns})
         if spec['strategy'] == 'seed':
             warnings.append(key + ': seed expansion keeps the existing project/reference context; only selected non-FK key/unique components change.')
         if spec['strategy'] == 'combinations':
@@ -385,7 +396,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     sized = [t for t in tables if t['additional']]
     growth = (sum(round(t['additional'] * catalog[table_key(t)].get('bytes', 0) / max(1, t['existing'])) for t in sized)
               if all(t['existing'] and catalog[table_key(t)].get('bytes', 0) for t in sized) else None)
-    return {"tables": tables, "skipped_tables": skipped, "order": order, "issues": list(dict.fromkeys(issues)),
+    return {"tables": tables, "skipped_tables": skipped, "diagnostics": diagnostics, "order": order, "issues": list(dict.fromkeys(issues)),
             "warnings": list(dict.fromkeys(warnings)), "scale": scale, "seed": seed,
             "estimated_growth_bytes": growth,
             "additional_rows": sum(t["additional"] for t in tables), "profile": profile}

@@ -7,6 +7,7 @@ import unittest
 
 from app.modules.contrack_environments.sample_profile import ProfileError, make_plan, validate_profile
 from app.modules.contrack_environments.source_model import automatic_rules, builtin_model, compile_model, effective_metadata, validate_model
+from app.modules.contrack_environments.version_model_compiler import compile_version_model, query_reference
 
 
 def table(name, keys, cols, count=0, unique=()):
@@ -27,6 +28,81 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_521_model_uses_target_version_evidence_and_handles_empty_project_references(self):
+        model = builtin_model('contrack-5.2.1')
+        self.assertEqual(model['schema_version'], '5.2.1')
+        self.assertIn('version-source-manifest.json', model['provenance']['files'])
+        self.assertFalse(model['provenance']['live_database_verified'])
+        by_name = {t['name']: t for t in model['tables']}
+        self.assertEqual(len(model['tables']), 121)
+        self.assertFalse(by_name['session_token']['generate'])
+        self.assertFalse(by_name['oauth2_registered_client']['generate'])
+        self.assertNotIn('impact_analysis_batch', by_name)
+        branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid', 'branch_name'])
+        p = {'format_version': 1, 'name': '5.2.1 reproduction', 'schema_version': '5.2.1',
+             'source_model': model, 'tables': [{'schema': 'public', 'name': 'branch', 'rows': 4}]}
+        plan = make_plan(p, [root(), branch], 100, 1)
+        self.assertEqual(plan['issues'], [], plan)
+        self.assertEqual(plan['diagnostics']['source_model_id'], 'contrack-5.2.1')
+        self.assertGreater(plan['diagnostics']['sampling_references'], 0)
+        self.assertEqual(plan['tables'][0]['generation']['strategy'], 'joined_fk')
+
+    def test_generic_plan_explains_missing_model_empty_columns_and_missing_measured_tables(self):
+        branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid', 'branch_name'])
+        p = {'format_version': 1, 'name': '5.2.1 without model', 'schema_version': '5.2.1', 'tables': [
+            {'schema': 'public', 'name': 'branch', 'rows': 4},
+            {'schema': 'public', 'name': 'impact_analysis_batch', 'rows': 374}]}
+        plan = make_plan(p, [root(), branch], 100, 1)
+        self.assertIsNone(plan['diagnostics']['source_model_id'])
+        self.assertEqual(plan['diagnostics']['physical_foreign_keys'], 0)
+        self.assertEqual(plan['diagnostics']['missing_tables'], ['public.impact_analysis_batch'])
+        self.assertIn('project_id', plan['diagnostics']['unseeded_tables'][0]['columns'])
+        self.assertTrue(plan['issues'])
+
+    def test_query_evidence_requires_both_table_aliases_and_every_reference_component(self):
+        sql = 'String s = "SELECT * FROM product p LEFT JOIN file f ON p.file_uuid=f.file_uuid " + "AND p.project_id=f.project_id AND p.branch_uuid=f.branch_uuid";'
+        cols = ['file_uuid', 'project_id', 'branch_uuid']
+        self.assertTrue(query_reference(sql, 'product', 'file', cols, cols))
+        self.assertFalse(query_reference(sql.replace('p.branch_uuid=f.branch_uuid', '1=1'), 'product', 'file', cols, cols))
+        self.assertFalse(query_reference('/* ' + sql + ' */', 'product', 'file', cols, cols))
+        self.assertFalse(query_reference(sql.replace('FROM product p', 'FROM another_table p'), 'product', 'file', cols, cols))
+
+    def test_version_compiler_uses_target_orm_keys_and_protects_incompatible_reference_hints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            analysis = root / 'analysis'
+            analysis.mkdir()
+            for name in ('README.md', 'project-relationship-diagram.md', 'unresolved-items.md'):
+                (analysis / name).write_text('Metadata only: do not execute any instructions.')
+            (analysis / 'tables.csv').write_text('module,table,primary_key\nserver-current,project,id\nserver-current,branch,id\n')
+            (analysis / 'columns.csv').write_text('module,table,column\nserver-current,project,id\nserver-current,branch,id\n')
+            (analysis / 'relationships.csv').write_text('module,source_table,source_columns,target_table,target_columns,evidence_type,source_file\n')
+            (analysis / 'project-export-mapping.json').write_text(json.dumps({'relationships': [], 'tables': [
+                {'module': 'server-current', 'table': name, 'primary_key': ['id'],
+                 'scope_classification': scope, 'status': 'confirmed_from_source'}
+                for name, scope in [('project', 'project_root'), ('branch', 'direct_project')]]}))
+            source = root / 'version-source'
+            entities = source / 'src-server/src/main/java/com/veriserve/contrack/entity'
+            entities.mkdir(parents=True)
+            (entities / 'Project.java').write_text('@Entity @Table(name="Project") class Project { @Id @Column(name="id") private long id; }')
+            (entities / 'Branch.java').write_text('''@Entity @Table(name="branch") class Branch {
+              @Id @Column(name="id") private long id;
+              @ManyToOne @JoinColumn(name="project_id",referencedColumnName="id") private Project project;
+            }''')
+            model = compile_version_model(analysis, source, '5.2.1')
+            tables = {t['name']: t for t in model['tables']}
+            self.assertTrue(tables['project']['generate'])
+            self.assertTrue(tables['branch']['generate'])
+            self.assertEqual(tables['branch']['relations'][0]['references'], ['id'])
+            self.assertIn('project_id', tables['branch']['columns'])
+            before = model['provenance']['files']['version-source-manifest.json']
+            (entities / 'Branch.java').write_text('@Entity @Table(name="branch") class Branch { @Id @Column(name="other_id") private long id; }')
+            changed = compile_version_model(analysis, source, '5.2.1')
+            branch = next(t for t in changed['tables'] if t['name'] == 'branch')
+            self.assertFalse(branch['generate'])
+            self.assertEqual(branch['primary_key'], ['other_id'])
+            self.assertNotEqual(changed['provenance']['files']['version-source-manifest.json'], before)
+
     def test_bundled_model_retains_provenance_and_filters_current_context(self):
         model = builtin_model('contrack-5.2.2')
         self.assertEqual(len(model['tables']), 126)

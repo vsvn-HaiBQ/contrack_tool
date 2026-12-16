@@ -19,6 +19,8 @@ SSH still accepts only `check` and `run <run-id>`. Password and restricted-key a
 
 For the supplied ConTrack 5.2.2 analysis, use the ready [linked-project profile](../deploy/contrack-environments/contrack-5.2.2-sample.example.json) and [Vietnamese instructions](contrack-5.2.2-data-sample-vi.md). The source model is compiled into `backend/app/modules/contrack_environments/sample_models/contrack-5.2.2.json`; it is packaged with the backend. The normalized model is included in private job requests, so the host needs the Python helpers but not the original external analysis folder or a second copy of the JSON model.
 
+Schema 5.2.1 now has its own bundled model verified against the local 5.2.1 ORM/query source. See [5.2.1 empty-table diagnostics and update steps](contrack-5.2.1-data-sample-vi.md). ZIP/CSV imports attach the exact model for 5.2.1 or 5.2.2; older stored inputs must be reimported and previewed. A model is not attached across schema versions.
+
 The panel is shown in switch_version mode. Preview/build actions and imports that infer the current schema require Current environment RUNNING backed by a successful READY version-switch record. ZIP imports with an explicit target schema can be staged before the first switch. They do not repair a failed deployment. Existing `contrack_environments` permission protects every sample API.
 
 The target is PostgreSQL 16 in the existing Docker container. pg_dump, pg_restore and createdb run inside it. Clone preserves source encoding/locale and object grants within the same cluster. The PostgreSQL role needs CREATE DATABASE, dump/restore and privileges to restore existing application-role grants.

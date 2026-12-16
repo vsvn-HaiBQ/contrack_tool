@@ -104,11 +104,18 @@ class NativeSQLTests(unittest.TestCase):
         self.assertEqual(result, [{'projects': 3, 'items': 6, 'orphans': 0, 'preserved_seed': 'seed', 'unique_uuids': 6}])
 
     def test_source_informed_core_sample_joins_projects_and_checks_references_without_db_fks(self):
+        self.assert_core_model_sql('5.2.2')
+
+    def test_521_model_generates_linked_empty_core_tables_and_retains_login_seed_in_postgres(self):
+        self.assert_core_model_sql('5.2.1')
+
+    def assert_core_model_sql(self, version):
         fixture = Path(__file__).parent / 'fixtures/contrack_522_core.sql'
         setup = fixture.read_text(encoding='utf-8')
-        sample = Path(__file__).resolve().parents[2] / 'deploy/contrack-environments/contrack-5.2.2-sample.example.json'
+        sample = Path(__file__).resolve().parents[2] / ('deploy/contrack-environments/contrack-' + version + '-sample.example.json')
         p = json.loads(sample.read_text(encoding='utf-8'))
-        p['source_model'] = builtin_model(p['source_model'])
+        p['schema_version'] = version
+        p['source_model'] = builtin_model('contrack-' + version)
         p = validate_profile(p)
         rows = self.engine(SCHEMA_SQL, setup=setup)
         raw = json.loads(next(iter(rows[0].values())))

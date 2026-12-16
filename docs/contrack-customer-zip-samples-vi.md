@@ -34,7 +34,7 @@ Nếu server đã switch xong, bỏ qua bước 1–4 và nhập ZIP tại **Bui
 
 Count `Estimated`/`Exact` trở thành mục tiêu tổng tối thiểu: nếu baseline có nhiều record hơn thì giữ nguyên. `Unavailable` giữ `rows: null` và không sinh thêm. Không lấy table/index bytes để suy ra DDL index, độ dài trường hay phân bố giá trị. Dead tuples/index scans không được giả lập thành hoạt động trên DB.
 
-Schema **5.2.2** tự gắn model `contrack-5.2.2`, gồm composite key và quan hệ theo project từ bộ entity-analysis. Preview vẫn đối chiếu catalog DB thực. Bảng tài khoản/role/session/license, bảng chưa xác định hoặc ngoài phạm vi model được bảo vệ/loại theo chính sách model và hiển thị trong plan. Model là phân tích source, chưa phải xác nhận schema server khách hàng. Schema khác sử dụng constraint thực và seed baseline; nếu thiếu quan hệ/cột bắt buộc thì Preview chặn để bổ sung seed hoặc dùng JSON có rule được hỗ trợ.
+Schema **5.2.1** và **5.2.2** tự gắn model tương ứng `contrack-5.2.1` / `contrack-5.2.2`, gồm composite key và quan hệ theo project. Model 5.2.1 được đối chiếu source ORM/query 5.2.1; xem [hướng dẫn sửa lỗi thiếu seed trên 5.2.1](contrack-5.2.1-data-sample-vi.md). Preview vẫn đối chiếu catalog DB thực. Bảng tài khoản/role/session/license, bảng chưa xác định hoặc ngoài phạm vi model được bảo vệ/loại theo chính sách model và hiển thị trong plan. Model là phân tích source, chưa phải xác nhận schema server khách hàng. Schema khác sử dụng constraint thực và seed baseline; nếu thiếu quan hệ/cột bắt buộc thì Preview chặn để bổ sung seed hoặc dùng JSON có rule được hỗ trợ.
 
 ## Điều kiện dùng ConTrack client
 

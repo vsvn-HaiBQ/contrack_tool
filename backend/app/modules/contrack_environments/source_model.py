@@ -98,7 +98,7 @@ def compile_model(directory, schema_version='5.2.2'):
 
 
 def builtin_model(model_id):
-    if model_id != 'contrack-5.2.2':
+    if model_id not in {'contrack-5.2.1', 'contrack-5.2.2'}:
         raise ValueError('Unknown built-in source model.')
     return validate_model(json.loads((Path(__file__).parent / 'sample_models' / (model_id + '.json')).read_text(encoding='utf-8')))
 

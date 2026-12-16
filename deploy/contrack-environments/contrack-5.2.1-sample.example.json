@@ -1,0 +1,102 @@
+{
+  "format_version": 1,
+  "name": "ConTrack 5.2.1 linked project sample",
+  "schema_version": "5.2.1",
+  "source_model": "contrack-5.2.1",
+  "target_mode": "minimum",
+  "tables": [
+    {
+      "schema": "public",
+      "name": "project",
+      "rows": 2,
+      "columns": {
+        "project_name": {
+          "kind": "text",
+          "prefix": "Sample project "
+        }
+      }
+    },
+    {
+      "schema": "public",
+      "name": "branch",
+      "rows": 4,
+      "columns": {
+        "branch_name": {
+          "kind": "text",
+          "prefix": "Sample branch "
+        },
+        "removed": {
+          "kind": "constant",
+          "value": false
+        }
+      }
+    },
+    {
+      "schema": "public",
+      "name": "project_member",
+      "rows": 2
+    },
+    {
+      "schema": "public",
+      "name": "repository_setting",
+      "rows": 2,
+      "columns": {
+        "repo_name": {
+          "kind": "text",
+          "prefix": "Sample repository "
+        },
+        "removed": {
+          "kind": "constant",
+          "value": false
+        }
+      }
+    },
+    {
+      "schema": "public",
+      "name": "file",
+      "rows": 20
+    },
+    {
+      "schema": "public",
+      "name": "product",
+      "rows": 20,
+      "columns": {
+        "name": {
+          "kind": "text",
+          "prefix": "Sample product "
+        }
+      }
+    },
+    {
+      "schema": "public",
+      "name": "element",
+      "rows": 200,
+      "columns": {
+        "name": {
+          "kind": "text",
+          "prefix": "Sample element "
+        },
+        "index": {
+          "kind": "sequence",
+          "start": 1
+        }
+      }
+    },
+    {
+      "schema": "public",
+      "name": "attribute_setting",
+      "rows": 8,
+      "columns": {
+        "attribute_name": {
+          "kind": "text",
+          "prefix": "Sample attribute "
+        }
+      }
+    },
+    {
+      "schema": "public",
+      "name": "attribute",
+      "rows": 400
+    }
+  ]
+}

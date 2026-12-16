@@ -2,7 +2,8 @@ import { http } from "../../shared/http";
 
 export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
 export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics };
-export type SamplePlan = { tables: SampleTable[]; skipped_tables?: Array<{ schema: string; name: string; reason: string }>; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
+export type SampleDiagnostics = { schema_version: string; source_model_id: string | null; physical_foreign_keys: number; sampling_references: number; missing_tables: string[]; unseeded_tables: Array<{ table: string; columns: string[] }> };
+export type SamplePlan = { tables: SampleTable[]; skipped_tables?: Array<{ schema: string; name: string; reason: string }>; diagnostics?: SampleDiagnostics; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
 export type SampleJob = {
   run_id: string; action: string; status: string; created_at: string; working_database: string;
   step?: string; error?: { code: string; message: string }; log?: string;
