@@ -1,5 +1,7 @@
 # Data samples after Switch Version
 
+When measurements omit required parent data, Preview now provides [parent target editing and recipe audit](contrack-required-parent-targets-vi.md). It creates a new generation recipe without altering customer measurements or the live DB. Backend/host helper fingerprints must match even when both advertise protocol 6.
+
 Sampling protocol 6 fixes overly broad contained-key inference and adds complete trace/domain links, the verified file-flag user/key/action mapping and nullable optional references. See [Vietnamese migration and seven-table regression details](contrack-sampling-relations-vi.md). Deploy all four host helpers together and run a fresh Preview; protocol-5 previews cannot be used for Build.
 
 Customer collection ZIPs can be imported before switching and linked to that run, or imported after a successful switch. See [Vietnamese ZIP workflow and client prerequisites](contrack-customer-zip-samples-vi.md). The export format version is separate from the selected ConTrack schema. ZIP input converts to the existing declarative profile; Preview/Build/Validate/Activate remain explicit steps.
@@ -31,7 +33,7 @@ The target is PostgreSQL 16 in the existing Docker container. pg_dump, pg_restor
 
 Use **Import DB statistics (.csv / .json)** after a successful Switch Version. CSV imports use the current RUNNING environment's schema version and the filename (without `.csv`) as the profile name. The same file can be imported again after switching versions to create a profile for that schema version. Import and preview do not insert data.
 
-The UI uses the file just imported directly. There are no Customer profile, Target scale or Random seed controls. Counts/rules come from the input without rescaling; generation uses the backend defaults (scale 100%, seed 1). The imported filename is shown for reference. Ordinary CSV/JSON imports must be imported again after reload or switching; profiles/history remain available for audit. A ZIP explicitly linked to the successful current switch is restored automatically from its persisted request instead.
+The UI uses the selected input directly. There are no Customer profile, Target scale or Random seed controls. Counts/rules come from the input without rescaling; generation uses the backend defaults (scale 100%, seed 1). Explicit inputs and adjusted parent recipes are remembered for the current run/DB/WAR and restored after reload. A ZIP staged before a switch is linked to that switch's request. Arbitrary historical profiles are never auto-selected, and inputs from another active DB are not reused.
 
 Example: [`data-sample-statistics.example.csv`](../deploy/contrack-environments/data-sample-statistics.example.csv), matching the supplied customer measurements:
 

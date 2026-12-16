@@ -8,7 +8,7 @@ import unittest
 from app.modules.contrack_environments.sample_profile import ProfileError, make_plan, validate_profile
 from app.modules.contrack_environments.source_model import attach_builtin_model, automatic_rules, builtin_model, compile_model, effective_metadata, validate_model
 from app.modules.contrack_environments.version_model_compiler import compile_version_model, query_reference
-from app.modules.contrack_environments.host_runner import sampling_protocol
+from app.modules.contrack_environments.host_runner import sampling_helper_fingerprint, sampling_protocol
 
 
 def table(name, keys, cols, count=0, unique=()):
@@ -29,6 +29,15 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_helper_fingerprint_ignores_line_endings_but_detects_changed_policy(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for name in ('host_runner.py', 'sample_runner.py', 'sample_profile.py', 'source_model.py'):
+                (Path(a) / name).write_bytes(b'SAMPLE_PROTOCOL = 6\n# policy\n')
+                (Path(b) / name).write_bytes(b'\xef\xbb\xbfSAMPLE_PROTOCOL = 6\r\n# policy\r\n')
+            self.assertEqual(sampling_helper_fingerprint(a), sampling_helper_fingerprint(b))
+            (Path(b) / 'source_model.py').write_text('SAMPLE_PROTOCOL = 6\n# revised policy\n')
+            self.assertNotEqual(sampling_helper_fingerprint(a), sampling_helper_fingerprint(b))
+
     def test_contained_feature_keys_are_not_treated_as_ownership_foreign_keys(self):
         branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid'], 1)
         product = table('product', ['project_id', 'branch_uuid', 'product_uuid'], ['project_id', 'branch_uuid', 'product_uuid'])

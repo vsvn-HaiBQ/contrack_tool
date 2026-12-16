@@ -11,9 +11,9 @@ import re
 SAMPLE_PROTOCOL = 6
 
 if __package__:
-    from .source_model import automatic_rules, effective_metadata, hint_for, validate_model
+    from .source_model import BUILTIN_MODELS, automatic_rules, effective_metadata, hint_for, validate_model
 else:
-    from source_model import automatic_rules, effective_metadata, hint_for, validate_model
+    from source_model import BUILTIN_MODELS, automatic_rules, effective_metadata, hint_for, validate_model
 
 
 class ProfileError(ValueError):
@@ -286,7 +286,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
                    'source_model_id': profile.get('source_model', {}).get('id'),
                    'physical_foreign_keys': physical_foreign_keys,
                    'sampling_references': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
-                   'missing_tables': [], 'unseeded_tables': []}
+                   'missing_tables': [], 'unseeded_tables': [], 'required_seed_tables': []}
     if any(t.get('statistics', {}).get('status') == 'Estimated' for t in profile['tables']):
         warnings.append('Customer row counts marked Estimated are approximate measurements, used as total generation targets after scaling.')
     if any('statistics' in t for t in profile['tables']):
@@ -378,6 +378,8 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         issues.append("Additional row count exceeds the host data_samples.max_rows budget.")
     growing = {table_key(t) for t in tables if t["additional"]}
     targets = {table_key(t): t["target"] for t in tables}
+    planned = {table_key(t): t for t in tables}
+    required_seeds = {}
     dependencies = {}
     for key in growing:
         dependencies[key] = set()
@@ -388,6 +390,17 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
             parent = fk["schema"] + "." + fk["table"]
             if parent not in catalog or targets.get(parent, catalog.get(parent, {}).get("count", 0)) == 0:
                 issues.append(key + ": referenced table " + parent + " has no rows.")
+                parent_entry = planned.get(parent, {})
+                parent_hint = hint_for(profile.get('source_model'), fk['table'])
+                explicitly_protected = parent_entry.get('protected') and parent_entry.get('statistics', {}).get('status') != 'Unavailable'
+                bundled = profile.get('source_model', {}).get('id') == BUILTIN_MODELS.get(profile['schema_version'])
+                need = required_seeds.setdefault(parent, {'table': parent,
+                    'existing': catalog.get(parent, {}).get('count', 0), 'target': targets.get(parent, 0),
+                    'measurement_status': parent_entry.get('statistics', {}).get('status'),
+                    'can_set_target': bool(bundled and parent in catalog and parent_hint and parent_hint['generate'] and not explicitly_protected),
+                    'required_by': []})
+                if key not in need['required_by']:
+                    need['required_by'].append(key)
             if parent in growing:
                 dependencies[key].add(parent)
     order = []
@@ -401,6 +414,24 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     sized = [t for t in tables if t['additional']]
     growth = (sum(round(t['additional'] * catalog[table_key(t)].get('bytes', 0) / max(1, t['existing'])) for t in sized)
               if all(t['existing'] and catalog[table_key(t)].get('bytes', 0) for t in sized) else None)
+    diagnostics['required_seed_tables'] = [dict(required_seeds[key], required_by=sorted(required_seeds[key]['required_by'])) for key in sorted(required_seeds)]
+    for need in diagnostics['required_seed_tables']:
+        parent = catalog.get(need['table'], {})
+        scope = parent.get('schema', '') + ('.branch' if {'project_id', 'branch_uuid'}.issubset(parent.get('pk', [])) else '.project')
+        contexts = max(1, targets.get(scope, catalog.get(scope, {}).get('count', 0)))
+        multiple = 1
+        for child_key in need['required_by']:
+            child = planned.get(child_key, {})
+            if child.get('generation', {}).get('strategy') != 'combinations':
+                continue
+            child_fks = catalog[child_key].get('generation_fks', catalog[child_key]['fks'])
+            covered = {c for fk in child_fks if fk['schema'] + '.' + fk['table'] == need['table'] for c in fk['columns']}
+            other_counts = [targets.get(fk['schema'] + '.' + fk['table'], catalog.get(fk['schema'] + '.' + fk['table'], {}).get('count', 0))
+                            for fk in child_fks if set(fk['columns']) - covered]
+            available = max(other_counts, default=0)
+            if available:
+                multiple = max(multiple, math.ceil(child['target'] / available))
+        need['suggested_rows'] = min(1_000_000_000, contexts * multiple)
     return {"tables": tables, "skipped_tables": skipped, "diagnostics": diagnostics, "order": order, "issues": list(dict.fromkeys(issues)),
             "warnings": list(dict.fromkeys(warnings)), "scale": scale, "seed": seed,
             "estimated_growth_bytes": growth,

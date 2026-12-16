@@ -19,6 +19,18 @@ SAMPLE_PROTOCOL = 6
 # layers; project-scoped feature/configuration tables are deliberately absent.
 OWNERSHIP_PARENTS = {'branch', 'repository_setting', 'file', 'product', 'element', 'attribute_setting'}
 TRACE_TABLES = {'in_process_trace', 'inter_process_trace', 'in_process_trace_status', 'inter_process_trace_status'}
+# Feature ownership is explicit: matching key column names alone are insufficient.
+FEATURE_PARENTS = {
+    'attribute_evidence_enum': ('attribute_evidence_setting',),
+    'diffs_analysis_result': ('analysis_task',),
+    'element_analysis_result': ('analysis_task',),
+    'fmea': ('fmea_set',),
+    'fmea_action_priority': ('fmea_vendor',),
+    'fmea_display_column_detail': ('fmea_display_column',),
+    'fmea_failure_mode': ('fmea_guideword',),
+    'fmea_rating_involuntary': ('fmea_rating', 'fmea_vendor'),
+    'tag': ('branch_in_repository',),
+}
 
 
 def names(values):
@@ -169,6 +181,15 @@ def effective_metadata(profile, raw, scale=100):
         table['source_model_active'] = True
         table['source_model_columns'] = ['user_id' if user_id_variant and c == 'userid' else c for c in hint['columns']]
         candidates = list(hint['relations'])
+        # A branch can exist before it has tags. The list/join of its tags is an
+        # inverse association, not a mandatory branch -> tag foreign key.
+        if table['name'].lower() == 'branch_in_repository':
+            candidates = [rel for rel in candidates if not (rel['evidence'] == 'inferred_query' and rel['table'].lower() == 'tag')]
+        for parent_name in FEATURE_PARENTS.get(table['name'].lower(), ()):
+            parent_hint = hint_for(model, parent_name)
+            if parent_hint and parent_hint['primary_key'] and set(parent_hint['primary_key']).issubset(columns):
+                candidates.append({'table': parent_name, 'columns': parent_hint['primary_key'],
+                                   'references': parent_hint['primary_key'], 'evidence': 'feature_ownership_policy'})
         # Only known ownership layers may supply a contained-key sampling reference.
         # Arbitrary tables with a project/branch key are NOT mandatory parents.
         if 'project_id' in columns:

@@ -70,6 +70,69 @@ INSERT INTO project_member VALUES('p1',1);
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_evidence_analysis_and_fmea_own_keys_and_parent_targets_execute_in_postgres(self):
+        fixtures = Path(__file__).parent / 'fixtures'
+        setup = (fixtures / 'contrack_522_core.sql').read_text(encoding='utf-8') + (fixtures / 'contrack_520_feature_parents.sql').read_text(encoding='utf-8')
+        parent_rows = {'analysis_task': 2, 'attribute_evidence_setting': 2, 'fmea_set': 1,
+                       'fmea_vendor': 2, 'fmea_display_column': 1, 'fmea_guideword': 1, 'fmea_rating': 2}
+        child_rows = {'attribute_evidence_enum': 3, 'diffs_analysis_result': 4, 'element_analysis_result': 4,
+                      'fmea': 3, 'fmea_action_priority': 4, 'fmea_display_column_detail': 4,
+                      'fmea_failure_mode': 3, 'fmea_rating_involuntary': 3, 'branch_in_repository': 3}
+        p = validate_profile({'format_version': 1, 'name': 'Feature dependency regression', 'schema_version': '5.2.0',
+            'source_model': builtin_model('contrack-5.2.0'),
+            'tables': [{'schema': 'public', 'name': name, 'rows': rows} for name, rows in {**parent_rows, **child_rows}.items()]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        initial = {'project', 'branch', 'repository_setting', 'file', 'product', 'contrack_user', 'user_role'}
+        counts = {t['name']: int(t['name'] in initial) for t in raw}
+        for t in raw:
+            t['count'] = counts[t['name']]
+        missing = {**p, 'tables': [t for t in p['tables'] if t['name'] in child_rows]}
+        missing_plan = make_plan(missing, raw, 100, 1)
+        self.assertEqual(missing_plan['diagnostics']['unseeded_tables'], [])
+        needs = missing_plan['diagnostics']['required_seed_tables']
+        self.assertTrue(all(t['can_set_target'] for t in needs))
+        self.assertIn('public.fmea_set', [t['table'] for t in needs])
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan['issues'])
+        metadata, issues, _notes = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        catalog = {table_key(t): t for t in metadata}
+        entries = {table_key(t): t for t in plan['tables']}
+        self.assertFalse(any(fk['table'] == 'tag' for fk in catalog['public.branch_in_repository']['fks']))
+        pools = {**{name: 1 for name in parent_rows}, 'attribute_evidence_enum': 2, 'diffs_analysis_result': 2,
+                 'element_analysis_result': 2, 'fmea': 1, 'fmea_action_priority': 2, 'fmea_display_column_detail': 1,
+                 'fmea_failure_mode': 1, 'branch_in_repository': 1}
+        statements, checks = [], []
+        active = ''
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_db, query):
+                if query.endswith(' SELECT count(*) FROM ds_values'):
+                    return str(pools[active])
+                if query.startswith('SELECT count(*)') or query.startswith('SELECT COALESCE(max('):
+                    return str(counts[re.search(r'FROM "public"\."([^\"]+)"', query)[1]])
+                if query.startswith('SELECT EXISTS'):
+                    checks.append(query)
+                    return 'f'
+                statements.append(query)
+                inserted = re.search(r'INSERT INTO "public"\."([^\"]+)"', query)
+                if inserted:
+                    counts[inserted[1]] = entries['public.' + inserted[1]]['target']
+                return ''
+            runner.sql = record
+            for key in plan['order']:
+                active = catalog[key]['name']
+                runner.generate_table('ct_ds_features', catalog[key], entries[key], catalog, 1)
+                catalog[key]['count'] = counts[active]
+            for t in raw:
+                t['count'] = counts[t['name']]
+            runner.inspect = lambda _db: raw
+            runner.validate_database('ct_ds_features', {'plan': plan, 'built_schema': runner.schema_hash(raw)})
+        invalid = ' OR '.join('(' + q.removeprefix('SELECT ') + ')' for q in checks)
+        columns = [f'(SELECT count(*) FROM "{name}") AS "{name}"' for name in child_rows]
+        result = self.engine('SELECT ' + ','.join(columns) + ',(' + invalid + ') AS invalid_references', statements, setup)
+        self.assertEqual(result, [{**child_rows, 'invalid_references': False}])
+
     def test_520_remaining_trace_domain_and_file_flags_build_with_valid_references(self):
         fixtures = Path(__file__).parent / 'fixtures'
         setup = (fixtures / 'contrack_522_core.sql').read_text(encoding='utf-8')

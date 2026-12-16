@@ -1,8 +1,9 @@
 import { http } from "../../shared/http";
 
 export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
-export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics };
-export type SampleDiagnostics = { schema_version: string; source_model_id: string | null; physical_foreign_keys: number; sampling_references: number; missing_tables: string[]; unseeded_tables: Array<{ table: string; columns: string[] }> };
+export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics; recipe_override?: boolean; original_rows?: number | null };
+export type ParentSeedTarget = { table: string; existing: number; target: number; measurement_status: string | null; can_set_target?: boolean; suggested_rows?: number; required_by: string[] };
+export type SampleDiagnostics = { schema_version: string; source_model_id: string | null; physical_foreign_keys: number; sampling_references: number; missing_tables: string[]; unseeded_tables: Array<{ table: string; columns: string[] }>; required_seed_tables?: ParentSeedTarget[]; configured_parent_targets?: ParentSeedTarget[] };
 export type SamplePlan = { tables: SampleTable[]; skipped_tables?: Array<{ schema: string; name: string; reason: string }>; diagnostics?: SampleDiagnostics; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
 export type SampleJob = {
   run_id: string; action: string; status: string; created_at: string; working_database: string;
@@ -32,6 +33,7 @@ export const samplesApi = {
     return http<SampleProfile>(`${base}/profiles/zip`, { method: "POST", body });
   },
   preview: (profile_id: string) => post<SampleJob>("preview", { profile_id }),
+  parentTargets: (preview_id: string, targets: Array<{ schema: string; table: string; rows: number }>) => post<SampleProfile>("profiles/parent-targets", { preview_id, targets }),
   build: (preview_id: string) => post<SampleJob>("build", { preview_id }),
   action: (action: "validate" | "activate" | "publish", dataset_id: string) => post<SampleJob>(action, { dataset_id }),
 };

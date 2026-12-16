@@ -32,6 +32,17 @@ DB_NAME = re.compile(r"ct_[a-z0-9_]{1,59}")
 SAMPLE_PROTOCOL = 6
 
 
+def sampling_helper_fingerprint(directory, host_file=None):
+    directory = Path(directory)
+    files = {'host_runner.py': Path(host_file) if host_file else directory / 'host_runner.py',
+             **{name: directory / name for name in ('sample_runner.py', 'sample_profile.py', 'source_model.py')}}
+    try:
+        digests = {name: hashlib.sha256(path.read_text(encoding='utf-8-sig').encode()).hexdigest() for name, path in files.items()}
+    except (OSError, UnicodeError):
+        return None
+    return hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
+
+
 def sampling_protocol(directory):
     """Advertise only a complete, matching helper set, without executing helper code."""
     try:
@@ -515,6 +526,7 @@ class HostRunner:
                 "parallel_deployments": [path.name for path in self.parallel_apps()],
                 "http_connector_ports": ports,
                 "data_samples_protocol": sampling_protocol(Path(__file__).parent),
+                "sampling_helper_fingerprint": sampling_helper_fingerprint(Path(__file__).parent, __file__),
                 "uid": os.getuid() if hasattr(os, "getuid") else 0,
                 "gid": os.getgid() if hasattr(os, "getgid") else 0}
 

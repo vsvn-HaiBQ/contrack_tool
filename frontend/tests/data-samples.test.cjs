@@ -21,6 +21,7 @@ function mount(t, overrides={}) {
     importProfile:async p=>{calls.push(['import',p]);return data.profiles[0];},
     importCsv:async(...args)=>{calls.push(['importCsv',...args]);return data.profiles[0];},
     importZip:async file=>{calls.push(['importZip',file.name]);return data.profiles[0];},
+    parentTargets:async(...args)=>{calls.push(['parents',...args]);return {id:'profile-derived',profile:{name:'Parent targets',source_model:{id:'contrack-5.2.0'}}};},
     action:async(...args)=>{calls.push(args);return {...job,action:args[0]};},...overrides};
   const file=path.join(__dirname,'../src/modules/contrack_environments/DataSamplesPanel.vue');
   const parsed=parse(fs.readFileSync(file,'utf8'),{filename:file});
@@ -75,6 +76,27 @@ test('a preview with blockers cannot build',async t=>{
   const {state,calls}=mount(t);await flush();
   state.previewJob.value={status:'SUCCESS',result:{plan:{issues:['cyclic foreign keys']}}};
   await state.build();assert.equal(calls.length,0);
+});
+
+test('parent targets create a new recipe, invalidate the old plan and require a new preview before build',async t=>{
+  const {state,calls,job}=mount(t);await flush();await importJson(state);calls.length=0;
+  state.previewJob.value={...job,status:'SUCCESS',result:{plan:{issues:['Missing parent'],diagnostics:{required_seed_tables:[
+    {table:'public.attribute_setting',can_set_target:true}, {table:'public.contrack_user',can_set_target:false}]}}}};
+  await flush();assert.equal(state.canSetParentTargets.value,true);
+  state.parentTargets.value['public.attribute_setting']=0;await state.applyParentTargets();assert.equal(calls.length,0);
+  state.parentTargets.value['public.attribute_setting']=8;await state.applyParentTargets();
+  assert.deepEqual(calls,[['parents',job.run_id,[{schema:'public',table:'attribute_setting',rows:8}]]]);
+  assert.equal(state.profileId.value,'profile-derived');assert.equal(state.plan.value,undefined);assert.equal(state.canBuild.value,false);
+  assert.match(state.parentNotice.value,/new recipe/);
+});
+
+test('failed parent-target edits retain the plan and their error through polling',async t=>{
+  const {state,job}=mount(t,{parentTargets:async()=>{throw Error('The environment changed');}});
+  await flush();await importJson(state);
+  state.previewJob.value={...job,status:'SUCCESS',result:{plan:{issues:['Missing parent'],diagnostics:{required_seed_tables:[{table:'public.attribute_setting',can_set_target:true}]}}}};
+  await flush();await state.applyParentTargets();assert.match(state.parentError.value,/environment changed/);
+  await state.refresh();assert.match(state.parentError.value,/environment changed/);assert.ok(state.plan.value);
+  assert.equal(state.canBuild.value,false);
 });
 
 test('preview adopts the resolved model/profile for an old input and waits for the new plan before build',async t=>{

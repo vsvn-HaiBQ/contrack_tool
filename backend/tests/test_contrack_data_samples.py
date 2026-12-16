@@ -346,6 +346,80 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.s.execute(state, lock)
         return self.s.get_job(state['run_id'])
 
+    def test_required_parent_targets_create_a_reviewable_recipe_keep_measurements_and_reload_selection(self):
+        from test_contrack_source_model import table, root
+        from app.modules.contrack_environments.source_model import builtin_model
+        from app.modules.contrack_environments.sample_profile import csv_profile
+        parent_key = ['project_id', 'branch_uuid', 'attribute_uuid']
+        element_key = ['project_id', 'branch_uuid', 'product_uuid', 'element_uuid']
+        self.host.databases['ct_source'] = [root(),
+            table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid'], 1),
+            table('product', element_key[:3], element_key[:3], 1),
+            table('element', element_key, element_key, 1),
+            table('attribute_setting', parent_key, [*parent_key, 'attribute_name']),
+            table('attribute', [*element_key, 'attribute_uuid'], [*element_key, 'attribute_uuid', 'value'])]
+        value = csv_profile(CSV_HEADER + 'Estimated,None,FALSE,public,attribute,4,0,0,0,0\nUnavailable,MetadataOnly,FALSE,public,attribute_setting,,0,0,0,0\n', 'Customer targets', '5.2.0')
+        value['source_model'] = builtin_model('contrack-5.2.0')
+        imported = self.s.import_profile(value, 'user')
+        original_path = self.s.profiles / (imported['id'] + '.json')
+        original_bytes = original_path.read_bytes()
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['status'], 'SUCCESS', preview.get('error'))
+        needs = preview['result']['plan']['diagnostics']['required_seed_tables']
+        self.assertEqual([p['table'] for p in needs], ['public.attribute_setting'])
+        self.assertTrue(needs[0]['can_set_target'])
+        self.assertEqual(needs[0]['suggested_rows'], 4)
+        before_databases = json.loads(json.dumps(self.host.databases))
+        derived = self.s.set_parent_targets(preview['run_id'], [{'schema': 'public', 'table': 'attribute_setting', 'rows': 4}], 'user')
+        self.assertNotEqual(derived['id'], imported['id'])
+        parent = next(t for t in derived['profile']['tables'] if t['name'] == 'attribute_setting')
+        self.assertEqual(parent['rows'], 4)
+        self.assertFalse(parent['protected'])
+        self.assertNotIn('statistics', parent)
+        self.assertEqual(derived['derivation']['parent_targets'][0]['original_statistics']['status'], 'Unavailable')
+        self.assertEqual(original_path.read_bytes(), original_bytes)
+        self.assertEqual(self.host.databases, before_databases)
+        self.assertEqual(SampleService(self.settings, self.s.runner).overview()['switch_profile']['imported']['id'], derived['id'])
+        followup = self.action('preview', {'profile_id': derived['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(followup['result']['plan']['issues'], [])
+        adjusted_parent = next(t for t in followup['result']['plan']['tables'] if t['name'] == 'attribute_setting')
+        self.assertTrue(adjusted_parent['recipe_override'])
+        self.assertIsNone(adjusted_parent['original_rows'])
+        revised = self.s.set_parent_targets(followup['run_id'], [{'schema': 'public', 'table': 'attribute_setting', 'rows': 8}], 'user')
+        self.assertEqual(next(t for t in revised['profile']['tables'] if t['name'] == 'attribute_setting')['rows'], 8)
+        self.assertEqual(revised['derivation']['parent_targets'][0]['original_statistics']['status'], 'Unavailable')
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.modules.contrack_environments.router import router
+        from app.modules.contrack_environments.sample_api import service
+        app = FastAPI()
+        app.include_router(router, prefix='/api')
+        app.dependency_overrides[service] = lambda: self.s
+        for route in router.routes:
+            for dependency in route.dependant.dependencies:
+                if dependency.call is not service:
+                    app.dependency_overrides[dependency.call] = lambda: SimpleNamespace(username='api-user')
+        response = TestClient(app).post('/api/contrack-environments/data-samples/profiles/parent-targets', json={
+            'preview_id': followup['run_id'], 'targets': [{'schema': 'public', 'table': 'attribute_setting', 'rows': 12}]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(next(t for t in response.json()['profile']['tables'] if t['name'] == 'attribute_setting')['rows'], 12)
+        for targets in ([{'schema': 'public', 'table': 'contrack_user', 'rows': 1}],
+                        [{'schema': 'public', 'table': 'attribute_setting', 'rows': -1}]):
+            with self.assertRaises(EnvironmentError):
+                self.s.set_parent_targets(preview['run_id'], targets, 'user')
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'database': 'ct_changed'})
+        with self.assertRaises(EnvironmentError) as error:
+            self.s.set_parent_targets(preview['run_id'], [{'schema': 'public', 'table': 'attribute_setting', 'rows': 1}], 'user')
+        self.assertEqual(error.exception.code, 'SAMPLE_SOURCE_CHANGED')
+
+    def test_helper_fingerprint_rejects_same_protocol_with_stale_installed_policy(self):
+        imported = self.s.import_profile(profile(), 'user')
+        actual = self.host.check()
+        actual['sampling_helper_fingerprint'] = '0' * 64
+        with patch.object(self.host, 'check', return_value=actual), self.assertRaises(EnvironmentError) as caught:
+            self.s.begin('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1}, 'user')
+        self.assertEqual(caught.exception.code, 'SAMPLE_HOST_UPDATE_REQUIRED')
+
     def test_old_preview_must_be_recreated_after_sampling_policy_upgrade(self):
         imported = self.s.import_profile(profile(), 'user')
         preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
@@ -683,6 +757,8 @@ class SampleWorkflowTests(EnvironmentTestCase):
         client = TestClient(app)
         base = '/api/contrack-environments/data-samples'
         self.assertEqual(client.get(base).status_code, 401)
+        self.assertEqual(client.post(base + '/profiles/parent-targets', json={'preview_id': '20261202T010101-aaaaaaaaaaaa',
+            'targets': [{'schema': 'public', 'table': 'attribute_setting', 'rows': 1}]}).status_code, 401)
         self.assertEqual(client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_DATA}).status_code, 401)
         from test_contrack_customer_profile import zip_bytes
         self.assertEqual(client.post(base + '/profiles/zip', files={'file': ('collection.zip', zip_bytes(), 'application/zip')}).status_code, 401)
@@ -692,6 +768,9 @@ class SampleWorkflowTests(EnvironmentTestCase):
                     app.dependency_overrides[dependency.call] = lambda: SimpleNamespace(username='api-user')
         imported = client.post(base + '/profiles', json={'profile': profile()})
         self.assertEqual(imported.status_code, 200, imported.text)
+        invalid_target = client.post(base + '/profiles/parent-targets', json={'preview_id': '20261202T010101-aaaaaaaaaaaa',
+            'targets': [{'schema': 'public', 'table': 'attribute_setting', 'rows': 0}]})
+        self.assertEqual(invalid_target.status_code, 422)
         zipped = client.post(base + '/profiles/zip', files={'file': ('collection.zip', zip_bytes(), 'application/zip')})
         self.assertEqual(zipped.status_code, 200, zipped.text)
         self.assertEqual(zipped.json()['profile']['schema_version'], '5.2.0')

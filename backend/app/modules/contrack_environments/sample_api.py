@@ -48,6 +48,17 @@ class Build(StrictModel):
     preview_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
 
 
+class ParentTarget(StrictModel):
+    schema_name: str = Field(alias='schema', pattern=r'^[A-Za-z_][A-Za-z0-9_$]{0,62}$')
+    table: str = Field(pattern=r'^[A-Za-z_][A-Za-z0-9_$]{0,62}$')
+    rows: int = Field(strict=True, ge=1, le=1_000_000_000)
+
+
+class ParentTargets(StrictModel):
+    preview_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
+    targets: list[ParentTarget] = Field(min_length=1, max_length=100)
+
+
 class DatasetAction(StrictModel):
     dataset_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
 
@@ -68,13 +79,19 @@ def get_job(job_id: str, s: SampleService = Depends(service)):
 @router.post('/profiles')
 def import_profile(body: ImportProfile, actor: User = Depends(require_menu_permission('contrack_environments')),
                    s: SampleService = Depends(service)):
-    return call(lambda: s.import_profile(body.profile, actor.username))
+    return call(lambda: s.remember_input(s.import_profile(body.profile, actor.username)))
 
 
 @router.post('/profiles/csv')
 def import_csv(body: ImportCSV, actor: User = Depends(require_menu_permission('contrack_environments')),
                s: SampleService = Depends(service)):
     return call(lambda: s.import_csv(body.content, body.name, actor.username))
+
+
+@router.post('/profiles/parent-targets')
+def set_parent_targets(body: ParentTargets, actor: User = Depends(require_menu_permission('contrack_environments')),
+                       s: SampleService = Depends(service)):
+    return call(lambda: s.set_parent_targets(body.preview_id, [t.model_dump(by_alias=True) for t in body.targets], actor.username))
 
 
 @router.post('/profiles/zip')

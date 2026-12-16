@@ -13,11 +13,11 @@ from pathlib import Path
 SAMPLE_PROTOCOL = 6
 
 if __package__:
-    from .host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
+    from .host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, sampling_helper_fingerprint, save_json, sha256, stamp
     from .sample_profile import ProfileError, TEMPORAL_TYPES, fingerprint, generation_spec, literal, make_plan, qi, relation, table_key
     from .source_model import effective_metadata
 else:
-    from host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
+    from host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, sampling_helper_fingerprint, save_json, sha256, stamp
     from sample_profile import ProfileError, TEMPORAL_TYPES, fingerprint, generation_spec, literal, make_plan, qi, relation, table_key
     from source_model import effective_metadata
 
@@ -571,6 +571,8 @@ class SampleRunner:
             log(action, 'Started')
             if state.get('sample_protocol') != SAMPLE_PROTOCOL:
                 raise RunnerError('SAMPLE_HOST_UPDATE_REQUIRED')
+            if state.get('sampling_helper_fingerprint') != sampling_helper_fingerprint(Path(__file__).parent):
+                raise RunnerError('SAMPLE_HOST_UPDATE_REQUIRED')
             if action == 'preview':
                 source = self.source()
                 if payload['profile']['schema_version'] != source['schema_version']:
@@ -584,7 +586,7 @@ class SampleRunner:
                 preview = self.read(self.job(payload['preview_id']) / 'state.yaml')
                 if preview.get('action') != 'preview' or preview.get('status') != 'SUCCESS' or preview['result']['plan']['issues']:
                     raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
-                if preview.get('sample_protocol') != SAMPLE_PROTOCOL:
+                if preview.get('sample_protocol') != SAMPLE_PROTOCOL or preview.get('sampling_helper_fingerprint') != state.get('sampling_helper_fingerprint'):
                     raise RunnerError('SAMPLE_PREVIEW_OUTDATED')
                 source = self.require_source(preview['result']['source'])
                 database = state['working_database']
