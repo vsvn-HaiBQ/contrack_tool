@@ -228,18 +228,52 @@ class SampleService:
                 profiles.append({k: imported[k] for k in ('id', 'imported_at')} | {
                     'profile': {k: imported['profile'][k] for k in ('name', 'schema_version')},
                     'table_count': len(imported['profile']['tables'])})
-        jobs, datasets = [], []
+        jobs, datasets, states = [], [], {}
         if self.root.exists():
             directories = sorted((p for p in self.root.iterdir() if p.is_dir() and JOB_ID.fullmatch(p.name)), reverse=True)
             for directory in directories[:100]:
                 state = self.get_job(directory.name, include_log=False)
+                states[directory.name] = state
                 jobs.append({k: v for k, v in state.items() if k != 'result'})
-                data = read_yaml(directory / 'dataset.json')
+            # Dataset rows have their own limit; frequent Preview/Validate jobs must
+            # not hide a recent build simply by filling the job history window.
+            for directory in directories:
+                data = read_yaml(self.job_dir(directory.name) / 'dataset.json')
                 if data:
                     datasets.append({k: data[k] for k in ('id', 'database', 'status', 'created_at')} | {
+                        'built_at': data['created_at'],
                         'source': {k: data['source'][k] for k in ('signature', 'database', 'schema_version', 'war', 'run_id')},
                         'plan': {'profile': {k: data['plan']['profile'][k] for k in ('name', 'schema_version')}},
-                        'published_baseline_id': data.get('published_baseline_id')})
+                        'published_baseline_id': data.get('published_baseline_id'), 'latest_validation': None})
+            def timestamp(value):
+                try:
+                    parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+                    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+                except (TypeError, ValueError):
+                    return datetime.min.replace(tzinfo=timezone.utc)
+            datasets.sort(key=lambda d: (timestamp(d['built_at']), d['id']), reverse=True)
+            datasets = datasets[:5]
+            by_id = {d['id']: d for d in datasets}
+            oldest = min(by_id, default='')[:15]
+            for directory in directories:
+                if not by_id or directory.name[:15] < oldest:
+                    break
+                state = states.get(directory.name) or read_yaml(self.job_dir(directory.name) / 'state.yaml')
+                if not state or state.get('action') != 'validate':
+                    continue
+                request = read_yaml(self.job_dir(directory.name) / 'host-request.json') or {}
+                dataset = by_id.get(request.get('payload', {}).get('dataset_id'))
+                if dataset is None:
+                    continue
+                if directory.name not in states:
+                    state = self.get_job(directory.name, include_log=False)
+                attempt = {k: state[k] for k in ('run_id', 'status', 'created_at')}
+                attempt['completed_at'] = state.get('completed_at')
+                previous = dataset['latest_validation']
+                # IDs include only whole seconds plus random suffixes. Use the
+                # full timestamp so two quick attempts are ordered correctly.
+                if previous is None or (timestamp(attempt['created_at']), attempt['run_id']) > (timestamp(previous['created_at']), previous['run_id']):
+                    dataset['latest_validation'] = attempt
         return {'enabled': True, 'ready': bool(current and current.get('status') == 'RUNNING'),
                 'busy': EnvironmentLock.busy(self.settings.path('lock')), 'profiles': profiles,
                 'datasets': datasets, 'jobs': jobs, 'switch_profile': self.switch_profile(current)}

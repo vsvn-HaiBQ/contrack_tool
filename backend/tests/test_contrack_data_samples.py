@@ -154,8 +154,10 @@ class ProfileTests(unittest.TestCase):
     def test_file_path_seed_count_is_not_a_schema_change(self):
         before = metadata()
         before[0]['file_path_seed_rows'] = 1
+        before[0]['orphan_project_rows'] = 17
         after = copy.deepcopy(before)
         after[0]['file_path_seed_rows'] = 20
+        after[0]['orphan_project_rows'] = 0
         self.assertEqual(SampleRunner.schema_hash(before), SampleRunner.schema_hash(after))
         after[0]['columns'][0]['nullable'] = True
         self.assertNotEqual(SampleRunner.schema_hash(before), SampleRunner.schema_hash(after))
@@ -355,6 +357,57 @@ class ProfileTests(unittest.TestCase):
 
 
 class SampleWorkflowTests(EnvironmentTestCase):
+    def test_dataset_overview_keeps_five_newest_builds_and_the_latest_validation_beyond_history_window(self):
+        ids = []
+        for i in range(7):
+            job_id = '20261216T100000-' + format(100 - i, '012x')
+            ids.append(job_id)
+            created = f'2026-12-16T10:00:00.{i:06d}+00:00'
+            directory = self.s.job_dir(job_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            save_json(directory / 'state.yaml', {'run_id': job_id, 'action': 'build', 'status': 'SUCCESS', 'created_at': created})
+            save_json(directory / 'dataset.json', {'id': job_id, 'database': 'ct_ds_' + str(i), 'status': 'VALIDATED',
+                'created_at': created, 'source': {**self.original, 'signature': 'signature'},
+                'plan': {'profile': {'name': 'Dataset ' + str(i), 'schema_version': '5.2.0'}}})
+        for i in range(105):
+            job_id = '20261216T110000-' + format(i, '012x')
+            directory = self.s.job_dir(job_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            save_json(directory / 'state.yaml', {'run_id': job_id, 'action': 'preview', 'status': 'SUCCESS',
+                'created_at': '2026-12-16T11:00:00+00:00'})
+        for suffix, status, created in [('ffffffffffff', 'SUCCESS', '2026-12-16T10:30:00.100000+00:00'),
+                                         ('000000000001', 'FAILED', '2026-12-16T10:30:00.900000+00:00')]:
+            job_id = '20261216T103000-' + suffix
+            directory = self.s.job_dir(job_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            save_json(directory / 'state.yaml', {'run_id': job_id, 'action': 'validate', 'status': status,
+                'created_at': created, 'completed_at': created})
+            save_json(directory / 'host-request.json', {'payload': {'dataset_id': ids[-1]}})
+        overview = self.s.overview()
+        self.assertEqual([d['id'] for d in overview['datasets']], list(reversed(ids))[:5])
+        self.assertEqual(len(overview['jobs']), 100)
+        self.assertTrue(all(j['action'] == 'preview' for j in overview['jobs']))
+        latest = overview['datasets'][0]
+        self.assertEqual(latest['status'], 'VALIDATED')
+        self.assertEqual(latest['built_at'], '2026-12-16T10:00:00.000006+00:00')
+        self.assertEqual(latest['latest_validation']['status'], 'FAILED')
+        self.assertEqual(latest['latest_validation']['run_id'], '20261216T103000-000000000001')
+        self.assertIsNone(overview['datasets'][1]['latest_validation'])
+        self.assertTrue((self.s.job_dir(ids[0]) / 'dataset.json').is_file())
+
+    def test_dataset_overview_shows_failed_revalidation_after_a_successful_validation(self):
+        built = self.build()
+        first = self.action('validate', {'dataset_id': built['run_id']})
+        self.assertEqual(first['status'], 'SUCCESS')
+        self.host.databases[built['working_database']][0]['count'] += 1
+        last = self.action('validate', {'dataset_id': built['run_id']})
+        self.assertEqual(last['status'], 'FAILED')
+        dataset = self.s.overview()['datasets'][0]
+        self.assertEqual(dataset['status'], 'VALIDATED')
+        self.assertEqual(dataset['latest_validation']['run_id'], last['run_id'])
+        self.assertEqual(dataset['latest_validation']['status'], 'FAILED')
+        self.assertEqual(dataset['latest_validation']['completed_at'], last['completed_at'])
+
     def setUp(self):
         super().setUp()
         self.settings = self.settings.model_copy(update={'operation_mode': 'switch_version'})
@@ -694,6 +747,84 @@ class SampleWorkflowTests(EnvironmentTestCase):
                 self.assertIn('public.items(project_id) -> public.projects(id)', result['log'])
                 self.assertNotIn('DO_NOT_LOG_CONSTRAINT', result['log'])
                 self.assertEqual(self.s.runtime.get_current_environment(), self.original)
+
+    def test_preview_reports_retained_baseline_orphans_before_build(self):
+        imported = self.s.import_profile(profile(), 'user')
+        original_sql = self.host.sql
+        def orphan(database, query):
+            if database == 'ct_source' and query.startswith('SELECT EXISTS') and 'FROM "public"."items" c' in query:
+                return 't'
+            return original_sql(database, query)
+        with patch.object(self.host, 'sql', side_effect=orphan):
+            result = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(result['status'], 'SUCCESS', result)
+        plan = result['result']['plan']
+        self.assertTrue(any('Baseline rows have an invalid reference' in issue for issue in plan['issues']))
+        self.assertEqual(plan['diagnostics']['baseline_reference_issues'][0]['table'], 'public.items')
+        with self.assertRaises(EnvironmentError) as error:
+            self.s.begin('build', {'preview_id': result['run_id']}, 'user')
+        self.assertEqual(error.exception.code, 'SAMPLE_PREVIEW_REQUIRED')
+        self.assertEqual(list(self.host.databases), ['ct_source'])
+
+    def test_build_rechecks_cloned_baseline_before_any_generation(self):
+        imported = self.s.import_profile(profile(), 'user')
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        original_sql = self.host.sql
+        def orphan(database, query):
+            if database.startswith('ct_ds_') and query.startswith('SELECT EXISTS') and 'FROM "public"."items" c' in query:
+                return 't'
+            return original_sql(database, query)
+        with patch.object(self.host, 'sql', side_effect=orphan):
+            result = self.action('build', {'preview_id': preview['run_id']})
+        self.assertEqual(result['error']['code'], 'SAMPLE_FOREIGN_KEY_INVALID', result)
+        self.assertEqual(result['step'], 'baseline_references')
+        self.assertFalse(any('INSERT INTO' in query for _, query in self.host.queries))
+        self.assertEqual(self.s.runtime.get_current_environment(), self.original)
+
+    def test_diversion_cleanup_workflow_preserves_source_dump_and_activates_only_repaired_clone(self):
+        from test_contrack_source_model import table, root
+        keys = ['project_id', 'branch_uuid', 'product_uuid']
+        self.host.databases['ct_source'] = [root(), table('branch', keys[:2], keys[:2], 1),
+            table('product', keys, keys, 20), table('diversion_situation', keys, keys, 17)]
+        orphans, writes = {'ct_source': 17}, []
+        original_sql = self.host.sql
+        def sql(database, query):
+            if '"diversion_situation" c' in query and query.startswith('SELECT count(*)'):
+                return str(orphans.get(database, 17))
+            if '"diversion_situation" c' in query and query.startswith('SELECT EXISTS'):
+                return 'f' if ' AND NOT(c."project_id"' in query else ('t' if orphans.get(database, 17) else 'f')
+            if query.startswith('WITH removed AS'):
+                self.assertNotEqual(database, 'ct_source')
+                removed = orphans.get(database, 17)
+                next(t for t in self.host.databases[database] if t['name'] == 'diversion_situation')['count'] -= removed
+                orphans[database] = 0
+                writes.append(database)
+                return str(removed)
+            if 'INSERT INTO "public"."diversion_situation"' in query:
+                next(t for t in self.host.databases[database] if t['name'] == 'diversion_situation')['count'] = 17
+                writes.append(database)
+                return ''
+            return original_sql(database, query)
+        with patch.object(self.host, 'sql', side_effect=sql):
+            imported = self.s.import_profile({'format_version': 1, 'name': 'Diversion cleanup', 'schema_version': '5.2.0',
+                'tables': [{'schema': 'public', 'name': 'diversion_situation', 'rows': 17}]}, 'user')
+            preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+            self.assertEqual(preview['result']['plan']['issues'], [], preview)
+            self.assertEqual(preview['result']['plan']['tables'][0]['baseline_excluded'], 17)
+            self.assertEqual(writes, [])
+            built = self.action('build', {'preview_id': preview['run_id']})
+            self.assertEqual(built['status'], 'SUCCESS', built)
+            data = read_yaml(self.s.job_dir(built['run_id']) / 'dataset.json')
+            self.assertEqual(data['baseline_cleanup'], [{'table': 'public.diversion_situation', 'excluded_rows': 17, 'reason': 'missing_project'}])
+            self.assertEqual(set(writes), {built['working_database']})
+            snapshot = json.loads((self.s.job_dir(built['run_id']) / 'source.dump').read_bytes())
+            self.assertEqual(next(t['count'] for t in snapshot if t['name'] == 'diversion_situation'), 17)
+            self.assertEqual(orphans['ct_source'], 17)
+            self.assertEqual(self.s.runtime.get_current_environment(), self.original)
+            self.assertEqual(self.action('validate', {'dataset_id': built['run_id']})['status'], 'SUCCESS')
+            self.assertEqual(self.action('activate', {'dataset_id': built['run_id']})['status'], 'SUCCESS')
+            self.assertEqual(self.s.runtime.get_current_environment()['database'], built['working_database'])
+            self.assertEqual(orphans['ct_source'], 17)
 
     def test_changed_counts_and_schema_are_not_activated(self):
         built = self.build()

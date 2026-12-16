@@ -86,6 +86,118 @@ INSERT INTO file VALUES('p1','b1','f1','r1','real/model.xlsx');
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_only_sample_clone_drops_missing_project_diversion_rows_and_generates_valid_replacements(self):
+        setup = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text NOT NULL UNIQUE);
+          INSERT INTO project VALUES(1,'p1');
+          CREATE TABLE branch(project_id text,branch_uuid text,PRIMARY KEY(project_id,branch_uuid));
+          INSERT INTO branch VALUES('p1','b1');
+          CREATE TABLE product(project_id text,branch_uuid text,product_uuid text,PRIMARY KEY(project_id,branch_uuid,product_uuid));
+          INSERT INTO product SELECT 'p1','b1','product-'||g.i::text FROM generate_series(1,20) g(i);
+          CREATE TABLE diversion_situation(project_id text,branch_uuid text,product_uuid text,PRIMARY KEY(project_id,branch_uuid,product_uuid));
+          INSERT INTO diversion_situation SELECT 'deleted','old','old-'||g.i::text FROM generate_series(1,17) g(i);
+        '''
+        p = validate_profile({'format_version': 1, 'name': 'Approved clone cleanup', 'schema_version': '5.2.0',
+            'source_model': builtin_model('contrack-5.2.0'),
+            'tables': [{'schema': 'public', 'name': 'diversion_situation', 'rows': 17}]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        for t in raw:
+            t['count'] = {'project': 1, 'branch': 1, 'product': 20, 'diversion_situation': 17}[t['name']]
+            if t['name'] == 'diversion_situation':
+                t['orphan_project_rows'] = 17
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [])
+        modeled, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        writes = []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def actual(database, query):
+                statements = writes if database.startswith('ct_ds_') else []
+                if query.startswith('WITH removed AS'):
+                    count = next(iter(self.engine(query, statements, setup)[0].values()))
+                    writes.append(query)
+                    return str(count)
+                if query.startswith('SELECT'):
+                    result = next(iter(self.engine(query, statements, setup)[0].values()))
+                    return ('t' if result else 'f') if isinstance(result, bool) else str(result)
+                writes.append(query)
+                return ''
+            runner.sql = actual
+            self.assertEqual(runner.reference_errors('ct_source', modeled, exclude_planned_cleanup=True), [])
+            with self.assertRaises(RunnerError) as error:
+                runner.clean_baseline_orphans('ct_source', modeled)
+            self.assertEqual(error.exception.code, 'INVALID_SAMPLE_DATASET')
+            self.assertEqual(writes, [])
+            blocked = [{**t} for t in modeled]
+            next(t for t in blocked if t['name'] == 'diversion_situation')['source_model_cleanup_blocked'] = True
+            with self.assertRaises(RunnerError) as error:
+                runner.clean_baseline_orphans('ct_ds_cleanup', blocked)
+            self.assertEqual(error.exception.code, 'SAMPLE_BASELINE_CLEANUP_BLOCKED')
+            self.assertEqual(writes, [])
+            report = runner.clean_baseline_orphans('ct_ds_cleanup', modeled)
+            self.assertEqual(report, [{'table': 'public.diversion_situation', 'excluded_rows': 17, 'reason': 'missing_project'}])
+            catalog = {table_key(t): t for t in modeled}
+            self.assertEqual(catalog['public.diversion_situation']['count'], 0)
+            runner.generate_table('ct_ds_cleanup', catalog['public.diversion_situation'], plan['tables'][0], catalog, 1)
+        candidate = self.engine('''SELECT count(*) AS total,
+            count(*) FILTER(WHERE project_id='deleted') AS old,
+            count(*) FILTER(WHERE EXISTS(SELECT 1 FROM product p WHERE p.project_id=d.project_id
+              AND p.branch_uuid=d.branch_uuid AND p.product_uuid=d.product_uuid)) AS valid FROM diversion_situation d''', writes, setup)
+        self.assertEqual(candidate, [{'total': 17, 'old': 0, 'valid': 17}])
+        self.assertEqual(self.engine("SELECT count(*) AS original FROM diversion_situation WHERE project_id='deleted'", setup=setup), [{'original': 17}])
+
+    def test_diversion_rows_use_real_product_keys_and_report_existing_orphan_projects(self):
+        base = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text NOT NULL UNIQUE);
+          INSERT INTO project VALUES(1,'p1'),(2,'p2');
+          CREATE TABLE branch(project_id text,branch_uuid text,PRIMARY KEY(project_id,branch_uuid));
+          INSERT INTO branch VALUES('p1','b1'),('p2','b1');
+          CREATE TABLE product(project_id text,branch_uuid text,product_uuid text,PRIMARY KEY(project_id,branch_uuid,product_uuid));
+          INSERT INTO product VALUES('p1','b1','a'),('p1','b1','b'),('p2','b1','a'),('p2','b1','b');
+          CREATE TABLE diversion_situation(project_id text,branch_uuid text,product_uuid text,revision text,
+            PRIMARY KEY(project_id,branch_uuid,product_uuid));
+          INSERT INTO diversion_situation VALUES('p1','b1','a','original');
+        '''
+        p = validate_profile({'format_version': 1, 'name': 'Diversion regression', 'schema_version': '5.2.0',
+            'source_model': builtin_model('contrack-5.2.0'),
+            'tables': [{'schema': 'public', 'name': 'diversion_situation', 'rows': 4}]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=base)[0].values())))
+        counts = {'project': 2, 'branch': 2, 'product': 4, 'diversion_situation': 1}
+        for t in raw:
+            t['count'] = counts[t['name']]
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [])
+        metadata, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        catalog = {table_key(t): t for t in metadata}
+        statements = []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_db, query):
+                if query.startswith('SELECT count(*)'):
+                    return '4'
+                statements.append(query)
+                return ''
+            runner.sql = record
+            runner.generate_table('ct_ds_diversion', catalog['public.diversion_situation'], plan['tables'][0], catalog, 1)
+            self.assertEqual(self.engine('''SELECT count(*) AS total,
+              (SELECT count(*) FROM diversion_situation d WHERE NOT EXISTS(
+                SELECT 1 FROM product p WHERE p.project_id=d.project_id AND p.branch_uuid=d.branch_uuid AND p.product_uuid=d.product_uuid)) AS invalid,
+              (SELECT revision FROM diversion_situation WHERE project_id='p1' AND product_uuid='a') AS retained
+              FROM diversion_situation''', statements, base), [{'total': 4, 'invalid': 0, 'retained': 'original'}])
+            old = "INSERT INTO diversion_situation SELECT 'deleted','old','old-'||g.i::text,'0' FROM generate_series(1,17) g(i);"
+            catalog['public.diversion_situation']['count'] = 18
+            queries = []
+            def actual(_db, query):
+                queries.append(query)
+                return 't' if next(iter(self.engine(query, [old], base)[0].values())) else 'f'
+            runner.sql = actual
+            errors = runner.reference_errors('ct_source', metadata)
+            self.assertTrue(any(e.reference['table'] == 'public.diversion_situation' and e.reference['parent'] == 'public.project' for e in errors))
+            self.assertTrue(all(q.startswith('SELECT EXISTS') for q in queries))
+            self.assertEqual(self.engine("SELECT count(*) AS total FROM diversion_situation WHERE project_id='deleted'", [old], base), [{'total': 17}])
+
     def test_real_risk_orphan_reports_its_full_reference_without_exposing_uuid_values(self):
         setup = '''
           CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text NOT NULL UNIQUE);

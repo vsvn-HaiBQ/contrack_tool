@@ -155,11 +155,18 @@ class SampleRunner:
             if table['name'] == 'file' and any(c['name'] == 'repository_path' and c['type'] in ('text', 'varchar', 'bpchar') for c in table['columns']):
                 table['file_path_seed_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
                     + ' WHERE "repository_path" IS NOT NULL AND btrim("repository_path")<>\'\''))
+            if table['name'] == 'diversion_situation':
+                child_type = next((c['type'] for c in table['columns'] if c['name'] == 'project_id'), None)
+                parent = next((t for t in metadata if t['schema'] == table['schema'] and t['name'] == 'project'), None)
+                parent_type = next((c['type'] for c in (parent or {}).get('columns', []) if c['name'] == 'project_id'), None)
+                if child_type and parent_type and (child_type == parent_type or {child_type, parent_type}.issubset({'text', 'varchar', 'bpchar', 'name'})
+                                                   or {child_type, parent_type}.issubset({'int2', 'int4', 'int8'})):
+                    table['orphan_project_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table) + ' c WHERE ' + self.project_orphan_condition(table)))
         return metadata
 
     @staticmethod
     def schema_hash(metadata):
-        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows')} for t in metadata])
+        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows', 'orphan_project_rows')} for t in metadata])
 
     @staticmethod
     def seed_query(table, spec, entry=None):
@@ -176,6 +183,60 @@ class SampleRunner:
                      + ','.join(qi(c) for c in group) + ' HAVING count(*)>1)')
             if self.sql(database, query) == 't':
                 raise RunnerError('SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH')
+
+    @staticmethod
+    def reference_query(table, fk, retained_only=False):
+        present = ' AND '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
+        match = ' AND '.join('p.' + qi(p) + '=c.' + qi(c) for c, p in zip(fk['columns'], fk['references']))
+        parent = qi(fk['schema']) + '.' + qi(fk['table'])
+        invalid = f'({present} AND NOT EXISTS (SELECT 1 FROM {parent} p WHERE {match}))'
+        if fk.get('match') == 'f':
+            some_null = ' OR '.join('c.' + qi(c) + ' IS NULL' for c in fk['columns'])
+            some_present = ' OR '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
+            invalid += f' OR (({some_null}) AND ({some_present}))'
+        retained = ' AND NOT(' + SampleRunner.project_orphan_condition(table) + ')' if retained_only else ''
+        return f'SELECT EXISTS(SELECT 1 FROM {relation(table)} c WHERE ({invalid}){retained})'
+
+    @staticmethod
+    def project_orphan_condition(table):
+        parent = qi(table['schema']) + '."project"'
+        return 'c."project_id" IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ' + parent + ' p WHERE p."project_id"=c."project_id")'
+
+    def clean_baseline_orphans(self, database, metadata):
+        reports = []
+        for table in metadata:
+            expected = table.get('orphan_project_rows', 0)
+            if not table.get('source_model_orphan_cleanup') or not expected:
+                continue
+            if not DB_NAME.fullmatch(database) or not database.startswith('ct_ds_'):
+                raise RunnerError('INVALID_SAMPLE_DATASET')
+            incoming = any(fk['schema'] == table['schema'] and fk['table'] == table['name'] for child in metadata for fk in child['fks'])
+            if (table['name'] != 'diversion_situation' or table.get('source_model_cleanup_blocked') or incoming
+                    or table.get('triggers') or table.get('partition') or table.get('rls') or table.get('kind') != 'r'):
+                raise RunnerError('SAMPLE_BASELINE_CLEANUP_BLOCKED')
+            query = ('WITH removed AS (DELETE FROM ' + relation(table) + ' c WHERE '
+                     + self.project_orphan_condition(table) + ' RETURNING 1) SELECT count(*) FROM removed')
+            removed = int(self.sql(database, query))
+            if removed != expected or removed > table['count']:
+                raise RunnerError('SAMPLE_PLAN_CHANGED')
+            table['count'] -= removed
+            table['orphan_project_rows'] = 0
+            reports.append({'table': table_key(table), 'excluded_rows': removed, 'reason': 'missing_project'})
+        return reports
+
+    def reference_errors(self, database, metadata, maximum=20, exclude_planned_cleanup=False):
+        errors = []
+        for table in metadata:
+            if not table['count']:
+                continue
+            for fk in table['fks']:
+                retained_only = bool(exclude_planned_cleanup and table.get('source_model_orphan_cleanup')
+                                     and table.get('orphan_project_rows') and not table.get('source_model_cleanup_blocked'))
+                if self.sql(database, self.reference_query(table, fk, retained_only)) == 't':
+                    errors.append(SampleReferenceError(table, fk))
+                    if len(errors) >= maximum:
+                        return errors
+        return errors
 
     @staticmethod
     def sample_filename(value):
@@ -535,16 +596,7 @@ class SampleRunner:
                 if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} WHERE {qi(name)} NOT IN ({allowed}))') == 't':
                     raise RunnerError('SAMPLE_VALUE_DOMAIN_INVALID')
             for fk in table['fks']:
-                # MATCH SIMPLE: a tuple containing NULL does not require a parent row.
-                present = ' AND '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
-                match = ' AND '.join('p.' + qi(p) + '=c.' + qi(c) for c, p in zip(fk['columns'], fk['references']))
-                parent = qi(fk['schema']) + '.' + qi(fk['table'])
-                invalid = f'({present} AND NOT EXISTS (SELECT 1 FROM {parent} p WHERE {match}))'
-                if fk.get('match') == 'f':
-                    some_null = ' OR '.join('c.' + qi(c) + ' IS NULL' for c in fk['columns'])
-                    some_present = ' OR '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
-                    invalid += f' OR (({some_null}) AND ({some_present}))'
-                if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} c WHERE {invalid})') == 't':
+                if self.sql(database, self.reference_query(table, fk)) == 't':
                     raise SampleReferenceError(table, fk)
         return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
                 'sampling_references_checked': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
@@ -669,6 +721,13 @@ class SampleRunner:
                 metadata = self.inspect(source['database'])
                 plan = make_plan(payload['profile'], metadata, payload['scale'], payload['seed'],
                                  self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
+                if not plan['issues']:
+                    log('baseline_references', 'Checking retained source rows before generation; source DB is read-only.')
+                    modeled, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
+                    baseline_errors = self.reference_errors(source['database'], modeled, exclude_planned_cleanup=True)
+                    if baseline_errors:
+                        plan['diagnostics']['baseline_reference_issues'] = [e.reference for e in baseline_errors if e.reference]
+                        plan['issues'].extend('Baseline rows have an invalid reference.' + reference_diagnostic(e) for e in baseline_errors)
                 self.require_source(source)
                 state['result'] = {'plan': plan, 'source': source, 'schema_hash': self.schema_hash(metadata)}
             elif action == 'build':
@@ -693,6 +752,14 @@ class SampleRunner:
                 if plan['issues']:
                     raise RunnerError('SAMPLE_PLAN_CHANGED')
                 generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
+                log('baseline_cleanup', 'Checking approved missing-project diversion cleanup on staging DB only; source.dump retains the original rows.')
+                cleanup = self.clean_baseline_orphans(database, generation_metadata)
+                for excluded in cleanup:
+                    log('baseline_cleanup', excluded['table'] + ': excluded ' + str(excluded['excluded_rows']) + ' rows with no project from staging DB.')
+                log('baseline_references', 'Checking retained rows in the cloned DB before inserting sample data.')
+                baseline_errors = self.reference_errors(database, generation_metadata)
+                if baseline_errors:
+                    raise baseline_errors[0]
                 catalog = {table_key(t): t for t in generation_metadata}
                 entries = {table_key(t): t for t in plan['tables']}
                 for key, entry in entries.items():
@@ -707,7 +774,7 @@ class SampleRunner:
                 self.sql(database, 'ANALYZE')
                 metadata = self.inspect(database)
                 dataset = {'id': directory.name, 'database': database, 'source': source, 'plan': plan,
-                           'built_schema': self.schema_hash(metadata), 'status': 'BUILT', 'created_at': stamp()}
+                           'built_schema': self.schema_hash(metadata), 'status': 'BUILT', 'created_at': stamp(), 'baseline_cleanup': cleanup}
                 save_json(directory / 'dataset.json', dataset)
                 state['result'] = {'dataset_id': directory.name, 'database': database, 'status': 'BUILT'}
             elif action in ('validate', 'activate', 'publish'):
@@ -741,6 +808,7 @@ class SampleRunner:
                      'SAMPLE_HOST_UPDATE_REQUIRED': ' This job was queued with older sampling helpers. Update all helpers and run a new Preview/job.',
                      'SAMPLE_PREVIEW_OUTDATED': ' Run a new Preview with the current sampling policy before Build.',
                      'SAMPLE_PARENT_EMPTY': ' No coherent parent tuples are available. Seed the required parent/lookup records or include their generation targets.',
+                     'SAMPLE_BASELINE_CLEANUP_BLOCKED': ' Baseline orphan cleanup is blocked by table dependencies or unsupported table features. Reconcile the source baseline before retrying.',
                      'SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH': ' A repository is registered more than once in the same project/branch. Rebuild from a corrected baseline; rows were not deduplicated automatically.',
                      'SAMPLE_FILE_PATH_REQUIRED': ' File repository_path is missing. Run a fresh Preview and Build to fill sample filenames, or supply paths for explicitly protected file rows. Repository files are not created by sampling.',
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',

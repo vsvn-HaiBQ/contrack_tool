@@ -31,6 +31,7 @@ FEATURE_PARENTS = {
     'fmea_rating_involuntary': ('fmea_rating', 'fmea_vendor'),
     'risk_level': ('risk_type',),
     'element_risk_level': ('risk_level',),
+    'diversion_situation': ('product',),
     'tag': ('branch_in_repository',),
 }
 # AiTrainingSettingService.insertAiTrainingScheduleInFirstTime in 5.2.0/1/2.
@@ -292,6 +293,17 @@ def effective_metadata(profile, raw, scale=100):
         if not hint or not hint['generate']:
             continue
         columns = {c['name']: c for c in table['columns']}
+        if (table['name'].lower() == 'diversion_situation' and not entries[(table['schema'], table['name'].lower())].get('protected')
+                and model['id'] == BUILTIN_MODELS.get(profile['schema_version'])
+                and any(fk['table'].lower() == 'project' and fk['schema'] == table['schema']
+                        and fk['columns'] == ['project_id'] and fk['references'] == ['project_id'] for fk in table['fks'])):
+            table['source_model_orphan_cleanup'] = 'missing_project'
+            incoming = any(fk['schema'] == table['schema'] and fk['table'].lower() == table['name'].lower()
+                           for child in metadata for fk in child['fks'])
+            table['source_model_cleanup_blocked'] = bool(incoming or table.get('triggers') or table.get('partition')
+                                                        or table.get('rls') or table.get('kind') != 'r')
+            notes.append(table['schema'] + '.' + table['name'] + ': rows with no matching project are excluded only from the cloned sample DB; '
+                         'the source DB and its dump are retained. Replacement rows use existing product tuples.')
         if table['name'].lower() == 'branch_in_repository':
             business_key = ['project_id', 'branch_uuid', 'repository_uuid']
             if set(business_key).issubset(columns):

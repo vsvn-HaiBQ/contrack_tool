@@ -29,6 +29,49 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_diversion_orphan_cleanup_plans_replacement_rows_and_blocks_dependent_tables(self):
+        keys = ['project_id', 'branch_uuid', 'product_uuid']
+        diversion = table('diversion_situation', keys, keys, 17)
+        diversion['orphan_project_rows'] = 17
+        branch = table('branch', keys[:2], keys[:2], 1)
+        product = table('product', keys, keys, 20)
+        p = profile([{'schema': 'public', 'name': 'diversion_situation', 'rows': 17}])
+        raw = [root(), branch, product, diversion]
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [])
+        row = plan['tables'][0]
+        self.assertEqual((row['source_existing'], row['baseline_excluded'], row['existing'], row['additional'], row['target']), (17, 17, 0, 17, 17))
+        self.assertEqual(diversion['count'], 17)
+        dependent = table('dependent', ['id'], ['id', *keys])
+        dependent['fks'] = [{'schema': 'public', 'table': 'diversion_situation', 'columns': keys, 'references': keys}]
+        self.assertTrue(any('orphan cleanup requires' in s for s in make_plan(p, [*raw, dependent], 100, 1)['issues']))
+        diversion['triggers'] = 1
+        self.assertTrue(any('orphan cleanup requires' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        diversion['triggers'], diversion['orphan_project_rows'] = 0, 18
+        self.assertTrue(any('row counts changed' in s for s in make_plan(p, raw, 100, 1)['issues']))
+
+    def test_diversion_situation_uses_existing_product_tuples_even_when_seeded(self):
+        keys = ['project_id', 'branch_uuid', 'product_uuid']
+        for version in ('5.2.0', '5.2.1', '5.2.2'):
+            with self.subTest(version=version):
+                branch = table('branch', keys[:2], keys[:2], 1)
+                product = table('product', keys, keys, 3)
+                diversion = table('diversion_situation', keys, keys, 1)
+                p = validate_profile({'format_version': 1, 'name': 'Diversion product scope', 'schema_version': version,
+                    'source_model': builtin_model('contrack-' + version),
+                    'tables': [{'schema': 'public', 'name': 'diversion_situation', 'rows': 3}]})
+                raw = [root(), branch, product, diversion]
+                original = copy.deepcopy(raw)
+                effective, issues, _ = effective_metadata(p, raw)
+                self.assertEqual(issues, [])
+                self.assertEqual(raw, original)
+                links = [fk for fk in effective[-1]['fks'] if fk['table'] == 'product']
+                self.assertEqual([fk['columns'] for fk in links], [keys])
+                plan = make_plan(p, raw, 100, 1)
+                self.assertEqual(plan['issues'], [])
+                self.assertEqual(plan['tables'][0]['generation']['strategy'], 'combinations')
+                self.assertNotIn('product_uuid', plan['tables'][0]['generation']['generated_columns'])
+
     def test_risk_levels_use_full_project_scoped_type_and_level_references(self):
         for version in ('5.2.0', '5.2.1', '5.2.2'):
             with self.subTest(version=version):

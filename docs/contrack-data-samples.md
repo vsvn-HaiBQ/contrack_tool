@@ -1,5 +1,9 @@
 # Data samples after Switch Version
 
+Approved cleanup for `diversion_situation` rows with missing projects runs only on the new sample clone, with original rows retained in the source DB and source dump. Preview shows exclusions and valid replacement targets; other baseline reference errors block generation early. See [diversion orphan handling](contrack-diversion-orphan-samples-vi.md).
+
+The Datasets table shows up to five newest completed builds, numbered from 1, with the build completion time and latest Validate attempt/status. Times use the browser's local timezone. Clicking a validation status opens that job's log. A failed revalidation is shown even if the dataset retains its earlier VALIDATED state; no validation history is represented by a dash. Older datasets and job files are retained. This display update needs only backend/frontend deployment; host helper files are unchanged.
+
 Failed reference checks now show the child/parent tables, complete column mapping and evidence in both the job error and log. See [reference failure diagnostics](contrack-sample-reference-diagnostics-vi.md); an existing dataset can be validated again without rebuilding solely to obtain these details.
 
 Risk levels use the full project-scoped risk type key; element risk levels use the full project/type/level key. See [risk relationship mapping and deployment](contrack-sample-risk-relations-vi.md).

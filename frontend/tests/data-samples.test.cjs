@@ -9,10 +9,7 @@ const renderer = vue.createRenderer({ createElement: type => ({type}), createTex
   setText(){},setElementText(){},patchProp(){},insert(){},remove(){},parentNode(){},nextSibling(){} });
 const flush = async () => { await new Promise(r=>setImmediate(r)); await vue.nextTick(); };
 
-test('H2 statistics render unavailable counters and preserve measured zero',async t=>{
-  const {state,props}=mount(t);await flush();
-  const statistics={status:'Estimated',reason:null,is_sample:false,table_bytes:null,index_bytes:null,dead_tuples:null,index_scans:0};
-  state.previewJob.value={status:'SUCCESS',result:{plan:{tables:[{schema:'public',name:'items',rows:6,existing:1,target:6,additional:5,protected:false,statistics}],issues:[],warnings:[],additional_rows:5}}};
+async function renderPanel(state, props) {
   const file=path.join(__dirname,'../src/modules/contrack_environments/DataSamplesPanel.vue');
   const parsed=parse(fs.readFileSync(file,'utf8'),{filename:file});
   const compiled=require('@vue/compiler-sfc').compileTemplate({source:parsed.descriptor.template.content,filename:file,id:'h2-statistics'});
@@ -21,9 +18,36 @@ test('H2 statistics render unavailable counters and preserve measured zero',asyn
   const mod={exports:{}};
   new Function('require','module','exports',code)(require,mod,mod.exports);
   const app=vue.createSSRApp({props:['environment','busy'],setup:()=>({...state}),render:mod.exports.render},props);
-  const html=await require('@vue/server-renderer').renderToString(app);
+  return require('@vue/server-renderer').renderToString(app);
+}
+
+test('datasets render five newest builds with row numbers, build time and latest validation status',async t=>{
+  const {state,props,data}=mount(t);await flush();
+  data.datasets=Array.from({length:7},(_,i)=>({id:'dataset-'+i,database:'ct_ds_record_'+i,
+    status:'VALIDATED',created_at:`2026-12-16T10:00:00.00000${i}Z`,
+    built_at:`2026-12-16T10:00:0${i}Z`,plan:{profile:{name:'Sample '+i}},
+    latest_validation:i===6?{run_id:'validation-latest',status:'FAILED',created_at:'2026-12-16T11:00:00Z'}:null}));
+  await state.refresh();
+  assert.deepEqual(state.visibleDatasets.value.map(d=>d.id),['dataset-6','dataset-5','dataset-4','dataset-3','dataset-2']);
+  const html=await renderPanel(state,props);
+  const body=html.split('<tbody>')[1].split('</tbody>')[0];
+  assert.equal((body.match(/<tr\b/g)||[]).length,5);
+  assert.match(html,/>No\.</);assert.match(html,/>Built at</);assert.match(html,/>Latest validation</);
+  assert.match(body,/>1<\/td>/);assert.match(body,/>5<\/td>/);
+  assert.match(body,/ct_ds_record_6/);assert.doesNotMatch(body,/ct_ds_record_[01]/);
+  assert.match(body,/FAILED/);assert.match(body,/VALIDATED/);
+  assert.match(body,/datetime="2026-12-16T10:00:06Z"/);
+  assert.match(body,/—/);
+});
+
+test('H2 statistics render unavailable counters and preserve measured zero',async t=>{
+  const {state,props}=mount(t);await flush();
+  const statistics={status:'Estimated',reason:null,is_sample:false,table_bytes:null,index_bytes:null,dead_tuples:null,index_scans:0};
+  state.previewJob.value={status:'SUCCESS',result:{plan:{tables:[{schema:'public',name:'items',rows:6,existing:1,target:6,additional:5,protected:false,statistics,source_existing:18,baseline_excluded:17}],issues:[],warnings:[],additional_rows:5}}};
+  const html=await renderPanel(state,props);
   assert.match(html,/Table: Not available bytes; indexes: Not available bytes/);
   assert.match(html,/Dead tuples: Not available; index scans: 0/);
+  assert.match(html,/17 baseline rows excluded from sample \(missing project\); source DB retained/);
 });
 const importJson = (state, rows=204) => state.importFile({target:{files:[{
   name:'input.json',size:200,text:async()=>JSON.stringify({format_version:1,name:'Input data',schema_version:'5.2.0',

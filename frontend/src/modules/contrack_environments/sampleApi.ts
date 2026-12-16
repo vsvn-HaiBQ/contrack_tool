@@ -1,7 +1,7 @@
 import { http } from "../../shared/http";
 
 export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number | null; index_bytes: number | null; dead_tuples: number | null; index_scans: number | null };
-export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics; recipe_override?: boolean; original_rows?: number | null };
+export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics; recipe_override?: boolean; original_rows?: number | null; source_existing?: number; baseline_excluded?: number };
 export type ParentSeedTarget = { table: string; existing: number; target: number; measurement_status: string | null; can_set_target?: boolean; suggested_rows?: number; required_by: string[] };
 export type SampleDiagnostics = { schema_version: string; source_model_id: string | null; physical_foreign_keys: number; sampling_references: number; missing_tables: string[]; unseeded_tables: Array<{ table: string; columns: string[] }>; required_seed_tables?: ParentSeedTarget[]; configured_parent_targets?: ParentSeedTarget[] };
 export type SamplePlan = { tables: SampleTable[]; skipped_tables?: Array<{ schema: string; name: string; reason: string }>; diagnostics?: SampleDiagnostics; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
@@ -14,7 +14,8 @@ export type SampleJob = {
 export type SampleDataset = {
   id: string; database: string; status: "BUILT" | "VALIDATED" | "ACTIVE";
   source: { signature: string; database: string; schema_version: string; war: string; run_id: string };
-  plan: { profile: { name: string; schema_version: string } }; created_at: string; published_baseline_id?: string;
+  plan: { profile: { name: string; schema_version: string } }; created_at: string; built_at?: string; published_baseline_id?: string;
+  latest_validation?: { run_id: string; status: string; created_at: string; completed_at?: string | null } | null;
 };
 export type CustomerCollection = { name: string; source_database?: "H2" | "PostgreSQL"; format_version: string; sha256: string; created_utc: string; table_count: number; measured_table_count: number; unavailable_table_count: number; requested_rows: number; warnings: string[]; metrics: Record<string, Array<{ metric: string; value: string | null; unit: string; status: string }>> };
 export type SampleProfile = { id: string; profile: { name: string; schema_version: string; tables?: unknown[]; source_model?: { id: string } }; imported_at: string; table_count?: number; collection?: CustomerCollection };

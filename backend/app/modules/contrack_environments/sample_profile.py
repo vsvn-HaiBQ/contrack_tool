@@ -279,6 +279,18 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     if type(scale) not in (int, float) or not math.isfinite(scale) or not 0 < scale <= 1000 or type(seed) is not int or not 0 <= seed <= 2_147_483_647:
         raise ProfileError("Scale must be > 0 and <= 1000 percent; seed must be a nonnegative 32-bit integer.")
     metadata, model_issues, model_notes = effective_metadata(profile, metadata, scale)
+    for table in metadata:
+        excluded = table.get('orphan_project_rows', 0)
+        if table.get('source_model_orphan_cleanup') and excluded:
+            if type(excluded) is not int or not 0 <= excluded <= table['count']:
+                model_issues.append(table_key(table) + ': baseline row counts changed during inspection; run Preview again.')
+            elif table.get('source_model_cleanup_blocked'):
+                model_issues.append(table_key(table) + ': orphan cleanup requires an ordinary table without incoming references, user triggers or RLS; reconcile the baseline before building.')
+            else:
+                table['source_existing'] = table['count']
+                table['baseline_excluded'] = excluded
+                table['count'] -= excluded
+                model_notes.append(table_key(table) + ': exclude ' + str(excluded) + ' baseline rows with missing projects from the sample clone. Source rows and source.dump are retained; generate valid replacement rows to reach the target.')
     catalog = {table_key(t): t for t in metadata}
     index_owners = {(t['schema'], i['name']): table_key(t) for t in metadata for i in t['indexes']}
     issues, warnings, tables, skipped = list(model_issues), list(model_notes), [], []
@@ -321,6 +333,8 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
             warnings.append(key + ': requested estimate/minimum is below the baseline count; retaining all baseline rows instead of deleting data.')
         additional = max(0, target - table["count"])
         item = {**entry, "protected": entry['protected'] or policy_protected, "existing": table["count"], "requested_target": requested, "target": target, "additional": additional}
+        if table.get('baseline_excluded'):
+            item.update(source_existing=table['source_existing'], baseline_excluded=table['baseline_excluded'])
         tables.append(item)
         columns = {c["name"]: c for c in table["columns"]}
         if target < table["count"]:
@@ -437,7 +451,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         order.extend(ready)
         dependencies = {k: parents - set(ready) for k, parents in dependencies.items() if k not in ready}
     sized = [t for t in tables if t['additional']]
-    growth = (sum(round(t['additional'] * catalog[table_key(t)].get('bytes', 0) / max(1, t['existing'])) for t in sized)
+    growth = (sum(round(t['additional'] * catalog[table_key(t)].get('bytes', 0) / max(1, t.get('source_existing', t['existing']))) for t in sized)
               if all(t['existing'] and catalog[table_key(t)].get('bytes', 0) for t in sized) else None)
     diagnostics['required_seed_tables'] = [dict(required_seeds[key], required_by=sorted(required_seeds[key]['required_by'])) for key in sorted(required_seeds)]
     for need in diagnostics['required_seed_tables']:
