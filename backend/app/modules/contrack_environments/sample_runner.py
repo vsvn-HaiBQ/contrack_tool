@@ -118,11 +118,30 @@ class SampleRunner:
             raise RunnerError('SAMPLE_SCHEMA_UNSUPPORTED')
         for table in metadata:
             table['count'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)))
+            if table['name'] == 'file' and any(c['name'] == 'repository_path' and c['type'] in ('text', 'varchar', 'bpchar') for c in table['columns']):
+                table['file_path_seed_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
+                    + ' WHERE "repository_path" IS NOT NULL AND btrim("repository_path")<>\'\''))
         return metadata
 
     @staticmethod
     def schema_hash(metadata):
-        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes')} for t in metadata])
+        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows')} for t in metadata])
+
+    @staticmethod
+    def seed_query(table, spec, entry=None):
+        predicates = []
+        for name in table.get('source_model_required_paths', []):
+            if name not in (entry or {}).get('columns', {}):
+                predicates.append(qi(name) + ' IS NOT NULL AND btrim(' + qi(name) + ')<>\'\'')
+        return ('SELECT * FROM ' + relation(table) + (' WHERE ' + ' AND '.join(predicates) if predicates else '')
+                + ' ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1')
+
+    def check_business_values(self, database, table):
+        for group in table.get('source_model_unique_groups', []):
+            query = ('SELECT EXISTS(SELECT 1 FROM ' + relation(table) + ' GROUP BY '
+                     + ','.join(qi(c) for c in group) + ' HAVING count(*)>1)')
+            if self.sql(database, query) == 't':
+                raise RunnerError('SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH')
 
     def dump(self, database, destination):
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -284,7 +303,7 @@ class SampleRunner:
             expression = ('p.' + qi(name) if name in values else self.column_expression(
                 table, column, entry, seed, maximum, bool(table['count']), spec['generated_columns']))
             columns.append(qi(name)); expressions.append(expression)
-        seed_join = (' CROSS JOIN (SELECT * FROM ' + target + ' ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1) s') if table['count'] else ''
+        seed_join = (' CROSS JOIN (' + self.seed_query(table, spec, entry) + ') s') if table['count'] else ''
         batch = max(1000, min(int(self.h.config.get('data_samples', {}).get('batch_rows', 100_000)), 1_000_000))
         for start in range(1, entry['additional'] + 1, batch):
             end = min(entry['additional'], start + batch - 1)
@@ -331,13 +350,13 @@ class SampleRunner:
                           self.column_expression(table, column, entry, seed, maximum, bool(table['count']), spec['generated_columns'], ordinal))
             columns.append(qi(name)); expressions.append(expression)
         batch_size = max(1000, min(int(self.h.config.get('data_samples', {}).get('batch_rows', 100_000)), 1_000_000))
-        seed_join = (' CROSS JOIN (SELECT * FROM ' + target + ' ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1) s') if table['count'] else ''
+        seed_join = (' CROSS JOIN (' + self.seed_query(table, spec, entry) + ') s') if table['count'] else ''
         for start in range(1, entry['additional'] + 1, batch_size):
             end = min(entry['additional'], start + batch_size - 1)
             candidates = (f'ds_candidates AS MATERIALIZED (SELECT DISTINCT ON ({",".join(keys)}) {selected} '
                           + ' '.join(joins) + f' WHERE NOT EXISTS(SELECT 1 FROM {target} old WHERE {present_key}){valid_pair} '
                           + f'ORDER BY {ordering} LIMIT {end - start + 1})')
-            ranked = ('ds_ranked AS (SELECT *,row_number() OVER (ORDER BY ' + ','.join(qi(c) for c in spec['key'])
+            ranked = ('ds_ranked AS (SELECT *,row_number() OVER (ORDER BY ' + ','.join(qi(c) for c in allocation)
                       + f')+{start - 1} AS {qi(ordinal_name)} FROM ds_candidates)')
             sql = 'WITH ' + ','.join([*ctes, candidates, ranked])
             sql += f' INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
@@ -356,6 +375,12 @@ class SampleRunner:
         entry = {**entry, 'generation': spec}
         if spec['problems']:
             raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
+        self.check_business_values(database, table)
+        for name in table.get('source_model_required_paths', []):
+            if name not in entry['columns'] and table['count']:
+                query = 'SELECT EXISTS(SELECT 1 FROM (' + self.seed_query(table, spec, entry) + ') ds_seed)'
+                if self.sql(database, query) != 't':
+                    raise RunnerError('SAMPLE_FILE_PATH_REQUIRED')
         if spec['strategy'] == 'combinations':
             self.generate_combinations(database, table, entry, catalog, seed, progress)
             self.sync_sequences(database, table)
@@ -405,7 +430,7 @@ class SampleRunner:
         batch_size = max(1000, min(batch_size, 1_000_000))
         for start in range(1, additional + 1, batch_size):
             end = min(additional, start + batch_size - 1)
-            seed_join = f'CROSS JOIN (SELECT * FROM {target} ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1) s' if table['count'] else ''
+            seed_join = ('CROSS JOIN (' + self.seed_query(table, spec, entry) + ') s') if table['count'] else ''
             sql = ('WITH ' + ','.join(ctes) + ' ' if ctes else '') + f'INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
             sql += ','.join(expressions) + f' FROM generate_series({start},{end}) g(i) {seed_join} ' + ' '.join(joins)
             self.sql(database, sql)
@@ -441,6 +466,11 @@ class SampleRunner:
             if catalog[table_key(entry)]['count'] != entry['target']:
                 raise RunnerError('SAMPLE_ROW_COUNT_MISMATCH')
         for table in metadata:
+            self.check_business_values(database, table)
+            for name in table.get('source_model_required_paths', []):
+                if self.sql(database, 'SELECT EXISTS(SELECT 1 FROM ' + relation(table) + ' WHERE '
+                            + qi(name) + ' IS NULL OR btrim(' + qi(name) + ')=\'\')') == 't':
+                    raise RunnerError('SAMPLE_FILE_PATH_REQUIRED')
             for name, choices in table.get('source_model_value_pools', {}).items():
                 allowed = ','.join(literal(value) for value in choices)
                 if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} WHERE {qi(name)} NOT IN ({allowed}))') == 't':
@@ -648,6 +678,8 @@ class SampleRunner:
                      'SAMPLE_HOST_UPDATE_REQUIRED': ' This job was queued with older sampling helpers. Update all helpers and run a new Preview/job.',
                      'SAMPLE_PREVIEW_OUTDATED': ' Run a new Preview with the current sampling policy before Build.',
                      'SAMPLE_PARENT_EMPTY': ' No coherent parent tuples are available. Seed the required parent/lookup records or include their generation targets.',
+                     'SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH': ' A repository is registered more than once in the same project/branch. Rebuild from a corrected baseline; rows were not deduplicated automatically.',
+                     'SAMPLE_FILE_PATH_REQUIRED': ' File repository_path is missing. Register a real sample file in the source ConTrack environment, confirm client access, then Preview and Build again. Repository files are not created by sampling.',
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,

@@ -1,5 +1,7 @@
 # Data samples after Switch Version
 
+Repository-aware samples retain real baseline file paths and enforce one repository registration per project/branch. Missing paths, duplicate registrations and exhausted branch/repository combinations block validation or generation. See [repository integrity and seed preparation](contrack-sample-repository-integrity-vi.md).
+
 When measurements omit required parent data, Preview now provides [parent target editing and recipe audit](contrack-required-parent-targets-vi.md). It creates a new generation recipe without altering customer measurements or the live DB. Backend/host helper fingerprints must match even when both advertise protocol 6.
 
 Sampling protocol 6 fixes overly broad contained-key inference and adds complete trace/domain links, the verified file-flag user/key/action mapping and nullable optional references. See [Vietnamese migration and seven-table regression details](contrack-sampling-relations-vi.md). Deploy all four host helpers together and run a fresh Preview; protocol-5 previews cannot be used for Build.

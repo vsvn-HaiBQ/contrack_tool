@@ -281,6 +281,28 @@ def effective_metadata(profile, raw, scale=100):
         if table.get('source_model_relations'):
             notes.append(table['schema'] + '.' + table['name'] + ': model sampling references will be checked against live parent keys, including shared project context.')
     entries = {(e['schema'], e['name'].lower()): e for e in profile['tables']}
+    # These validity checks apply to retained rows too. Protecting a table from
+    # generation must not hide invalid paths or duplicate repository registrations.
+    for table in metadata:
+        if (table['schema'], table['name'].lower()) not in entries:
+            continue
+        hint = hint_for(model, table['name'])
+        if not hint or not hint['generate']:
+            continue
+        columns = {c['name']: c for c in table['columns']}
+        if table['name'].lower() == 'branch_in_repository':
+            business_key = ['project_id', 'branch_uuid', 'repository_uuid']
+            if set(business_key).issubset(columns):
+                table['source_model_unique_groups'] = [business_key]
+                notes.append(table['schema'] + '.' + table['name'] + ': each repository may be registered only once per project/branch; '
+                             'sampling enforces this business key without altering database constraints.')
+        if table['name'].lower() == 'file' and 'repository_path' in columns:
+            if columns['repository_path']['type'] not in ('text', 'varchar', 'bpchar'):
+                issues.append(table['schema'] + '.' + table['name'] + '.repository_path: live column must be a text path; reconcile this schema.')
+                continue
+            table['source_model_required_paths'] = ['repository_path']
+            notes.append(table['schema'] + '.' + table['name'] + ': repository_path must come from a valid baseline file or reviewed static path rule. '
+                         'Repository file contents are not created; confirm client access to the seed file before Build.')
     for table in metadata:
         entry = entries.get((table['schema'], table['name'].lower()))
         if not table.get('source_model_active') or table['count'] or not entry:

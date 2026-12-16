@@ -131,6 +131,15 @@ class Bridge:
 
 
 class ProfileTests(unittest.TestCase):
+    def test_file_path_seed_count_is_not_a_schema_change(self):
+        before = metadata()
+        before[0]['file_path_seed_rows'] = 1
+        after = copy.deepcopy(before)
+        after[0]['file_path_seed_rows'] = 20
+        self.assertEqual(SampleRunner.schema_hash(before), SampleRunner.schema_hash(after))
+        after[0]['columns'][0]['nullable'] = True
+        self.assertNotEqual(SampleRunner.schema_hash(before), SampleRunner.schema_hash(after))
+
     def test_unmeasured_statistics_counters_remain_null_but_invalid_values_are_rejected(self):
         p = csv_profile(CSV_DATA, 'Customer DB', '5.2.0')
         counters = ('table_bytes', 'index_bytes', 'dead_tuples', 'index_scans')

@@ -29,6 +29,43 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_repository_business_key_uses_unused_branch_repository_pairs_even_with_seed(self):
+        keys = ['project_id', 'branch_uuid', 'repository_uuid', 'branch_in_repository_uuid']
+        bir = table('branch_in_repository', keys, keys, 1)
+        branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid'], 3)
+        repo = table('repository_setting', ['project_id', 'repository_uuid'], ['project_id', 'repository_uuid'], 2)
+        p = profile([{'schema': 'public', 'name': bir['name'], 'rows': 4}])
+        before = copy.deepcopy(bir)
+        plan = make_plan(p, [root(), branch, repo, bir], 100, 1)
+        self.assertEqual(plan['issues'], [])
+        spec = plan['tables'][0]['generation']
+        self.assertEqual(spec['strategy'], 'combinations')
+        self.assertEqual(spec['allocation_key'], keys[:3])
+        self.assertIn('branch_in_repository_uuid', spec['generated_columns'])
+        self.assertEqual(bir, before)
+
+    def test_nullable_file_path_requires_real_seed_or_reviewed_static_rule(self):
+        keys = ['project_id', 'branch_uuid', 'file_uuid']
+        f = table('file', keys, [*keys, 'repository_uuid', 'repository_path'])
+        f['columns'][-1]['nullable'] = True
+        branch = table('branch', keys[:2], keys[:2], 1)
+        repo = table('repository_setting', ['project_id', 'repository_uuid'], ['project_id', 'repository_uuid'], 1)
+        p = profile([{'schema': 'public', 'name': 'file', 'rows': 4}])
+        raw = [root(), branch, repo, f]
+        self.assertTrue(any('register a real sample file' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        p['tables'][0]['columns']['repository_path'] = {'kind': 'constant', 'value': 'actual/project.xlsx'}
+        self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
+        p['tables'][0]['columns']['repository_path'] = {'kind': 'text', 'prefix': 'fake/'}
+        self.assertTrue(any('reviewed nonempty constant/choice' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        p['tables'][0]['columns'] = {}
+        f['count'], f['file_path_seed_rows'] = 2, 1
+        self.assertTrue(any('baseline contains null/blank' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        f['file_path_seed_rows'] = 2
+        self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
+        f['count'], f['file_path_seed_rows'] = 4, 3
+        p['tables'][0]['protected'] = True
+        self.assertTrue(any('baseline contains null/blank' in s for s in make_plan(p, raw, 100, 1)['issues']))
+
     def test_empty_zero_target_does_not_require_a_generation_key_but_growth_still_does(self):
         keys = ['project_id', 'branch_uuid', 'client_processing_id']
         task = table('client_processing_task', keys, [*keys, 'client_processing_mode'])

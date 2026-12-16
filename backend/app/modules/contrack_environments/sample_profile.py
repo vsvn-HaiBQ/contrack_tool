@@ -230,7 +230,7 @@ TEMPORAL_TYPES = {'timestamp', 'timestamptz', 'date'}
 
 
 def unique_groups(table, entry):
-    groups = [table['pk'], *table['unique'],
+    groups = [table['pk'], *table['unique'], *table.get('source_model_unique_groups', []),
               *(i['columns'] for i in [*table['indexes'], *entry['indexes']] if i.get('unique'))]
     return [list(g) for g in dict.fromkeys(tuple(g) for g in groups if g and all(isinstance(c, str) for c in g))]
 
@@ -254,8 +254,8 @@ def generation_spec(table, entry):
         choices.sort(key=lambda c: (c in own_keys, c.endswith('revision'), c != 'branch_uuid'), reverse=True)
         if choices:
             generated.add(choices[0])
-    combinations = bool(key) and set(key).issubset(foreign)
     finite_keys = [g for g in groups if set(g).issubset(foreign)]
+    combinations = bool(key) and (set(key).issubset(foreign) or bool(table.get('source_model_unique_groups') and finite_keys))
     allocation_key = min(finite_keys, key=len) if combinations and finite_keys else key
     strategy = ('combinations' if combinations else
                 'seed' if table['count'] and (len(key) > 1 or table.get('source_model_active')) else
@@ -339,8 +339,18 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
                 warnings.append(key + ": new unique index will be checked after generation; column rules must produce unique values.")
         if "index_count" in entry and entry["index_count"] != len(table["indexes"]) and not entry["indexes"]:
             warnings.append(key + ": index count is observational; supply definitions to add indexes. Existing indexes are retained.")
+        if table.get('source_model_required_paths') and table.get('file_path_seed_rows', table['count']) < table['count']:
+            issues.append(key + '.repository_path: baseline contains null/blank file paths. Correct the baseline using real repository files before building; existing rows will not be overwritten.')
         if not additional:
             continue
+        for path in table.get('source_model_required_paths', []):
+            rule = entry['columns'].get(path)
+            reviewed = (rule and ((rule['kind'] == 'constant' and isinstance(rule.get('value'), str) and rule['value'].strip()) or
+                                  (rule['kind'] == 'choice' and all(isinstance(v, str) and v.strip() for v in rule['values']))))
+            if rule and not reviewed:
+                issues.append(key + '.' + path + ': use a reviewed nonempty constant/choice of real repository file paths; synthetic path rules are not supported.')
+            elif not reviewed and (not table['count'] or table.get('file_path_seed_rows') == 0):
+                issues.append(key + '.' + path + ': register a real sample file in the source ConTrack environment, or supply a reviewed real path rule, before Build. No repository file path will be invented.')
         if table.get("kind") != "r" or table.get("partition") or table.get("rls"):
             issues.append(key + ": generation into partitions, partitioned tables or RLS tables is not supported in version 1.")
         spec = generation_spec(table, entry)

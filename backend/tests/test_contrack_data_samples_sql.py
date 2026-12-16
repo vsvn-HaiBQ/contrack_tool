@@ -67,9 +67,122 @@ INSERT INTO attribute VALUES('p1','00000000-0000-0000-0000-000000000001','000000
 INSERT INTO project_member VALUES('p1',1);
 """
 
+REPOSITORY_SETUP = '''
+CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text NOT NULL UNIQUE);
+CREATE TABLE branch(project_id text,branch_uuid text,PRIMARY KEY(project_id,branch_uuid));
+CREATE TABLE repository_setting(project_id text,repository_uuid text,PRIMARY KEY(project_id,repository_uuid));
+CREATE TABLE branch_in_repository(project_id text,branch_uuid text,repository_uuid text,branch_in_repository_uuid text,
+ PRIMARY KEY(project_id,branch_uuid,repository_uuid,branch_in_repository_uuid));
+CREATE TABLE file(project_id text,branch_uuid text,file_uuid text,repository_uuid text NOT NULL,repository_path text,
+ PRIMARY KEY(project_id,branch_uuid,file_uuid));
+INSERT INTO project VALUES(1,'p1'),(2,'p2');
+INSERT INTO branch VALUES('p1','b1'),('p1','b2'),('p2','b1');
+INSERT INTO repository_setting VALUES('p1','r1'),('p1','r2'),('p2','r1');
+INSERT INTO branch_in_repository VALUES('p1','b1','r1','existing');
+INSERT INTO file VALUES('p1','b1','f1','r1','real/model.xlsx');
+'''
+
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def repository_plan(self, target=5):
+        p = validate_profile({'format_version': 1, 'name': 'Real seed paths and repository uniqueness',
+            'schema_version': '5.2.0', 'source_model': builtin_model('contrack-5.2.0'), 'tables': [
+                {'schema': 'public', 'name': 'file', 'rows': 4},
+                {'schema': 'public', 'name': 'branch_in_repository', 'rows': target}]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=REPOSITORY_SETUP)[0].values())))
+        counts = {'project': 2, 'branch': 3, 'repository_setting': 3, 'branch_in_repository': 1, 'file': 1}
+        for t in raw:
+            t['count'] = counts[t['name']]
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan['issues'])
+        metadata, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        return p, raw, plan, metadata, counts
+
+    def test_seed_file_paths_and_unique_branch_repository_pairs_are_preserved_in_postgres(self):
+        _p, raw, plan, metadata, counts = self.repository_plan()
+        catalog = {table_key(t): t for t in metadata}
+        entries = {table_key(t): t for t in plan['tables']}
+        statements, checks = [], []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_db, query):
+                if ' ds_seed)' in query:
+                    return 't'
+                if query.startswith('SELECT EXISTS'):
+                    checks.append(query)
+                    return 'f'
+                if query.startswith('SELECT count(*)'):
+                    name = re.search(r'FROM "public"\."([^\"]+)"', query)[1]
+                    return str(counts[name])
+                statements.append(query)
+                inserted = re.search(r'INSERT INTO "public"\."([^\"]+)"', query)
+                if inserted:
+                    counts[inserted[1]] = entries['public.' + inserted[1]]['target']
+                return ''
+            runner.sql = record
+            for key in plan['order']:
+                runner.generate_table('ct_ds_repositories', catalog[key], entries[key], catalog, 1)
+                catalog[key]['count'] = counts[catalog[key]['name']]
+            for t in raw:
+                t['count'] = counts[t['name']]
+            runner.inspect = lambda _db: raw
+            runner.validate_database('ct_ds_repositories', {'plan': plan, 'built_schema': runner.schema_hash(raw)})
+        invalid = ' OR '.join('(' + q.removeprefix('SELECT ') + ')' for q in checks)
+        query = '''SELECT (SELECT count(*) FROM file) AS files,
+            (SELECT count(*) FROM file WHERE repository_path='real/model.xlsx') AS real_paths,
+            (SELECT count(*) FROM branch_in_repository) AS registrations,
+            (SELECT count(DISTINCT (project_id,branch_uuid,repository_uuid)) FROM branch_in_repository) AS unique_registrations,
+            EXISTS(SELECT 1 FROM branch_in_repository WHERE branch_in_repository_uuid='existing') AS seed_retained,
+            (''' + invalid + ') AS invalid'
+        self.assertEqual(self.engine(query, statements, REPOSITORY_SETUP), [{
+            'files': 4, 'real_paths': 4, 'registrations': 5, 'unique_registrations': 5, 'seed_retained': True, 'invalid': False}])
+        duplicate = "INSERT INTO branch_in_repository VALUES('p1','b1','r1','another-uuid')"
+        self.assertTrue(any(self.engine(q, [*statements, duplicate], REPOSITORY_SETUP)[0]['exists']
+                            for q in checks if 'HAVING count(*)>1' in q))
+        missing = "UPDATE file SET repository_path=NULL WHERE file_uuid='f1'"
+        self.assertTrue(any(self.engine(q, [*statements, missing], REPOSITORY_SETUP)[0]['exists']
+                            for q in checks if 'btrim(' in q))
+
+    def test_repository_pair_capacity_exhaustion_stops_instead_of_reusing_a_pair(self):
+        _p, _raw, plan, metadata, _counts = self.repository_plan(target=6)
+        catalog = {table_key(t): t for t in metadata}
+        entry = next(t for t in plan['tables'] if t['name'] == 'branch_in_repository')
+        statements = []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def actual(_db, query):
+                if query.startswith('SELECT'):
+                    value = next(iter(self.engine(query, statements, REPOSITORY_SETUP)[0].values()))
+                    return ('t' if value else 'f') if isinstance(value, bool) else str(value)
+                statements.append(query)
+                return ''
+            runner.sql = actual
+            with self.assertRaises(RunnerError) as error:
+                runner.generate_table('ct_ds_capacity', catalog['public.branch_in_repository'], entry, catalog, 1)
+            self.assertEqual(error.exception.code, 'SAMPLE_KEY_SPACE_EXHAUSTED')
+        result = self.engine('SELECT count(*) AS total,count(DISTINCT (project_id,branch_uuid,repository_uuid)) AS distinct_pairs FROM branch_in_repository', statements, REPOSITORY_SETUP)
+        self.assertEqual(result, [{'total': 5, 'distinct_pairs': 5}])
+
+    def test_file_seed_selection_skips_null_paths_and_rejects_missing_seed_at_runtime(self):
+        _p, _raw, plan, metadata, _counts = self.repository_plan()
+        f = next(t for t in metadata if t['name'] == 'file')
+        entry = next(t for t in plan['tables'] if t['name'] == 'file')
+        bad_first = "INSERT INTO file VALUES('p1','b1','a-null','r1',NULL)"
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            query = runner.seed_query(f, entry['generation'], entry)
+            self.assertEqual(self.engine('SELECT repository_path FROM (' + query + ') s', [bad_first], REPOSITORY_SETUP),
+                             [{'repository_path': 'real/model.xlsx'}])
+            def no_seed(_db, sql):
+                self.assertIn(' ds_seed)', sql)
+                return 't' if next(iter(self.engine(sql, ["UPDATE file SET repository_path=NULL"], REPOSITORY_SETUP)[0].values())) else 'f'
+            runner.sql = no_seed
+            with self.assertRaises(RunnerError) as error:
+                runner.generate_table('ct_ds_no_file', f, entry, {table_key(t): t for t in metadata}, 1)
+            self.assertEqual(error.exception.code, 'SAMPLE_FILE_PATH_REQUIRED')
+
     def test_h2_zero_task_target_and_empty_ai_schedule_build_with_application_defaults(self):
         from app.modules.contrack_environments.customer_profile import collection_profile
         from app.modules.contrack_environments.source_model import attach_builtin_model
@@ -116,6 +229,7 @@ class NativeSQLTests(unittest.TestCase):
     def test_evidence_analysis_and_fmea_own_keys_and_parent_targets_execute_in_postgres(self):
         fixtures = Path(__file__).parent / 'fixtures'
         setup = (fixtures / 'contrack_522_core.sql').read_text(encoding='utf-8') + (fixtures / 'contrack_520_feature_parents.sql').read_text(encoding='utf-8')
+        setup += "INSERT INTO branch VALUES('p1','b2','Seed branch 2',false),('p1','b3','Seed branch 3',false);"
         parent_rows = {'analysis_task': 2, 'attribute_evidence_setting': 2, 'fmea_set': 1,
                        'fmea_vendor': 2, 'fmea_display_column': 1, 'fmea_guideword': 1, 'fmea_rating': 2}
         child_rows = {'attribute_evidence_enum': 3, 'diffs_analysis_result': 4, 'element_analysis_result': 4,
@@ -127,6 +241,7 @@ class NativeSQLTests(unittest.TestCase):
         raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
         initial = {'project', 'branch', 'repository_setting', 'file', 'product', 'contrack_user', 'user_role'}
         counts = {t['name']: int(t['name'] in initial) for t in raw}
+        counts['branch'] = 3
         for t in raw:
             t['count'] = counts[t['name']]
         missing = {**p, 'tables': [t for t in p['tables'] if t['name'] in child_rows]}
