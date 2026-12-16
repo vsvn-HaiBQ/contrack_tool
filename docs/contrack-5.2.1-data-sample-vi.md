@@ -15,7 +15,7 @@ Nguyên nhân chính của nhóm `project_id`, `branch_uuid`, `file_uuid`, `prod
 
 ## Áp dụng trên server hiện tại
 
-1. Cập nhật/rebuild backend và frontend bằng launcher Switch Version đang sử dụng, giữ nguyên root/volume/config. Không đổi sang Compose mặc định khác. Cập nhật `sample_profile.py` và `source_model.py` bên cạnh host runner; bộ bốn helper hiện có vẫn dùng protocol 5.
+1. Cập nhật/rebuild backend và frontend bằng launcher Switch Version đang sử dụng, giữ nguyên root/volume/config. Không đổi sang Compose mặc định khác. Cập nhật `sample_profile.py` và `source_model.py` bên cạnh host runner; bộ bốn helper hiện có vẫn dùng protocol 6.
 2. Giữ môi trường RUNNING 5.2.1 nếu switch trước đã thành công; không cần switch lại chỉ để thử model mới.
 3. Trong **Build sample database**, chọn input đã nhập/được khôi phục hoặc nhập ZIP gốc. Với bản cập nhật mới, Preview sẽ tạo profile dẫn xuất có model nếu input ConTrack cũ chưa có model; không bắt buộc upload lại. Nếu muốn thử trước trên dữ liệu nhỏ, có thể nhập [profile core 5.2.1](../deploy/contrack-environments/contrack-5.2.1-sample.example.json) trong phần nâng cao JSON. Profile và Preview cũ vẫn là audit bất biến.
 4. Chạy **Preview generation plan** mới, kiểm tra nhãn **Sampling model: contrack-5.2.1**. Không dùng lại kết quả Preview trước khi cập nhật. Nếu mục Database baseline / schema hiển thị `5.2.0`, dùng [model/hướng dẫn 5.2.0](contrack-5.2.0-data-sample-vi.md) thay vì ép đổi schema.

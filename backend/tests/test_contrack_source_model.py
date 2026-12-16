@@ -8,6 +8,7 @@ import unittest
 from app.modules.contrack_environments.sample_profile import ProfileError, make_plan, validate_profile
 from app.modules.contrack_environments.source_model import attach_builtin_model, automatic_rules, builtin_model, compile_model, effective_metadata, validate_model
 from app.modules.contrack_environments.version_model_compiler import compile_version_model, query_reference
+from app.modules.contrack_environments.host_runner import sampling_protocol
 
 
 def table(name, keys, cols, count=0, unique=()):
@@ -28,6 +29,74 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_contained_feature_keys_are_not_treated_as_ownership_foreign_keys(self):
+        branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid'], 1)
+        product = table('product', ['project_id', 'branch_uuid', 'product_uuid'], ['project_id', 'branch_uuid', 'product_uuid'])
+        feature = table('trace_line_type_llm', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid'])
+        p = profile([{'schema': 'public', 'name': 'product', 'rows': 3}])
+        plan = make_plan(p, [root(), branch, product, feature], 100, 1)
+        self.assertEqual(plan['issues'], [], plan)
+        effective, _issues, _notes = effective_metadata(p, [root(), branch, product, feature])
+        self.assertNotIn('trace_line_type_llm', [fk['table'] for fk in effective[2]['fks']])
+
+    def test_file_flag_alias_is_narrow_and_actions_are_finite_not_generated_sequences(self):
+        from app.modules.contrack_environments.sample_profile import generation_spec
+        keys = ['project_id', 'branch_uuid', 'file_uuid', 'user_id', 'action']
+        flag = table('file_flag_edit', keys, keys)
+        flag['columns'][-1].update(type='int4', sql_type='integer')
+        user = table('contrack_user', ['user_seq_no'], ['user_seq_no', 'user_id'], 1, [['user_id']])
+        file = table('file', ['project_id', 'branch_uuid', 'file_uuid'], ['project_id', 'branch_uuid', 'file_uuid'], 4)
+        p = {'format_version': 1, 'name': 'File flags', 'schema_version': '5.2.0',
+             'source_model': builtin_model('contrack-5.2.0'), 'tables': [{'schema': 'public', 'name': 'file_flag_edit', 'rows': 4}]}
+        effective, issues, _notes = effective_metadata(p, [root(), file, user, flag])
+        self.assertEqual(issues, [])
+        linked = effective[-1]
+        self.assertEqual(linked['source_model_value_pools'], {'action': [1, 2]})
+        self.assertIn('user_id', linked['source_model_columns'])
+        spec = generation_spec(linked, {'columns': {}, 'indexes': []})
+        self.assertEqual(spec['strategy'], 'combinations')
+        self.assertNotIn('action', spec['generated_columns'])
+        linked['unique'] = [['file_uuid']]
+        spec = generation_spec(linked, {'columns': {}, 'indexes': []})
+        self.assertEqual(spec['allocation_key'], ['file_uuid'])
+        self.assertEqual(spec['problems'], [])
+        flag['pk'] = ['file_uuid']
+        self.assertTrue(any('primary key differs' in s for s in effective_metadata(p, [root(), file, user, flag])[1]))
+
+    def test_helper_protocol_requires_every_helper_and_never_executes_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('sample_runner.py', 'sample_profile.py', 'source_model.py'):
+                (root / name).write_text("SAMPLE_PROTOCOL = 6\nraise RuntimeError('must not execute')\n")
+            self.assertEqual(sampling_protocol(root), 6)
+            (root / 'sample_profile.py').write_text('SAMPLE_PROTOCOL = 5\n')
+            self.assertEqual(sampling_protocol(root), 0)
+            (root / 'sample_profile.py').unlink()
+            self.assertEqual(sampling_protocol(root), 0)
+
+    def test_optional_empty_parent_uses_null_without_removing_fk_or_hiding_required_parent(self):
+        keys = ['project_id', 'branch_uuid', 'repository_uuid', 'branch_in_repository_uuid']
+        child = table('branch_in_repository', keys, [*keys, 'tag_uuid'])
+        child['columns'][-1]['nullable'] = True
+        fk = {'name': 'optional_tag', 'schema': 'public', 'table': 'tag',
+              'columns': [*keys, 'tag_uuid'], 'references': [*keys, 'tag_uuid'], 'match': 's'}
+        child['fks'] = [fk]
+        tag = table('tag', [*keys, 'tag_uuid'], [*keys, 'tag_uuid'])
+        branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid'], 1)
+        repository = table('repository_setting', ['project_id', 'repository_uuid'], ['project_id', 'repository_uuid'], 1)
+        p = {'format_version': 1, 'name': 'Optional tag', 'schema_version': '5.2.0',
+             'source_model': builtin_model('contrack-5.2.0'), 'tables': [{'schema': 'public', 'name': child['name'], 'rows': 2}]}
+        raw = [root(), branch, repository, child, tag]
+        effective, issues, _notes = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        self.assertEqual(effective[3]['source_model_null_columns'], ['tag_uuid'])
+        self.assertTrue(any(f['table'] == 'tag' for f in effective[3]['fks']))
+        self.assertFalse(any(f['table'] == 'tag' for f in effective[3]['generation_fks']))
+        self.assertEqual(child['fks'], [fk])
+        self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
+        child['columns'][-1]['nullable'] = False
+        self.assertTrue(any('public.tag has no rows' in issue for issue in make_plan(p, raw, 100, 1)['issues']))
+
     def test_520_model_is_selected_by_db_schema_and_preserves_generic_or_explicit_inputs(self):
         model = builtin_model('contrack-5.2.0')
         self.assertEqual(model['schema_version'], '5.2.0')

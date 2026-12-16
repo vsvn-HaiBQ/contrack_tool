@@ -5,6 +5,7 @@ Install as the forced command for a dedicated SSH key. See docs/contrack-version
 from __future__ import annotations
 
 import argparse
+import ast
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -28,6 +29,24 @@ import xml.etree.ElementTree as ET
 
 RUN_ID = re.compile(r"\d{8}T\d{6}-[a-f0-9]{12}")
 DB_NAME = re.compile(r"ct_[a-z0-9_]{1,59}")
+SAMPLE_PROTOCOL = 6
+
+
+def sampling_protocol(directory):
+    """Advertise only a complete, matching helper set, without executing helper code."""
+    try:
+        for name in ('sample_runner.py', 'sample_profile.py', 'source_model.py'):
+            tree = ast.parse((Path(directory) / name).read_text(encoding='utf-8-sig'))
+            declarations = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                            and any(isinstance(t, ast.Name) and t.id == 'SAMPLE_PROTOCOL' for t in node.targets)]
+            if len(declarations) != 1:
+                return 0
+            version = ast.literal_eval(declarations[0])
+            if type(version) is not int or version != SAMPLE_PROTOCOL:
+                return 0
+        return SAMPLE_PROTOCOL
+    except (OSError, SyntaxError, ValueError, TypeError):
+        return 0
 
 
 class RunnerError(Exception):
@@ -495,8 +514,7 @@ class HostRunner:
                 "schema_verification": "query" if self.schema_query else "manifest_only",
                 "parallel_deployments": [path.name for path in self.parallel_apps()],
                 "http_connector_ports": ports,
-                "data_samples_protocol": 5 if all((Path(__file__).parent / name).is_file()
-                                                  for name in ("sample_runner.py", "sample_profile.py", "source_model.py")) else 0,
+                "data_samples_protocol": sampling_protocol(Path(__file__).parent),
                 "uid": os.getuid() if hasattr(os, "getuid") else 0,
                 "gid": os.getgid() if hasattr(os, "getgid") else 0}
 

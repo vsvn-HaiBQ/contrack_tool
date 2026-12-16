@@ -346,6 +346,17 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.s.execute(state, lock)
         return self.s.get_job(state['run_id'])
 
+    def test_old_preview_must_be_recreated_after_sampling_policy_upgrade(self):
+        imported = self.s.import_profile(profile(), 'user')
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        state_path = self.s.job_dir(preview['run_id']) / 'state.yaml'
+        old = read_yaml(state_path)
+        old['sample_protocol'] = 5
+        save_json(state_path, old)
+        with self.assertRaises(EnvironmentError) as error:
+            self.s.begin('build', {'preview_id': preview['run_id']}, 'user')
+        self.assertEqual(error.exception.code, 'SAMPLE_PREVIEW_OUTDATED')
+
     def build(self):
         p = self.s.import_profile(profile(), 'demo-user')
         preview = self.action('preview', {'profile_id': p['id'], 'scale': 100, 'seed': 1})

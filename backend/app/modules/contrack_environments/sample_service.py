@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from .config import EnvironmentError, contained
 from .sample_profile import ProfileError, canonical, csv_profile, fingerprint, validate_profile
-from .source_model import attach_builtin_model, builtin_model
+from .source_model import SAMPLE_PROTOCOL, attach_builtin_model, builtin_model
 from .state import EnvironmentLock, RuntimeStateService, now, read_yaml, write_atomic_text
 from .version_switch import SSHHostRunner, VersionSwitchService
 
@@ -162,8 +162,8 @@ class SampleService:
             preview_input = None
             # Same SSH transport and same root identity as a normal switch. No new SSH permission is needed.
             actual = VersionSwitchService(self.settings, self.runner)._check_host()
-            if actual.get('data_samples_protocol') != 5:
-                raise EnvironmentError('Update host_runner.py, sample_runner.py, sample_profile.py and source_model.py together on the target host.',
+            if actual.get('data_samples_protocol') != SAMPLE_PROTOCOL:
+                raise EnvironmentError(f'Update host_runner.py, sample_runner.py, sample_profile.py and source_model.py together on the target host to protocol {SAMPLE_PROTOCOL} (host reports {actual.get("data_samples_protocol", 0)}).',
                                        'SAMPLE_HOST_UPDATE_REQUIRED', 503)
             if action == 'preview':
                 imported = self.profile(payload['profile_id'])
@@ -183,6 +183,8 @@ class SampleService:
                 preview = self.get_job(payload['preview_id'], False)
                 if preview['status'] != 'SUCCESS' or preview.get('action') != 'preview' or preview['result']['plan']['issues']:
                     raise EnvironmentError('A successful preview without blockers is required.', 'SAMPLE_PREVIEW_REQUIRED', 409)
+                if preview.get('sample_protocol') != SAMPLE_PROTOCOL:
+                    raise EnvironmentError('Run a new Preview with the updated sampling helpers before Build.', 'SAMPLE_PREVIEW_OUTDATED', 409)
             elif action in ('validate', 'activate', 'publish'):
                 dataset = read_yaml(self.job_dir(payload['dataset_id']) / 'dataset.json')
                 if not dataset:
@@ -194,6 +196,7 @@ class SampleService:
             directory = self.job_dir(job_id)
             directory.mkdir(parents=True, mode=0o700)
             state = {'run_id': job_id, 'operation_mode': 'data_sample', 'action': action, 'actor': actor,
+                     'sample_protocol': SAMPLE_PROTOCOL,
                      'status': 'QUEUED', 'working_database': database, 'created_at': now(), 'updated_at': now()}
             if preview_input:
                 state.update(preview_input)

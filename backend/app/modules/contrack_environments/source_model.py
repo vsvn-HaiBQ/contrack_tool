@@ -5,6 +5,7 @@ import copy
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -13,6 +14,11 @@ NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]{0,62}')
 SCOPES = {'project_root', 'direct_project', 'attachment', 'shared_lookup', 'optional_history', 'unresolved'}
 EVIDENCE = {'declared_orm', 'inferred_query'}
 BUILTIN_MODELS = {version: 'contrack-' + version for version in ('5.2.0', '5.2.1', '5.2.2')}
+SAMPLE_PROTOCOL = 6
+# A contained key is not proof of a relationship. These are the actual ownership
+# layers; project-scoped feature/configuration tables are deliberately absent.
+OWNERSHIP_PARENTS = {'branch', 'repository_setting', 'file', 'product', 'element', 'attribute_setting'}
+TRACE_TABLES = {'in_process_trace', 'inter_process_trace', 'in_process_trace_status', 'inter_process_trace_status'}
 
 
 def names(values):
@@ -128,7 +134,7 @@ def unique_keys(table):
     return [k for k in [table['pk'], *table['unique'], *(i['columns'] for i in table['indexes'] if i.get('unique') and i.get('simple', True))] if k]
 
 
-def effective_metadata(profile, raw):
+def effective_metadata(profile, raw, scale=100):
     """Sampling references are separate from physical DB FKs and never change DDL."""
     model = profile.get('source_model')
     if not model:
@@ -142,29 +148,63 @@ def effective_metadata(profile, raw):
         if not table or not hint or not hint['generate'] or entry.get('protected'):
             continue
         columns = {c['name']: c for c in table['columns']}
-        if set(hint['primary_key']) != set(table['pk']):
+        expected_key = hint['primary_key']
+        # The entity uses userid, while its @IdClass explicitly declares user_id.
+        # Accept only that complete source-declared variant, not arbitrary PK drift.
+        user_id_variant = (table['name'].lower() == 'file_flag_edit' and 'user_id' in columns and 'userid' not in columns
+                           and set(expected_key) == {'project_id', 'branch_uuid', 'file_uuid', 'userid', 'action'}
+                           and set(table['pk']) == {'project_id', 'branch_uuid', 'file_uuid', 'user_id', 'action'})
+        if user_id_variant:
+            expected_key = ['user_id' if c == 'userid' else c for c in expected_key]
+            notes.append(table['schema'] + '.' + table['name'] + ': using the source @IdClass user_id mapping; database constraints are unchanged.')
+        if set(expected_key) != set(table['pk']):
             equivalent = (not table['pk'] and hint['primary_key'] and
-                          any(set(k) == set(hint['primary_key']) for k in unique_keys(table)) and
-                          all(c in columns and not columns[c]['nullable'] for c in hint['primary_key']))
+                          any(set(k) == set(expected_key) for k in unique_keys(table)) and
+                          all(c in columns and not columns[c]['nullable'] for c in expected_key))
             if not equivalent:
                 issues.append(entry['schema'] + '.' + entry['name'] + ': live primary key differs from the source model; reconcile this schema before model-based generation.')
                 continue
-            table['source_model_key'] = hint['primary_key']
+            table['source_model_key'] = expected_key
             notes.append(entry['schema'] + '.' + entry['name'] + ': using an existing non-null unique key equivalent to the source key; no PK will be created.')
         table['source_model_active'] = True
-        table['source_model_columns'] = hint['columns']
+        table['source_model_columns'] = ['user_id' if user_id_variant and c == 'userid' else c for c in hint['columns']]
         candidates = list(hint['relations'])
-        # Explicit sampling policy: project-scoped parent keys contained in a larger child key/row.
-        # This is a domain policy, not a claim that a DB FK exists.
+        # Only known ownership layers may supply a contained-key sampling reference.
+        # Arbitrary tables with a project/branch key are NOT mandatory parents.
         if 'project_id' in columns:
             root = catalog.get((table['schema'], 'project'))
             if root and root['name'] != table['name'] and ['project_id'] in unique_keys(root):
                 candidates.append({'table': root['name'], 'columns': ['project_id'], 'references': ['project_id'], 'evidence': 'project_scope'})
             for parent_hint in model['tables']:
                 pk = parent_hint['primary_key']
-                if (parent_hint['generate'] and parent_hint['name'].lower() != table['name'].lower() and 'project_id' in pk and
+                if (parent_hint['generate'] and parent_hint['name'].lower() in OWNERSHIP_PARENTS and
+                        parent_hint['name'].lower() != table['name'].lower() and 'project_id' in pk and
                         1 < len(pk) < len(table.get('source_model_key', table['pk'])) and set(pk).issubset(columns)):
                     candidates.append({'table': parent_hint['name'], 'columns': pk, 'references': pk, 'evidence': 'scoped_key_policy'})
+        # Source services store the product domain on these setting rows. The domain
+        # key is project-scoped; a randomly generated domain_uuid is not meaningful.
+        if table['name'].lower() in {'auto_trace_destination_setting', 'auto_trace_element_id_setting'}:
+            candidates.append({'table': 'product_domain', 'columns': ['project_id', 'domain_uuid'],
+                               'references': ['project_id', 'product_domain_uuid'], 'evidence': 'domain_scope_policy'})
+        # Trace services write complete endpoints (project, branch, product, element).
+        # Partial query joins on element_uuid alone do not define a safe parent tuple.
+        if table['name'].lower() in TRACE_TABLES:
+            for side in ('upper', 'lower'):
+                candidates.append({'table': 'element',
+                    'columns': ['project_id', 'branch_uuid', side + '_product_uuid', side + '_element_uuid'],
+                    'references': ['project_id', 'branch_uuid', 'product_uuid', 'element_uuid'], 'evidence': 'trace_endpoint_policy'})
+            if table['name'].lower().endswith('_status'):
+                trace_key = ['project_id', 'branch_uuid', 'upper_product_uuid', 'upper_element_uuid', 'lower_product_uuid', 'lower_element_uuid']
+                candidates.append({'table': table['name'].lower().removesuffix('_status'), 'columns': trace_key,
+                                   'references': trace_key, 'evidence': 'trace_status_policy'})
+        if table['name'].lower() == 'file_flag_edit':
+            user_column = 'user_id' if user_id_variant else 'userid'
+            candidates.append({'table': 'contrack_user', 'columns': [user_column],
+                               'references': ['user_id'], 'evidence': 'file_flag_user_policy'})
+            if columns.get('action', {}).get('type') in {'int2', 'int4', 'int8'}:
+                # Client EnumActionButton: OpenFile=1, Reanalyze=2. Finite key values,
+                # never an unbounded sequence or an invented default zero.
+                table['source_model_value_pools'] = {'action': [1, 2]}
         signatures = {(fk['schema'], fk['table'].lower(), tuple(sorted(zip(fk['columns'], fk['references'])))) for fk in table['fks']}
         for rel in candidates:
             target_hint = hint_for(model, rel['table'])
@@ -198,6 +238,32 @@ def effective_metadata(profile, raw):
             table['source_model_relations'] = True
         if table.get('source_model_relations'):
             notes.append(table['schema'] + '.' + table['name'] + ': model sampling references will be checked against live parent keys, including shared project context.')
+    entries = {(e['schema'], e['name'].lower()): e for e in profile['tables']}
+    for table in metadata:
+        entry = entries.get((table['schema'], table['name'].lower()))
+        if not table.get('source_model_active') or table['count'] or not entry:
+            continue
+        columns = {c['name']: c for c in table['columns']}
+        references, nulls = [], []
+        for fk in table['fks']:
+            parent = catalog.get((fk['schema'], fk['table'].lower()))
+            parent_entry = entries.get((fk['schema'], fk['table'].lower()))
+            parent_hint = hint_for(model, fk['table'])
+            parent_grows = (parent_entry and not parent_entry.get('protected') and parent_entry.get('rows')
+                            and parent_hint and parent_hint['generate'] and math.floor(parent_entry['rows'] * scale / 100 + 0.5) > 0)
+            shared = {c for other in table['fks'] if other is not fk for c in other['columns']}
+            nullable = [c for c in fk['columns'] if columns[c]['nullable'] and c not in shared
+                        and c not in table['pk'] and c not in entry.get('columns', {})]
+            can_null = nullable and (fk.get('match', 's') != 'f' or len(nullable) == len(fk['columns']))
+            if parent and not parent['count'] and not parent_grows and can_null:
+                nulls.extend(nullable)
+            else:
+                references.append(fk)
+        if nulls:
+            table['generation_fks'] = references
+            table['source_model_null_columns'] = sorted(set(nulls))
+            notes.append(table['schema'] + '.' + table['name'] + ': optional empty-parent references use NULL for '
+                         + ', '.join(sorted(set(nulls))) + '; parent tables and FK validation are retained.')
     return metadata, issues, notes
 
 
@@ -205,7 +271,7 @@ def automatic_rules(table, entry, generated):
     """Synthetic scalar values use live PostgreSQL types. Unknown IDs/secrets still need seeds."""
     if table['count']:
         return {}
-    foreign = {c for fk in table['fks'] for c in fk['columns']}
+    foreign = {c for fk in table.get('generation_fks', table['fks']) for c in fk['columns']} | set(table.get('source_model_value_pools', {}))
     result = {}
     for column in table['columns']:
         name, typ = column['name'], column['type']

@@ -13,7 +13,7 @@ Trong trường hợp này schema ở **Database baseline / schema** là `5.2.0`
 
 ## Thao tác trên môi trường hiện tại
 
-1. Cập nhật/rebuild backend và frontend bằng cấu hình/launcher Switch Version hiện có; giữ nguyên root, volume, history. Bộ helper trên host vẫn dùng protocol 5; cập nhật đồng bộ bốn file như tài liệu Data samples nếu host đang dùng bản cũ. Model JSON được đóng gói trong backend và truyền trong request nên không cần copy riêng model lên thư mục runner.
+1. Cập nhật/rebuild backend và frontend bằng cấu hình/launcher Switch Version hiện có; giữ nguyên root, volume, history. Bộ helper trên host vẫn dùng protocol 6; cập nhật đồng bộ bốn file như tài liệu Data samples nếu host đang dùng bản cũ. Model JSON được đóng gói trong backend và truyền trong request nên không cần copy riêng model lên thư mục runner.
 2. Reload giao diện, giữ môi trường RUNNING hiện tại. Kiểm tra **Database baseline / schema** thực sự là `5.2.0`. Không cần switch lại nếu deployment đang tốt.
 3. Chọn input đã nhập/được khôi phục từ lần switch, hoặc nhập ZIP. Bấm **Preview generation plan** mới. Kết quả mong đợi: `Sampling model: contrack-5.2.0`, có thêm sampling references nếu DB có các cấu trúc tương ứng.
 4. Kiểm tra các bảng bị loại, cột nghiệp vụ còn thiếu seed/rule và lỗi PK/unique/FK nếu có. Dữ liệu token/license/user/role giữ seed baseline; không sinh giá trị xác thực ngẫu nhiên. Các bảng không thuộc model/version như `impact_analysis_*` không được tạo chỉ từ thống kê ZIP.

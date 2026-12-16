@@ -1,5 +1,7 @@
 # Data samples after Switch Version
 
+Sampling protocol 6 fixes overly broad contained-key inference and adds complete trace/domain links, the verified file-flag user/key/action mapping and nullable optional references. See [Vietnamese migration and seven-table regression details](contrack-sampling-relations-vi.md). Deploy all four host helpers together and run a fresh Preview; protocol-5 previews cannot be used for Build.
+
 Customer collection ZIPs can be imported before switching and linked to that run, or imported after a successful switch. See [Vietnamese ZIP workflow and client prerequisites](contrack-customer-zip-samples-vi.md). The export format version is separate from the selected ConTrack schema. ZIP input converts to the existing declarative profile; Preview/Build/Validate/Activate remain explicit steps.
 
 **Switch Version READY → Import DB statistics → Preview → Build staging DB → Validate → Activate dataset.**
@@ -15,7 +17,7 @@ Update the backend/frontend source and rebuild using the existing switch-version
 - `backend/app/modules/contrack_environments/sample_profile.py`
 - `backend/app/modules/contrack_environments/source_model.py`
 
-SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 5` (source-informed sampling and logical-reference validation); the backend refuses to queue sample jobs if the host helper has not been updated. After updating these helpers, run a new Preview before Build.
+SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 6` (source-informed sampling and logical-reference validation); the backend refuses to queue sample jobs if the host helper has not been updated. After updating these helpers, run a new Preview before Build.
 
 For the supplied ConTrack 5.2.2 analysis, use the ready [linked-project profile](../deploy/contrack-environments/contrack-5.2.2-sample.example.json) and [Vietnamese instructions](contrack-5.2.2-data-sample-vi.md). The source model is compiled into `backend/app/modules/contrack_environments/sample_models/contrack-5.2.2.json`; it is packaged with the backend. The normalized model is included in private job requests, so the host needs the Python helpers but not the original external analysis folder or a second copy of the JSON model.
 

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
+
+SAMPLE_PROTOCOL = 6
 
 if __package__:
     from .host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
@@ -152,6 +155,8 @@ class SampleRunner:
 
     def column_expression(self, table, column, entry, seed, maximum, has_seed, generated=None, ordinal='g.i'):
         name, typ = column['name'], column['type']
+        if name in table.get('source_model_null_columns', []):
+            return 'NULL::' + column['sql_type']
         rule = entry['columns'].get(name) or entry.get('auto_columns', {}).get(name)
         serial = f'({maximum}+{ordinal})'
         if rule:
@@ -198,18 +203,55 @@ class SampleRunner:
         step = f'({ordinal})::int' if typ == 'date' else f"({ordinal}) * interval '1 microsecond'"
         return f'({base} + {step})::{column["sql_type"]}'
 
-    def parent_pool(self, table, catalog):
+    def parent_pool(self, table, catalog, endpoint_limit=None):
         ctes, joins, values = [], [], {}
-        for index, fk in enumerate(table['fks']):
+        foreign_keys = []
+        generation_fks = table.get('generation_fks', table['fks'])
+        for fk in generation_fks:
+            redundant = False
+            if fk.get('sample_evidence'):
+                expected = set(zip(fk['columns'], fk['references']))
+                for other in generation_fks:
+                    if len(other['columns']) <= len(fk['columns']):
+                        continue
+                    mapping = dict(zip(other['references'], other['columns']))
+                    parent = catalog[other['schema'] + '.' + other['table']]
+                    for inherited in parent['fks']:
+                        if (inherited['schema'], inherited['table']) != (fk['schema'], fk['table']):
+                            continue
+                        if all(c in mapping for c in inherited['columns']):
+                            composed = {(mapping[c], r) for c, r in zip(inherited['columns'], inherited['references'])}
+                            if composed == expected:
+                                redundant = True
+            if not redundant:
+                foreign_keys.append(fk)
+        for index, fk in enumerate(foreign_keys):
             parent = catalog[fk['schema'] + '.' + fk['table']]
             alias = 'ds_parent' + str(index)
             refs = ','.join(qi(c) for c in fk['references'])
             present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
-            ctes.append(f'{alias} AS MATERIALIZED (SELECT DISTINCT {refs} FROM {relation(parent)} WHERE {present})')
+            if endpoint_limit and fk.get('sample_evidence') == 'trace_endpoint_policy':
+                rank = '__sample_endpoint_rank'
+                while rank in fk['references']:
+                    rank += '_'
+                scoped = (f'SELECT {refs},row_number() OVER (PARTITION BY "project_id","branch_uuid" '
+                          f'ORDER BY "product_uuid","element_uuid") AS {qi(rank)} FROM {relation(parent)} WHERE {present}')
+                ctes.append(f'{alias} AS MATERIALIZED (SELECT {refs} FROM ({scoped}) ds_endpoints WHERE {qi(rank)}<={endpoint_limit})')
+            else:
+                ctes.append(f'{alias} AS MATERIALIZED (SELECT DISTINCT {refs} FROM {relation(parent)} WHERE {present})')
             conditions = [values[c] + '=' + alias + '.' + qi(ref) for c, ref in zip(fk['columns'], fk['references']) if c in values]
             joins.append(('JOIN ' + alias + ' ON ' + ' AND '.join(conditions)) if conditions else ('CROSS JOIN ' + alias) if joins else ('FROM ' + alias))
             for name, ref in zip(fk['columns'], fk['references']):
                 values.setdefault(name, alias + '.' + qi(ref))
+        for index, (name, choices) in enumerate(sorted(table.get('source_model_value_pools', {}).items())):
+            column = next(c for c in table['columns'] if c['name'] == name)
+            alias = 'ds_choice' + str(index)
+            rows = ','.join('(' + literal(value) + '::' + column['sql_type'] + ')' for value in choices)
+            ctes.append(alias + ' AS MATERIALIZED (SELECT * FROM (VALUES ' + rows + ') v(' + qi(name) + '))')
+            condition = values.get(name)
+            joins.append(('JOIN ' + alias + ' ON ' + condition + '=' + alias + '.' + qi(name)) if condition
+                         else ('CROSS JOIN ' + alias) if joins else ('FROM ' + alias))
+            values.setdefault(name, alias + '.' + qi(name))
         return ctes, joins, values
 
     def generate_joined(self, database, table, entry, catalog, seed, progress):
@@ -256,9 +298,18 @@ class SampleRunner:
         """Unused FK-backed keys; shared local FK columns are equality joins, never independent draws."""
         spec = entry['generation']
         target = relation(table)
-        ctes, joins, values = self.parent_pool(table, catalog)
-        keys = [values[c] for c in spec['key']]
-        present_key = ' AND '.join('old.' + qi(c) + '=' + values[c] for c in spec['key'])
+        trace = table.get('source_model_active') and table['name'].lower() in {'in_process_trace', 'inter_process_trace'}
+        # Enough endpoints in any one context to cover the total target; otherwise retain
+        # every endpoint in that context. This avoids sorting the full customer-sized square.
+        endpoint_limit = math.isqrt(max(1, entry['target'])) + 2 if trace else None
+        ctes, joins, values = self.parent_pool(table, catalog, endpoint_limit)
+        allocation = spec.get('allocation_key', spec['key'])
+        keys = [values[c] for c in allocation]
+        present_key = ' AND '.join('old.' + qi(c) + '=' + values[c] for c in allocation)
+        valid_pair = ''
+        if trace:
+            valid_pair = (' AND NOT (' + values['upper_product_uuid'] + '=' + values['lower_product_uuid']
+                          + ' AND ' + values['upper_element_uuid'] + '=' + values['lower_element_uuid'] + ')')
         selected = ','.join(expression + ' AS ' + qi(name) for name, expression in values.items())
         ordering = ','.join(dict.fromkeys([*keys, *values.values()]))
         ordinal_name = '__ds_ordinal'
@@ -284,7 +335,7 @@ class SampleRunner:
         for start in range(1, entry['additional'] + 1, batch_size):
             end = min(entry['additional'], start + batch_size - 1)
             candidates = (f'ds_candidates AS MATERIALIZED (SELECT DISTINCT ON ({",".join(keys)}) {selected} '
-                          + ' '.join(joins) + f' WHERE NOT EXISTS(SELECT 1 FROM {target} old WHERE {present_key}) '
+                          + ' '.join(joins) + f' WHERE NOT EXISTS(SELECT 1 FROM {target} old WHERE {present_key}){valid_pair} '
                           + f'ORDER BY {ordering} LIMIT {end - start + 1})')
             ranked = ('ds_ranked AS (SELECT *,row_number() OVER (ORDER BY ' + ','.join(qi(c) for c in spec['key'])
                       + f')+{start - 1} AS {qi(ordinal_name)} FROM ds_candidates)')
@@ -315,7 +366,7 @@ class SampleRunner:
             return
         target = relation(table)
         ctes, joins, fk_values = [], [], {}
-        for index, fk in enumerate(table['fks'] if spec['strategy'] != 'seed' else []):
+        for index, fk in enumerate(table.get('generation_fks', table['fks']) if spec['strategy'] != 'seed' else []):
             parent = catalog[fk['schema'] + '.' + fk['table']]
             present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
             parent_count = int(self.sql(database, 'SELECT count(*) FROM ' + relation(parent) + ' WHERE ' + present))
@@ -390,6 +441,10 @@ class SampleRunner:
             if catalog[table_key(entry)]['count'] != entry['target']:
                 raise RunnerError('SAMPLE_ROW_COUNT_MISMATCH')
         for table in metadata:
+            for name, choices in table.get('source_model_value_pools', {}).items():
+                allowed = ','.join(literal(value) for value in choices)
+                if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} WHERE {qi(name)} NOT IN ({allowed}))') == 't':
+                    raise RunnerError('SAMPLE_VALUE_DOMAIN_INVALID')
             for fk in table['fks']:
                 # MATCH SIMPLE: a tuple containing NULL does not require a parent row.
                 present = ' AND '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
@@ -514,6 +569,8 @@ class SampleRunner:
             state['status'] = 'RUNNING'
             action, payload = request['action'], request['payload']
             log(action, 'Started')
+            if state.get('sample_protocol') != SAMPLE_PROTOCOL:
+                raise RunnerError('SAMPLE_HOST_UPDATE_REQUIRED')
             if action == 'preview':
                 source = self.source()
                 if payload['profile']['schema_version'] != source['schema_version']:
@@ -527,6 +584,8 @@ class SampleRunner:
                 preview = self.read(self.job(payload['preview_id']) / 'state.yaml')
                 if preview.get('action') != 'preview' or preview.get('status') != 'SUCCESS' or preview['result']['plan']['issues']:
                     raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
+                if preview.get('sample_protocol') != SAMPLE_PROTOCOL:
+                    raise RunnerError('SAMPLE_PREVIEW_OUTDATED')
                 source = self.require_source(preview['result']['source'])
                 database = state['working_database']
                 expected_database = 'ct_ds_' + directory.name.lower().replace('-', '_')
@@ -542,7 +601,7 @@ class SampleRunner:
                                  self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
                 if plan['issues']:
                     raise RunnerError('SAMPLE_PLAN_CHANGED')
-                generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata)
+                generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
                 catalog = {table_key(t): t for t in generation_metadata}
                 entries = {table_key(t): t for t in plan['tables']}
                 for key in plan['order']:
@@ -583,6 +642,9 @@ class SampleRunner:
             code = exc.code if isinstance(exc, RunnerError) else 'SAMPLE_OPERATION_FAILED'
             hints = {'SAMPLE_KEY_SPACE_EXHAUSTED': ' There are not enough unused valid parent-key combinations for the requested count; add parent seed data or lower this table target.',
                      'SAMPLE_COLUMN_RULE_REQUIRED': ' Supply a valid baseline row or explicit column rule for required business/reference values.',
+                     'SAMPLE_VALUE_DOMAIN_INVALID': ' A generated or baseline value is outside the source-verified business value domain.',
+                     'SAMPLE_HOST_UPDATE_REQUIRED': ' This job was queued with older sampling helpers. Update all helpers and run a new Preview/job.',
+                     'SAMPLE_PREVIEW_OUTDATED': ' Run a new Preview with the current sampling policy before Build.',
                      'SAMPLE_PARENT_EMPTY': ' No coherent parent tuples are available. Seed the required parent/lookup records or include their generation targets.',
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}

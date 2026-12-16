@@ -53,7 +53,7 @@ Trong chế độ source-model, rule text đánh số tiếp sau số record hi�
 ## Thao tác trên Tool
 
 1. Cập nhật/rebuild backend và frontend. Backend image chứa model JSON đã biên dịch.
-2. Cập nhật cùng phiên bản bốn helper host_runner.py, sample_runner.py, sample_profile.py, source_model.py ở đường dẫn runner đang dùng. Runner phải báo `data_samples_protocol: 5`.
+2. Cập nhật cùng phiên bản bốn helper host_runner.py, sample_runner.py, sample_profile.py, source_model.py ở đường dẫn runner đang dùng. Runner phải báo `data_samples_protocol: 6`.
 3. Mở ConTrack → Tác vụ phiên bản → Data samples.
 4. Import file profile JSON mẫu ở đầu tài liệu. Với CSV, schema đang RUNNING là 5.2.2 sẽ được tự gắn mô hình này. Những schema khác giữ luồng generic; không dùng source 5.2.2 để tự đoán schema phiên bản cũ.
 5. Chạy **Preview mới**. Xem bảng được tạo thêm, bảng được bảo vệ/bỏ qua, các rule scalar giả và các blocker.

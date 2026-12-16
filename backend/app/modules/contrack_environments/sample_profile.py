@@ -8,6 +8,8 @@ import json
 import math
 import re
 
+SAMPLE_PROTOCOL = 6
+
 if __package__:
     from .source_model import automatic_rules, effective_metadata, hint_for, validate_model
 else:
@@ -239,7 +241,7 @@ def generation_spec(table, entry):
     groups = [g for g in unique_groups(table, entry) if all(c in columns for c in g)]
     existing_unique = [*table['unique'], *(i['columns'] for i in table['indexes'] if i.get('unique') and i.get('simple', True))]
     key = table['pk'] or table.get('source_model_key') or next((g for g in existing_unique if g and all(c in columns and not columns[c]['nullable'] for c in g)), [])
-    foreign = {c for fk in table['fks'] for c in fk['columns']}
+    foreign = {c for fk in table.get('generation_fks', table['fks']) for c in fk['columns']} | set(table.get('source_model_value_pools', {}))
     generated = (set(entry['columns']) | {c['name'] for c in table['columns']
                  if c.get('identity') or (c.get('default') or '').startswith('nextval(')}) - foreign
     problems = []
@@ -253,6 +255,8 @@ def generation_spec(table, entry):
         if choices:
             generated.add(choices[0])
     combinations = bool(key) and set(key).issubset(foreign)
+    finite_keys = [g for g in groups if set(g).issubset(foreign)]
+    allocation_key = min(finite_keys, key=len) if combinations and finite_keys else key
     strategy = ('combinations' if combinations else
                 'seed' if table['count'] and (len(key) > 1 or table.get('source_model_active')) else
                 'joined_fk' if foreign and table.get('source_model_active') else 'independent_fk')
@@ -261,19 +265,20 @@ def generation_spec(table, entry):
     elif not combinations and not set(key) & generated:
         problems.append('key has no supported component outside foreign keys; supply an explicit generation rule or dedicated generator.')
     for group in groups:
-        if not set(group) & generated and not (combinations and set(key).issubset(group)):
+        if not set(group) & generated and not (combinations and set(allocation_key).issubset(group)):
             problems.append('unique combination ' + ', '.join(group) + ' cannot be varied safely; a dedicated generator is required.')
     if any(i.get('unique') and not i.get('simple', True) for i in table['indexes']):
         problems.append('expression/partial unique indexes require a dedicated generator.')
-    return {'strategy': strategy, 'key': key, 'generated_columns': sorted(generated), 'problems': problems}
+    return {'strategy': strategy, 'key': key, 'allocation_key': allocation_key,
+            'generated_columns': sorted(generated), 'problems': problems}
 
 
 def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     profile = validate_profile(profile)
     physical_foreign_keys = sum(len(t['fks']) for t in metadata)
-    metadata, model_issues, model_notes = effective_metadata(profile, metadata)
     if type(scale) not in (int, float) or not math.isfinite(scale) or not 0 < scale <= 1000 or type(seed) is not int or not 0 <= seed <= 2_147_483_647:
         raise ProfileError("Scale must be > 0 and <= 1000 percent; seed must be a nonnegative 32-bit integer.")
+    metadata, model_issues, model_notes = effective_metadata(profile, metadata, scale)
     catalog = {table_key(t): t for t in metadata}
     index_owners = {(t['schema'], i['name']): table_key(t) for t in metadata for i in t['indexes']}
     issues, warnings, tables, skipped = list(model_issues), list(model_notes), [], []
@@ -342,7 +347,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         item['generation'] = spec
         item['auto_columns'] = automatic_rules(table, entry, spec['generated_columns']) if table.get('source_model_active') else {}
         issues.extend(key + ': ' + problem for problem in spec['problems'])
-        fk_columns = [c for fk in table["fks"] for c in fk["columns"]]
+        fk_columns = [c for fk in table.get('generation_fks', table['fks']) for c in fk['columns']] + list(table.get('source_model_value_pools', {}))
         if set(fk_columns) & set(entry['columns']):
             issues.append(key + ': explicit rules on foreign-key columns need a dedicated generator.')
         if spec['strategy'] == 'independent_fk' and len(fk_columns) != len(set(fk_columns)):
@@ -379,7 +384,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         entry = next(t for t in tables if table_key(t) == key)
         if entry.get('generation', {}).get('strategy') == 'seed':
             continue  # All FK tuples refer to retained rows, including cyclic/self relationships.
-        for fk in catalog[key]["fks"]:
+        for fk in catalog[key].get('generation_fks', catalog[key]['fks']):
             parent = fk["schema"] + "." + fk["table"]
             if parent not in catalog or targets.get(parent, catalog.get(parent, {}).get("count", 0)) == 0:
                 issues.append(key + ": referenced table " + parent + " has no rows.")

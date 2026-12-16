@@ -70,6 +70,86 @@ INSERT INTO project_member VALUES('p1',1);
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_520_remaining_trace_domain_and_file_flags_build_with_valid_references(self):
+        fixtures = Path(__file__).parent / 'fixtures'
+        setup = (fixtures / 'contrack_522_core.sql').read_text(encoding='utf-8')
+        setup += (fixtures / 'contrack_520_trace.sql').read_text(encoding='utf-8')
+        path = Path(__file__).resolve().parents[2] / 'deploy/contrack-environments/contrack-5.2.0-sample.example.json'
+        p = json.loads(path.read_text(encoding='utf-8'))
+        p['source_model'] = builtin_model(p['source_model'])
+        p['tables'] += [{'schema': 'public', 'name': name, 'rows': count} for name, count in [
+            ('product_domain', 4), ('branch_in_repository', 4), ('auto_trace_destination_setting', 6), ('auto_trace_element_id_setting', 6),
+            ('file_flag_edit', 8), ('in_process_trace', 10), ('inter_process_trace', 10),
+            ('in_process_trace_status', 5), ('inter_process_trace_status', 5)]]
+        p = validate_profile(p)
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        counts = {t['name']: (1 if t['name'] in ('contrack_user', 'user_role') else 0) for t in raw}
+        for t in raw:
+            t['count'] = counts[t['name']]
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan['issues'])
+        metadata, issues, _notes = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        catalog = {table_key(t): t for t in metadata}
+        entries = {table_key(t): t for t in plan['tables']}
+        self.assertFalse(any(fk['table'] in ('trace_line_type_llm', 'attribute_datatype') for t in metadata for fk in t['fks']))
+        self.assertEqual(entries['public.file_flag_edit']['generation']['allocation_key'], ['file_uuid'])
+        pools = {'branch': 2, 'repository_setting': 2, 'file': 4, 'product': 20, 'element': 20,
+                 'attribute_setting': 4, 'product_domain': 2, 'branch_in_repository': 4,
+                 'auto_trace_destination_setting': 8, 'auto_trace_element_id_setting': 8}
+        statements, validations = [], []
+        active = ''
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_database, query):
+                if query.endswith(' SELECT count(*) FROM ds_values'):
+                    return str(pools[active])
+                if query.startswith('SELECT count(*)') or query.startswith('SELECT COALESCE(max('):
+                    name = re.search(r'FROM "public"\."([^\"]+)"', query)[1]
+                    return str(counts[name])
+                if query.startswith('SELECT EXISTS'):
+                    validations.append(query)
+                    return 'f'
+                statements.append(query)
+                match = re.search(r'INSERT INTO "public"\."([^\"]+)"', query)
+                if match:
+                    counts[match[1]] = entries['public.' + match[1]]['target']
+                return ''
+            runner.sql = record
+            for key in plan['order']:
+                active = catalog[key]['name']
+                runner.generate_table('ct_ds_520_links', catalog[key], entries[key], catalog, 1)
+                catalog[key]['count'] = counts[active]
+            for t in raw:
+                t['count'] = counts[t['name']]
+            runner.inspect = lambda _db: raw
+            runner.validate_database('ct_ds_520_links', {'plan': plan, 'built_schema': runner.schema_hash(raw)})
+        invalid = ' OR '.join('(' + query.removeprefix('SELECT ') + ')' for query in validations)
+        result = self.engine('''SELECT
+          (SELECT count(*) FROM auto_trace_destination_setting) AS domain_settings,
+          (SELECT count(*) FROM auto_trace_element_id_setting) AS id_settings,
+          (SELECT count(*) FROM file_flag_edit) AS flags,
+          (SELECT count(DISTINCT file_uuid) FROM file_flag_edit) AS unique_flag_files,
+          (SELECT count(*) FROM file_flag_edit WHERE action NOT IN(1,2) OR user_id<>'existing-user') AS invalid_flags,
+          (SELECT count(*) FROM in_process_trace) AS in_traces,
+          (SELECT count(*) FROM inter_process_trace) AS inter_traces,
+          (SELECT count(*) FROM in_process_trace_status) AS in_statuses,
+          (SELECT count(*) FROM inter_process_trace_status) AS inter_statuses,
+          (SELECT count(*) FROM in_process_trace WHERE upper_product_uuid=lower_product_uuid AND upper_element_uuid=lower_element_uuid) AS self_links,
+          (SELECT count(*) FROM trace_line_type_llm) AS untouched_optional_feature,
+          (SELECT count(*) FROM tag) AS untouched_empty_tag,
+          (SELECT count(*) FROM branch_in_repository WHERE tag_uuid IS NULL) AS optional_tag_references,
+          (''' + invalid + ') AS invalid_references', statements, setup)
+        self.assertEqual(result, [{'domain_settings': 6, 'id_settings': 6, 'flags': 8, 'unique_flag_files': 8,
+                                  'invalid_flags': 0, 'in_traces': 10, 'inter_traces': 10,
+                                  'in_statuses': 5, 'inter_statuses': 5, 'self_links': 0, 'untouched_optional_feature': 0,
+                                  'untouched_empty_tag': 0, 'optional_tag_references': 4,
+                                  'invalid_references': False}])
+        key = 'project_id,branch_uuid,upper_product_uuid,upper_element_uuid,lower_product_uuid,lower_element_uuid'
+        corrupted = self.engine('SELECT ' + invalid + ' AS invalid_references', [*statements,
+            "UPDATE in_process_trace_status SET lower_element_uuid='missing' WHERE (" + key + ') IN(SELECT ' + key + ' FROM in_process_trace_status LIMIT 1)'], setup)
+        self.assertEqual(corrupted, [{'invalid_references': True}])
+
     def test_customer_zip_targets_generate_real_postgres_rows_with_valid_links_and_preserved_seed(self):
         from app.modules.contrack_environments.customer_profile import collection_profile
         from test_contrack_customer_profile import zip_bytes

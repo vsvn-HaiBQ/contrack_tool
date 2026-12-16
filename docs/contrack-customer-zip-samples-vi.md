@@ -52,7 +52,7 @@ Profile chuẩn hóa, SHA-256 ZIP và tóm tắt metric nằm tại `runs/data-s
 
 ZIP tối đa 5 MB, 100 entry, tổng sau giải nén tối đa 10 MB, mỗi entry tối đa 2 MB, giới hạn tỷ lệ nén. Từ chối đường dẫn không an toàn, entry trùng, symlink, mã hóa, JSON lỗi/trùng field hoặc CSV/JSON thống kê mâu thuẫn. CSV/JSON nhập riêng giữ giới hạn và hành vi cũ.
 
-Cập nhật backend/frontend cùng nhau, giữ nguyên volume/root/config và dùng launcher Switch Version hiện có. Không đổi sang cấu hình Docker mặc định khác làm mất kết nối state/history. Nhập ZIP được xử lý tại backend, **không thêm quyền SSH hay đổi host protocol**. Sinh dữ liệu vẫn cần bộ `host_runner.py`, `sample_runner.py`, `sample_profile.py`, `source_model.py` tương thích protocol 5 như hướng dẫn Data samples hiện có.
+Cập nhật backend/frontend cùng nhau, giữ nguyên volume/root/config và dùng launcher Switch Version hiện có. Không đổi sang cấu hình Docker mặc định khác làm mất kết nối state/history. Nhập ZIP được xử lý tại backend, không thêm quyền SSH. Sinh dữ liệu cần cập nhật đồng bộ `host_runner.py`, `sample_runner.py`, `sample_profile.py`, `source_model.py` lên protocol 6; xem [sửa quan hệ sampling và hướng dẫn chuyển phiên bản helper](contrack-sampling-relations-vi.md).
 
 ## Kiểm tra
 
