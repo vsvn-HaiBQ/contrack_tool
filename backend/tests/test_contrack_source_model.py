@@ -29,6 +29,69 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_empty_zero_target_does_not_require_a_generation_key_but_growth_still_does(self):
+        keys = ['project_id', 'branch_uuid', 'client_processing_id']
+        task = table('client_processing_task', keys, [*keys, 'client_processing_mode'])
+        p = profile([{'schema': 'public', 'name': task['name'], 'rows': 0}])
+        original = copy.deepcopy(task)
+        plan = make_plan(p, [root(), task], 100, 1)
+        self.assertEqual(plan['issues'], [])
+        self.assertEqual(plan['additional_rows'], 0)
+        self.assertEqual(plan['tables'][0]['target'], 0)
+        self.assertTrue(any('zero target' in w for w in plan['warnings']))
+        self.assertEqual(task, original)
+        p['tables'][0]['rows'] = 1
+        issues = make_plan(p, [root(), task], 100, 1)['issues']
+        self.assertTrue(any('live primary key differs' in s and 'Live: [' in s and 'model: [' in s for s in issues))
+        p['tables'][0]['rows'] = 0
+        task['count'] = 1
+        p['target_mode'] = 'minimum'
+        self.assertTrue(any('live primary key differs' in s for s in make_plan(p, [root(), task], 100, 1)['issues']))
+
+    @staticmethod
+    def ai_schedule(count=0):
+        t = table('ai_training_schedule_setting', ['project_id'],
+                  ['project_id', 'ai_training_day', 'ai_training_time_from', 'ai_training_time_to', 'ai_training_max_time'], count)
+        for col in t['columns'][2:]:
+            col.update(type='int4', sql_type='integer', nullable=col['name'] != 'ai_training_max_time')
+        return t
+
+    def test_empty_ai_schedule_uses_source_initialization_for_every_supported_schema(self):
+        expected = {'ai_training_day': '0,6', 'ai_training_time_from': 1200,
+                    'ai_training_time_to': 480, 'ai_training_max_time': 20}
+        for version in ('5.2.0', '5.2.1', '5.2.2'):
+            with self.subTest(version=version):
+                t = self.ai_schedule()
+                before = copy.deepcopy(t)
+                p = validate_profile({'format_version': 1, 'name': 'AI settings', 'schema_version': version,
+                    'source_model': builtin_model('contrack-' + version),
+                    'tables': [{'schema': 'public', 'name': t['name'], 'rows': 1}]})
+                plan = make_plan(p, [root(), t], 100, 1)
+                self.assertEqual(plan['issues'], [])
+                self.assertEqual({k: r['value'] for k, r in plan['tables'][0]['auto_columns'].items()}, expected)
+                self.assertEqual(t, before)
+
+    def test_ai_schedule_keeps_explicit_rules_database_defaults_and_existing_seed_values(self):
+        t = self.ai_schedule()
+        p = profile([{'schema': 'public', 'name': t['name'], 'rows': 2,
+                      'columns': {'ai_training_day': {'kind': 'constant', 'value': '1,2'}}}])
+        t['columns'][2]['default'] = '60'
+        plan = make_plan(p, [root(), t], 100, 1)
+        self.assertEqual(plan['issues'], [])
+        self.assertNotIn('ai_training_day', plan['tables'][0]['auto_columns'])
+        self.assertNotIn('ai_training_time_from', plan['tables'][0]['auto_columns'])
+        t['count'] = 1
+        self.assertEqual(make_plan(p, [root(), t], 100, 1)['tables'][0]['auto_columns'], {})
+
+    def test_ai_schedule_source_default_is_not_truncated_or_applied_without_matching_model(self):
+        t = self.ai_schedule()
+        t['columns'][1].update(type='varchar', sql_type='character varying(2)')
+        p = profile([{'schema': 'public', 'name': t['name'], 'rows': 1}])
+        self.assertTrue(any('ai_training_day: empty table needs' in s for s in make_plan(p, [root(), t], 100, 1)['issues']))
+        t = self.ai_schedule()
+        p['source_model']['id'] = 'custom-model'
+        self.assertTrue(any('ai_training_day: empty table needs' in s for s in make_plan(p, [root(), t], 100, 1)['issues']))
+
     def test_helper_fingerprint_ignores_line_endings_but_detects_changed_policy(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
             for name in ('host_runner.py', 'sample_runner.py', 'sample_profile.py', 'source_model.py'):

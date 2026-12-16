@@ -36,3 +36,5 @@ Các file `database/h2_environment.json`, `database/h2_configuration.json` và b
 5. **Build → Validate → Activate**, sau đó đăng nhập client và thử chức năng mục tiêu. Import/Preview chưa insert dữ liệu; Build tạo DB riêng và Activate mới chuyển ứng dụng sang DB đó.
 
 Gói H2 được cung cấp lần này đọc được **132 bảng, 132 bảng có số record, tổng 20.665 record mục tiêu** trước chính sách model và baseline. Đây là kết quả đọc file, chưa xác nhận dữ liệu đã được build hoặc client đã hoạt động trên server Linux.
+
+Nếu Preview báo lệch khóa `client_processing_task` hoặc thiếu `ai_training_schedule_setting.ai_training_day`, xem [nguyên nhân và cách xử lý hai lỗi settings](contrack-h2-sampling-settings-vi.md).

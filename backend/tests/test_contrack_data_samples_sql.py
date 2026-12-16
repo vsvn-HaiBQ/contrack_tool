@@ -70,6 +70,49 @@ INSERT INTO project_member VALUES('p1',1);
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_h2_zero_task_target_and_empty_ai_schedule_build_with_application_defaults(self):
+        from app.modules.contrack_environments.customer_profile import collection_profile
+        from app.modules.contrack_environments.source_model import attach_builtin_model
+        from test_contrack_customer_profile import h2_members, zip_bytes
+        setup = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text UNIQUE NOT NULL);
+          INSERT INTO project VALUES(1,'p1'),(2,'p2');
+          CREATE TABLE client_processing_task(project_id text,branch_uuid text,client_processing_id text,
+            client_processing_mode integer,PRIMARY KEY(project_id,branch_uuid,client_processing_id));
+          CREATE TABLE ai_training_schedule_setting(project_id text PRIMARY KEY REFERENCES project(project_id),
+            ai_training_day varchar(1000) NOT NULL,ai_training_time_from integer,ai_training_time_to integer,
+            ai_training_max_time integer NOT NULL CHECK(ai_training_max_time>0));
+        '''
+        content = 'status,reason,is_sample,schema,table,estimated_rows\nEstimated,None,false,PUBLIC,CLIENT_PROCESSING_TASK,0\nEstimated,None,false,PUBLIC,AI_TRAINING_SCHEDULE_SETTING,1\n'
+        p, _ = collection_profile(zip_bytes(h2_members(content)), 'H2 settings regression', '5.2.0')
+        p = attach_builtin_model(p)
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        for t in raw:
+            t['count'] = 2 if t['name'] == 'project' else 0
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan['issues'])
+        metadata, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        catalog = {table_key(t): t for t in metadata}
+        statements = []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_database, query):
+                if query.startswith('SELECT count(*)'):
+                    return '1'
+                statements.append(query)
+                return ''
+            runner.sql = record
+            for entry in plan['tables']:
+                if entry['additional']:
+                    runner.generate_table('ct_ds_h2_settings', catalog[table_key(entry)], entry, catalog, 1)
+        result = self.engine('''SELECT ai_training_day,ai_training_time_from,ai_training_time_to,ai_training_max_time,
+            (SELECT count(*) FROM client_processing_task) AS untouched_tasks,
+            EXISTS(SELECT 1 FROM project p WHERE p.project_id=s.project_id) AS valid_project
+            FROM ai_training_schedule_setting s''', statements, setup)
+        self.assertEqual(result, [{'ai_training_day': '0,6', 'ai_training_time_from': 1200,
+            'ai_training_time_to': 480, 'ai_training_max_time': 20, 'untouched_tasks': 0, 'valid_project': True}])
+
     def test_evidence_analysis_and_fmea_own_keys_and_parent_targets_execute_in_postgres(self):
         fixtures = Path(__file__).parent / 'fixtures'
         setup = (fixtures / 'contrack_522_core.sql').read_text(encoding='utf-8') + (fixtures / 'contrack_520_feature_parents.sql').read_text(encoding='utf-8')

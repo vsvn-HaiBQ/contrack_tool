@@ -31,6 +31,10 @@ FEATURE_PARENTS = {
     'fmea_rating_involuntary': ('fmea_rating', 'fmea_vendor'),
     'tag': ('branch_in_repository',),
 }
+# AiTrainingSettingService.insertAiTrainingScheduleInFirstTime in 5.2.0/1/2.
+# These are application initialization values, not measurements from the ZIP.
+AI_TRAINING_DEFAULTS = {'ai_training_time_from': 1200, 'ai_training_time_to': 480,
+                        'ai_training_day': '0,6', 'ai_training_max_time': 20}
 
 
 def names(values):
@@ -174,12 +178,29 @@ def effective_metadata(profile, raw, scale=100):
                           any(set(k) == set(expected_key) for k in unique_keys(table)) and
                           all(c in columns and not columns[c]['nullable'] for c in expected_key))
             if not equivalent:
-                issues.append(entry['schema'] + '.' + entry['name'] + ': live primary key differs from the source model; reconcile this schema before model-based generation.')
+                # An empty table with a zero target has no rows to generate or
+                # source relationships to validate. Do not block unrelated data.
+                if table['count'] == 0 and entry.get('rows') is not None and math.floor(entry['rows'] * scale / 100 + 0.5) == 0:
+                    notes.append(entry['schema'] + '.' + entry['name'] + ': empty table has a zero target; no rows will be generated. '
+                                 'Its primary key differs from the source model and must be reconciled before requesting additional rows.')
+                    continue
+                issues.append(entry['schema'] + '.' + entry['name'] + ': live primary key differs from the source model; '
+                              'reconcile this schema before model-based generation. '
+                              'Live: [' + ', '.join(table['pk']) + ']; model: [' + ', '.join(expected_key) + '].')
                 continue
             table['source_model_key'] = expected_key
             notes.append(entry['schema'] + '.' + entry['name'] + ': using an existing non-null unique key equivalent to the source key; no PK will be created.')
         table['source_model_active'] = True
         table['source_model_columns'] = ['user_id' if user_id_variant and c == 'userid' else c for c in hint['columns']]
+        if (table['name'].lower() == 'ai_training_schedule_setting' and not table['count']
+                and model['id'] == BUILTIN_MODELS.get(profile['schema_version'])
+                and set(expected_key) == {'project_id'}
+                and all(name in columns and name in hint['columns'] and
+                        columns[name]['type'] in (('text', 'varchar') if isinstance(value, str) else ('int2', 'int4', 'int8'))
+                        for name, value in AI_TRAINING_DEFAULTS.items())):
+            table['source_model_defaults'] = AI_TRAINING_DEFAULTS.copy()
+            notes.append(table['schema'] + '.' + table['name'] + ': empty sample rows use ConTrack application initialization values '
+                         '(days 0,6; time from 1200; time to 480; max time 20). Existing seed rows, explicit rules and database defaults take precedence.')
         candidates = list(hint['relations'])
         # A branch can exist before it has tags. The list/join of its tags is an
         # inverse association, not a mandatory branch -> tag foreign key.
@@ -293,11 +314,18 @@ def automatic_rules(table, entry, generated):
     if table['count']:
         return {}
     foreign = {c for fk in table.get('generation_fks', table['fks']) for c in fk['columns']} | set(table.get('source_model_value_pools', {}))
+    defaults = table.get('source_model_defaults', {})
     result = {}
     for column in table['columns']:
         name, typ = column['name'], column['type']
         if (name not in table.get('source_model_columns', []) or name in foreign or name in generated or name in entry['columns'] or column.get('generated') or
-                column.get('identity') or column.get('default') or column['nullable']):
+                column.get('identity') or column.get('default') or (column['nullable'] and name not in defaults)):
+            continue
+        if name in defaults:
+            size = re.search(r'\((\d+)\)', column['sql_type'])
+            value = defaults[name]
+            if not isinstance(value, str) or not size or int(size[1]) >= len(value):
+                result[name] = {'kind': 'constant', 'value': value}
             continue
         if re.search(r'password|secret|token|credential|license|(?:_id|_uuid|_seq_no|_url|_uri|_path)$', name, re.I):
             continue
