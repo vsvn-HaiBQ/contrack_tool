@@ -15,7 +15,7 @@ from app.modules.contrack_environments.catalog import DatabaseBaseline, VersionC
 from app.modules.contrack_environments.config import EnvironmentError
 from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, change_jdbc, file_lock, save_json, sha256
 from app.modules.contrack_environments.sample_profile import ProfileError, csv_profile, generation_spec, literal, make_plan, validate_profile
-from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL
+from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL, SampleReferenceError, reference_diagnostic, safe_reference
 from app.modules.contrack_environments.sample_service import SampleService
 from app.modules.contrack_environments.state import EnvironmentLock, RunHistoryService, read_yaml
 
@@ -131,6 +131,26 @@ class Bridge:
 
 
 class ProfileTests(unittest.TestCase):
+    def test_reference_diagnostic_contains_only_identifiers_and_known_evidence(self):
+        child = {'schema': 'public', 'name': 'risk_level', 'password': 'DO_NOT_LOG'}
+        fk = {'schema': 'public', 'table': 'risk_type', 'columns': ['project_id', 'risk_type_uuid'],
+              'references': ['project_id', 'risk_type_uuid'], 'sample_evidence': 'feature_ownership_policy',
+              'name': 'SECRET_CONSTRAINT', 'sql': 'DO_NOT_LOG', 'match': 'f'}
+        error = SampleReferenceError(child, fk)
+        self.assertEqual(error.code, 'SAMPLE_SAMPLING_REFERENCE_INVALID')
+        text = reference_diagnostic(error)
+        self.assertIn('public.risk_level(project_id, risk_type_uuid) -> public.risk_type(project_id, risk_type_uuid)', text)
+        self.assertIn('evidence=feature_ownership_policy', text)
+        self.assertEqual(error.reference['match'], 'FULL')
+        self.assertNotIn('DO_NOT_LOG', text + json.dumps(error.reference))
+        self.assertNotIn('SECRET_CONSTRAINT', text + json.dumps(error.reference))
+        for value in ('postgres://PASSWORD', {'password': 'DO_NOT_LOG'}):
+            unknown = SampleReferenceError(child, {**fk, 'sample_evidence': value})
+            self.assertNotIn('evidence=', reference_diagnostic(unknown))
+            self.assertNotIn('PASSWORD', reference_diagnostic(unknown))
+        for change in ({'schema': 'public; DO_NOT_LOG'}, {'columns': ['password\nDO_NOT_LOG']}, {'references': []}):
+            self.assertIsNone(safe_reference(child, {**fk, **change}))
+        self.assertEqual(reference_diagnostic(RunnerError('UNKNOWN')), '')
     def test_file_path_seed_count_is_not_a_schema_change(self):
         before = metadata()
         before[0]['file_path_seed_rows'] = 1
@@ -646,6 +666,34 @@ class SampleWorkflowTests(EnvironmentTestCase):
         result = self.action('activate', {'dataset_id': built['run_id']})
         self.assertEqual(result['error']['code'], 'SAMPLE_SOURCE_CHANGED')
         self.assertNotIn('stop', self.host.calls)
+
+    def test_reference_failure_persists_the_actual_child_parent_and_evidence_without_values(self):
+        built = self.build()
+        original_sql = self.host.sql
+        for evidence in (None, 'feature_ownership_policy'):
+            with self.subTest(evidence=evidence):
+                def model(_profile, raw, *_args):
+                    data = copy.deepcopy(raw)
+                    fk = next(t for t in data if t['name'] == 'items')['fks'][0]
+                    fk['name'] = 'DO_NOT_LOG_CONSTRAINT'
+                    if evidence:
+                        fk['sample_evidence'] = evidence
+                    return data, [], []
+                def orphan(database, query):
+                    if query.startswith('SELECT EXISTS') and 'FROM "public"."items" c' in query:
+                        return 't'
+                    return original_sql(database, query)
+                with patch('app.modules.contrack_environments.sample_runner.effective_metadata', side_effect=model), patch.object(self.host, 'sql', side_effect=orphan):
+                    result = self.action('validate', {'dataset_id': built['run_id']})
+                expected = 'SAMPLE_SAMPLING_REFERENCE_INVALID' if evidence else 'SAMPLE_FOREIGN_KEY_INVALID'
+                self.assertEqual(result['error']['code'], expected, result)
+                self.assertEqual(result['error']['reference']['table'], 'public.items')
+                self.assertEqual(result['error']['reference']['columns'], ['project_id'])
+                self.assertEqual(result['error']['reference']['parent'], 'public.projects')
+                self.assertIn('public.items(project_id) -> public.projects(id)', result['error']['message'])
+                self.assertIn('public.items(project_id) -> public.projects(id)', result['log'])
+                self.assertNotIn('DO_NOT_LOG_CONSTRAINT', result['log'])
+                self.assertEqual(self.s.runtime.get_current_environment(), self.original)
 
     def test_changed_counts_and_schema_are_not_activated(self):
         built = self.build()

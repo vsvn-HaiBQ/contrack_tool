@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from app.modules.contrack_environments.sample_profile import make_plan, table_key, validate_profile
 from app.modules.contrack_environments.source_model import builtin_model, effective_metadata
-from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL
+from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL, SampleReferenceError
 from app.modules.contrack_environments.resource_probe import DATABASE_SQL
 from app.modules.contrack_environments.host_runner import RunnerError
 
@@ -86,6 +86,39 @@ INSERT INTO file VALUES('p1','b1','f1','r1','real/model.xlsx');
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_real_risk_orphan_reports_its_full_reference_without_exposing_uuid_values(self):
+        setup = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text NOT NULL UNIQUE);
+          INSERT INTO project VALUES(1,'PRIVATE_PROJECT_VALUE');
+          CREATE TABLE risk_type(project_id text,risk_type_uuid text,PRIMARY KEY(project_id,risk_type_uuid));
+          INSERT INTO risk_type VALUES('PRIVATE_PROJECT_VALUE','PRIVATE_REAL_TYPE');
+          CREATE TABLE risk_level(project_id text,risk_type_uuid text,risk_level_uuid text,
+            PRIMARY KEY(project_id,risk_type_uuid,risk_level_uuid));
+          INSERT INTO risk_level VALUES('PRIVATE_PROJECT_VALUE','PRIVATE_MISSING_TYPE','PRIVATE_LEVEL');
+        '''
+        p = validate_profile({'format_version': 1, 'name': 'Orphan diagnostic', 'schema_version': '5.2.0',
+            'source_model': builtin_model('contrack-5.2.0'), 'tables': [
+                {'schema': 'public', 'name': 'risk_type', 'rows': 1},
+                {'schema': 'public', 'name': 'risk_level', 'rows': 1}]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        for t in raw:
+            t['count'] = 1
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [])
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            runner.inspect = lambda _db: raw
+            runner.sql = lambda _db, query: 't' if next(iter(self.engine(query, setup=setup)[0].values())) else 'f'
+            with self.assertRaises(SampleReferenceError) as caught:
+                runner.validate_database('ct_ds_orphan', {'plan': plan, 'built_schema': runner.schema_hash(raw)})
+        error = caught.exception
+        self.assertEqual(error.code, 'SAMPLE_SAMPLING_REFERENCE_INVALID')
+        self.assertEqual(error.reference['table'], 'public.risk_level')
+        self.assertEqual(error.reference['columns'], ['project_id', 'risk_type_uuid'])
+        self.assertEqual(error.reference['parent'], 'public.risk_type')
+        self.assertEqual(error.reference['evidence'], 'feature_ownership_policy')
+        self.assertNotIn('PRIVATE_', json.dumps(error.reference))
+
     def test_risk_type_level_and_element_links_generate_and_validate_in_the_same_project(self):
         base = '''
           CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text UNIQUE NOT NULL);

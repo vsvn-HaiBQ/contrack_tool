@@ -63,6 +63,40 @@ SELECT COALESCE(json_agg(t ORDER BY t.schema,t.name),'[]'::json)::text FROM (
 """
 
 
+def safe_reference(table, fk):
+    """Only schema identifiers and known evidence labels, never row values or SQL."""
+    valid = lambda value: isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_$]{0,62}', value)
+    if (not all(valid(value) for value in (table.get('schema'), table.get('name'), fk.get('schema'), fk.get('table')))
+            or not isinstance(fk.get('columns'), list) or not isinstance(fk.get('references'), list)
+            or not 1 <= len(fk['columns']) == len(fk['references']) <= 32
+            or not all(valid(value) for value in [*fk['columns'], *fk['references']])):
+        return None
+    result = {'table': table_key(table), 'columns': list(fk['columns']),
+              'parent': fk['schema'] + '.' + fk['table'], 'parent_columns': list(fk['references']),
+              'kind': 'sampling' if fk.get('sample_evidence') else 'database_fk',
+              'match': 'FULL' if fk.get('match') == 'f' else 'SIMPLE'}
+    evidence = fk.get('sample_evidence')
+    if isinstance(evidence, str) and evidence in {'declared_orm', 'inferred_query', 'feature_ownership_policy', 'project_scope',
+                    'scoped_key_policy', 'domain_scope_policy', 'trace_endpoint_policy', 'trace_status_policy', 'file_flag_user_policy'}:
+        result['evidence'] = evidence
+    return result
+
+
+class SampleReferenceError(RunnerError):
+    def __init__(self, table, fk):
+        super().__init__('SAMPLE_SAMPLING_REFERENCE_INVALID' if fk.get('sample_evidence') else 'SAMPLE_FOREIGN_KEY_INVALID')
+        self.reference = safe_reference(table, fk)
+
+
+def reference_diagnostic(exc):
+    if not isinstance(exc, SampleReferenceError) or not exc.reference:
+        return ''
+    ref = exc.reference
+    return (' Reference: ' + ref['table'] + '(' + ', '.join(ref['columns']) + ') -> '
+            + ref['parent'] + '(' + ', '.join(ref['parent_columns']) + '); kind=' + ref['kind']
+            + ('; evidence=' + ref['evidence'] if ref.get('evidence') else '') + '; match=' + ref['match'] + '.')
+
+
 class SampleRunner:
     def __init__(self, host):
         self.h = host
@@ -511,7 +545,7 @@ class SampleRunner:
                     some_present = ' OR '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
                     invalid += f' OR (({some_null}) AND ({some_present}))'
                 if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} c WHERE {invalid})') == 't':
-                    raise RunnerError('SAMPLE_SAMPLING_REFERENCE_INVALID' if fk.get('sample_evidence') else 'SAMPLE_FOREIGN_KEY_INVALID')
+                    raise SampleReferenceError(table, fk)
         return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
                 'sampling_references_checked': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
                 'business_validation': 'Application smoke test required when activating the dataset.'}
@@ -712,6 +746,8 @@ class SampleRunner:
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,
-                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc)})
-            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + '; staging DB and backups retained.')
+                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc) + reference_diagnostic(exc)})
+            if isinstance(exc, SampleReferenceError) and exc.reference:
+                state['error']['reference'] = exc.reference
+            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + reference_diagnostic(exc) + '; staging DB and backups retained.')
         return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'SAMPLE_OPERATION_FAILED')}

@@ -1,5 +1,7 @@
 # Data samples after Switch Version
 
+Failed reference checks now show the child/parent tables, complete column mapping and evidence in both the job error and log. See [reference failure diagnostics](contrack-sample-reference-diagnostics-vi.md); an existing dataset can be validated again without rebuilding solely to obtain these details.
+
 Risk levels use the full project-scoped risk type key; element risk levels use the full project/type/level key. See [risk relationship mapping and deployment](contrack-sample-risk-relations-vi.md).
 
 Repository-aware samples retain existing file paths and enforce one repository registration per project/branch. Missing paths receive single-level sample filenames in the cloned DB during Build, unless file rows are explicitly protected. Duplicate registrations and exhausted branch/repository combinations still block validation or generation. See [repository integrity and filename handling](contrack-sample-repository-integrity-vi.md).
