@@ -12,12 +12,10 @@ from .state import EnvironmentLock
 from .war_deployment import DeployWarRequest, WarDeploymentService
 from .version_switch import SwitchVersionRequest, VersionSwitchService
 from .sample_api import router as sample_router
-from .resource_api import router as resource_router
 
 router = APIRouter(prefix="/contrack-environments", tags=["contrack-environments"],
                    dependencies=[Depends(require_menu_permission("contrack_environments"))])
 router.include_router(sample_router)
-router.include_router(resource_router)
 
 
 def get_service():
@@ -41,7 +39,7 @@ def list_available_versions(service: EnvironmentPreparationService = Depends(get
     if not service.settings.enabled:
         return {"enabled": False, "operation_mode": service.settings.operation_mode,
                 "busy": False, "versions": [], "wars": [], "databases": [], "repositories": [],
-                "message": "Version operations are not configured. Resource connections can be used independently."}
+                "message": "Environment Manager is disabled in the running backend. Restore its deployment configuration to switch versions and build sample databases from customer ZIPs."}
     if service.settings.operation_mode == "switch_version":
         return call(lambda: {"enabled": True, "operation_mode": "switch_version",
                              "busy": EnvironmentLock.busy(service.settings.path("lock")),

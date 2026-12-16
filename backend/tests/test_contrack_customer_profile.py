@@ -7,6 +7,9 @@ import stat
 import unittest
 import zipfile
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from app.modules.contrack_environments.customer_profile import collection_profile
 from app.modules.contrack_environments.sample_profile import CSV_COLUMNS, ProfileError
 
@@ -42,6 +45,20 @@ def zip_bytes(members=None, content=DATA):
 
 
 class CustomerProfileTests(unittest.TestCase):
+    def test_tool_exposes_zip_input_and_switch_but_does_not_expose_customer_collection_endpoints(self):
+        from app.modules.contrack_environments.router import router
+        app = FastAPI()
+        app.include_router(router, prefix='/api')
+        client = TestClient(app)
+        base = '/api/contrack-environments'
+        for resource in ('server', 'database', 'repository'):
+            self.assertEqual(client.post(base + f'/resources/{resource}/collect', json={}).status_code, 404)
+            self.assertEqual(client.put(base + f'/resources/{resource}', json={}).status_code, 404)
+        self.assertEqual(client.get(base + '/resources').status_code, 404)
+        # These operations still exist and require the existing menu permission.
+        self.assertEqual(client.post(base + '/data-samples/profiles/zip', files={'file': ('collection.zip', zip_bytes())}).status_code, 401)
+        self.assertEqual(client.post(base + '/switch', json={'war_id': 'demo', 'database_profile_id': 'demo'}).status_code, 401)
+
     def test_export_converts_targets_and_preserves_unknown_measurements_and_reference_metadata(self):
         data = DATA + 'Unavailable,MetadataOnly,false,public,backup,,0,8192,0,0\n'
         profile, report = collection_profile(zip_bytes(content=data), 'Customer export', '5.2.2')

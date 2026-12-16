@@ -1,5 +1,7 @@
 # Server, Database và Repository theo vị trí
 
+> Tài liệu của luồng thu thập trước đây, giữ để tham khảo mã cũ. Giao diện và API thu thập không còn được đăng ký trong tool này. Thu thập thực hiện ở tool riêng, xuất ZIP; tool ConTrack nhận ZIP để switch version và sinh DB sample. Dùng [hướng dẫn nhập ZIP và tạo DB sample](contrack-customer-zip-samples-vi.md) cho luồng hiện tại. Không cần cài resource agent để sử dụng luồng nhập ZIP.
+
 Menu **ConTrack** thay cho tên **ConTrack Environments**. Route và quyền `contrack_environments` được giữ để các quyền đã cấp và bookmark tiếp tục hoạt động.
 
 Màn hình chính có ba mục: **Server ConTrack**, **Database**, **Repository**. Mỗi mục có hai lựa chọn:

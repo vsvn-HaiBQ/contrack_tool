@@ -45,7 +45,6 @@ function mount(t, overrides = {}) {
     if (id === "./api") return { environmentsApi: api };
     if (id === "./sampleApi") return { samplesApi: overrides.samplesApi || {} };
     if (id === "./DataSamplesPanel.vue") return { default: {} };
-    if (id === "./ResourceConnectionsPanel.vue") return { default: {} };
     throw new Error(`Unexpected dependency ${id}`);
   }, module, module.exports);
   let state;

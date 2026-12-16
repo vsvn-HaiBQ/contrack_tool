@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { environmentsApi } from "./api";
 import DataSamplesPanel from "./DataSamplesPanel.vue";
-import ResourceConnectionsPanel from "./ResourceConnectionsPanel.vue";
 import { samplesApi } from "./sampleApi";
 import type { SampleProfile } from "./sampleApi";
 import type { Catalog, Environment, EnvironmentRun, Recipe, Selection } from "./api";
@@ -222,14 +221,15 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-2xl font-semibold">ConTrack</h1>
-        <p class="mt-1 text-sm text-neutral-500">Quản lý Server, Database và Repository theo vị trí tài nguyên.</p>
+        <p class="mt-1 text-sm text-neutral-500">Nhập ZIP thu thập từ khách hàng để tạo DB sample và chuyển môi trường ConTrack.</p>
       </div>
       <button class="rounded-lg border border-neutral-200 px-4 py-2 text-sm disabled:opacity-50" :disabled="loading || submitting" @click="refresh(true)">Refresh</button>
     </div>
 
-    <ResourceConnectionsPanel />
-    <details class="border-t pt-5"><summary class="cursor-pointer text-lg font-semibold">Tác vụ phiên bản và lịch sử triển khai</summary>
-    <div class="mt-4 space-y-5">
+    <div class="space-y-2 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-950">
+      <p>Thu thập Server · Database · Repository thực hiện ở tool khác. Tool này đọc ZIP được xuất ra và dùng schema cùng dữ liệu nền của baseline để sinh DB sample.</p>
+      <p class="font-medium">ZIP + WAR + baseline → Switch Version → Preview → Build DB sample → Validate → Activate</p>
+    </div>
     <p v-if="loading" role="status" class="text-sm text-neutral-500">Loading environments…</p>
     <p v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ error }}</p>
     <div v-if="catalogError" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -264,8 +264,6 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       <p v-else class="text-sm text-neutral-500">{{ warOnly ? 'No WAR deployment has been recorded by this tool yet. Your existing Tomcat may already be running. Select a catalog WAR below and use Deploy WAR to record a deployment.' : 'No environment has been prepared yet.' }}</p>
     </section>
 
-    <DataSamplesPanel v-if="switchMode && catalog?.enabled" :environment="current" :busy="busy" @updated="refresh(true)" />
-
     <section v-if="catalog" class="rounded-2xl border border-neutral-200 bg-white p-5">
       <h2 class="mb-4 text-lg font-semibold">{{ switchMode ? 'Switch version and database' : warOnly ? 'Deploy WAR to existing Tomcat' : 'Prepare environment' }}</h2>
       <form class="space-y-4" @submit.prevent="prepare">
@@ -282,7 +280,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
               <option v-for="item in catalog?.versions ?? []" :key="item.bundleId" :value="item.bundleId" :disabled="item.status !== 'available'">{{ item.displayName }}{{ item.status !== 'available' ? ' (unavailable)' : '' }}</option>
             </select>
           </label>
-          <label v-if="!warOnly" class="space-y-2 text-sm"><span class="font-medium">Database Profile</span>
+          <label v-if="!warOnly" class="space-y-2 text-sm"><span class="font-medium">{{ switchMode ? 'Database baseline (schema and seed data)' : 'Database Profile' }}</span>
             <select v-model="databaseId" class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2.5" required>
               <option disabled value="">Select a database profile</option>
               <option v-for="item in databases" :key="item.id" :value="item.id">{{ item.profile }} — {{ item.id }}</option>
@@ -296,8 +294,8 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
           </label>
         </fieldset>
         <fieldset v-if="switchMode" :disabled="locked || !catalog.enabled || !selectedWar || Boolean(catalogError)" class="space-y-2 rounded-lg border p-3 text-sm disabled:opacity-60">
-          <label class="space-y-2"><span class="block font-medium">Customer environment collection ZIP (optional)</span><input type="file" accept=".zip,application/zip" @change="importSwitchZip" /></label>
-          <p class="text-neutral-500">Select the customer export for this WAR's schema. After a successful switch, Data samples loads it automatically for Preview → Build → Validate → Activate. The ZIP remains linked to the switch after a page reload. This step imports measurements; it does not build or activate a sample DB.</p>
+          <label class="space-y-2"><span class="block font-medium">Customer ZIP from external collection tool (optional)</span><input type="file" accept=".zip,application/zip" @change="importSwitchZip" /></label>
+          <p class="text-neutral-500">Import the ZIP exported by the customer collection tool. Its table counts define sample targets; the selected baseline supplies schema and seed data. After a successful switch, the ZIP loads in Build sample database below for Preview → Build → Validate → Activate. The ZIP remains linked after a page reload.</p>
           <p v-if="uploadingZip">Importing customer collection…</p>
           <p v-if="zipProfile" class="text-emerald-800">{{ zipProfile.collection?.name || zipProfile.profile.name }} — {{ zipProfile.collection?.table_count }} tables, {{ zipProfile.collection?.measured_table_count }} with row counts. Target schema: {{ zipProfile.profile.schema_version }}.</p>
           <p v-if="zipError" role="alert" class="whitespace-pre-wrap text-red-800">{{ zipError }}</p>
@@ -323,6 +321,8 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       </form>
     </section>
 
+    <DataSamplesPanel v-if="switchMode && catalog?.enabled" :environment="current" :busy="busy" @updated="refresh(true)" />
+
     <section class="rounded-2xl border border-neutral-200 bg-white p-5">
       <h2 class="mb-4 text-lg font-semibold">Run history</h2>
       <div class="overflow-x-auto">
@@ -346,7 +346,5 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       <details v-if="selectedRun.recipe" class="text-sm"><summary class="cursor-pointer font-medium">Resolved artifacts</summary><dl class="mt-2 grid gap-2 rounded-lg bg-neutral-50 p-3 sm:grid-cols-2"><div><dt class="text-neutral-500">WAR</dt><dd>{{ selectedRun.recipe.war }}</dd></div><template v-if="selectedRun.operation_mode !== 'deploy_war'"><div><dt class="text-neutral-500">Database baseline</dt><dd>{{ selectedRun.recipe.database_baseline }}</dd></div><div><dt class="text-neutral-500">Repository</dt><dd>{{ selectedRun.recipe.repository }}</dd></div><div><dt class="text-neutral-500">Schema</dt><dd>{{ selectedRun.recipe.schema_version }}</dd></div></template><div v-else><dt class="text-neutral-500">Destination</dt><dd>{{ selectedRun.recipe.destination }}</dd></div></dl></details>
       <h3 class="text-sm font-medium">Run log</h3><pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-neutral-900 p-4 text-xs leading-6 text-neutral-100">{{ selectedRun.log || 'Waiting for the first log entry…' }}</pre>
     </section>
-    </div>
-    </details>
   </main>
 </template>

@@ -162,7 +162,7 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
 <template>
   <section class="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 class="text-lg font-semibold">Data samples</h2><p class="mt-1 text-sm text-neutral-500">Import statistics → Preview → Build staging DB → Validate → Activate dataset</p></div>
+      <div><h2 class="text-lg font-semibold">Build sample database</h2><p class="mt-1 text-sm text-neutral-500">Customer ZIP → Preview → Build staging DB → Validate → Activate dataset</p></div>
       <button type="button" class="rounded-lg border px-3 py-2 text-sm disabled:opacity-50" :disabled="refreshing" @click="refresh">Refresh samples</button>
     </div>
     <p v-if="!ready" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">A successful Switch Version with a RUNNING environment is required. Sample generation does not repair an uncertain deployment.</p>
@@ -170,14 +170,16 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
     <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>
     <p v-if="importError" role="alert" class="whitespace-pre-wrap rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ importError }}</p>
     <fieldset :disabled="!ready || locked" class="space-y-2 disabled:opacity-60">
-      <label class="space-y-2 text-sm"><span class="block font-medium">Import customer collection (.zip) or DB statistics (.csv / .json)</span><input type="file" accept=".zip,application/zip,.csv,text/csv,.json,application/json" @change="importFile" /></label>
+      <label class="space-y-2 text-sm"><span class="block font-medium">Import customer ZIP (.zip)</span><input type="file" accept=".zip,application/zip" @change="importFile" /></label>
+      <p class="text-sm text-neutral-500">Use the ZIP exported by the external customer collection tool. If it was selected for the successful current switch, it is already loaded here. Build inserts synthetic data into a separate DB using the imported row targets and the baseline's structure and seed values.</p>
     </fieldset>
+    <details class="text-sm text-neutral-600"><summary>Advanced: import CSV statistics or JSON generation rules</summary><fieldset :disabled="!ready || locked" class="mt-2 disabled:opacity-60"><input aria-label="Advanced CSV or JSON sample input" type="file" accept=".csv,text/csv,.json,application/json" @change="importFile" /></fieldset></details>
     <p class="text-sm text-neutral-600">{{ importedFile ? `Imported file: ${importedFile.name}` : 'Import a customer ZIP, CSV or JSON file to preview and build its data.' }}</p>
     <div v-if="importedFile?.collection" class="space-y-2 rounded-lg border bg-neutral-50 p-3 text-sm">
       <p class="font-medium">Customer collection: {{ importedFile.collection.table_count }} tables / {{ importedFile.collection.measured_table_count }} measured / {{ importedFile.collection.unavailable_table_count }} without row counts</p>
       <p>Requested rows: {{ importedFile.collection.requested_rows.toLocaleString() }}. Target ConTrack schema: {{ environment?.schema_version }}. Export format {{ importedFile.collection.format_version }} is separate from the ConTrack version.</p>
       <ul class="list-inside list-disc text-amber-900"><li v-for="warning in importedFile.collection.warnings" :key="warning">{{ warning }}</li></ul>
-      <details><summary>Collected environment information</summary><div v-for="(metrics, section) in importedFile.collection.metrics" :key="section" class="mt-2"><p class="font-medium">{{ section }}</p><dl class="grid gap-x-4 sm:grid-cols-2"><template v-for="(metric, index) in metrics" :key="`${metric.metric}-${index}`"><dt>{{ metric.metric }} ({{ metric.status }})</dt><dd class="break-all">{{ metric.value ?? 'Not available' }} {{ metric.value == null ? '' : metric.unit }}</dd></template></dl></div></details>
+      <details><summary>Environment information from imported ZIP</summary><div v-for="(metrics, section) in importedFile.collection.metrics" :key="section" class="mt-2"><p class="font-medium">{{ section }}</p><dl class="grid gap-x-4 sm:grid-cols-2"><template v-for="(metric, index) in metrics" :key="`${metric.metric}-${index}`"><dt>{{ metric.metric }} ({{ metric.status }})</dt><dd class="break-all">{{ metric.value ?? 'Not available' }} {{ metric.value == null ? '' : metric.unit }}</dd></template></dl></div></details>
     </div>
     <p v-if="importedFile?.model" class="text-sm text-neutral-600">Sampling model: {{ importedFile.model }}. Source hints are checked against the selected DB catalog during Preview; source evidence is not a live-schema snapshot.</p>
     <p class="text-sm text-neutral-500">The latest imported file supplies row targets and rules. Composite keys can expand using a valid baseline row while retaining its project/reference context. Protected tables keep their baseline rows; preview reports unsupported structures and missing seed values before build.</p>

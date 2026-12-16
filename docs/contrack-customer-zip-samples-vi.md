@@ -2,19 +2,21 @@
 
 Tool nhận trực tiếp `ConTrack_Production_Profile.zip`. Có thể nhập khi chọn version để switch, hoặc tại Data samples sau khi switch thành công.
 
+Thu thập Server/Database/Repository thực hiện tại **tool khác**. Tool này chỉ nhận ZIP đầu ra để tạo DB sample và triển khai ConTrack; giao diện/API thu thập trực tiếp không nằm trong luồng này. Mục **Build sample database** nằm ngay sau phần Switch Version trên màn hình chính. CSV/JSON được giữ trong lựa chọn nâng cao.
+
 ## Thao tác trên giao diện
 
 1. Mở **ConTrack → Switch version and database**. Chọn WAR và DB baseline tương thích. Baseline cần khởi động được với WAR này, có tài khoản đăng nhập, role/quyền và cấu hình nghiệp vụ cần dùng.
-2. Tại **Customer environment collection ZIP (optional)**, chọn ZIP xuất từ công cụ thu thập. Tool hiển thị số bảng, số bảng có số record và schema ConTrack đích. Lỗi import giữ nguyên trên màn hình, chặn switch cho đến khi nhập lại thành công hoặc bấm **Remove customer ZIP**.
+2. Tại **Customer ZIP from external collection tool (optional)**, chọn ZIP xuất từ công cụ thu thập. Tool hiển thị số bảng, số bảng có số record và schema ConTrack đích. Lỗi import giữ nguyên trên màn hình, chặn switch cho đến khi nhập lại thành công hoặc bấm **Remove customer ZIP**.
 3. Bấm **Validate selection → Switch Version**. Bước này restore baseline vào DB làm việc mới, cập nhật JDBC/WAR và kiểm tra server như luồng hiện có. Chưa sinh data sample trong bước này.
-4. Khi switch thành công, **Data samples** tự lấy đúng gói đã liên kết với lần switch. Reload trang cũng lấy lại được gói. Nếu switch thất bại thì không lấy gói vào môi trường cũ.
-5. Đọc tóm tắt collection và **Collected environment information**. Bấm **Preview generation plan**. Đối chiếu Imported rows / Existing / Target / Additional; xem các bảng protected, bảng bị loại, cảnh báo và lỗi. Cần giải quyết hết lỗi trước Build. Tổng record trong ZIP có thể khác tổng sẽ sinh vì bảng protected/bị loại và dữ liệu nền được giữ lại.
+4. Khi switch thành công, **Build sample database** tự lấy đúng gói đã liên kết với lần switch. Reload trang cũng lấy lại được gói. Nếu switch thất bại thì không lấy gói vào môi trường cũ.
+5. Đọc tóm tắt collection và **Environment information from imported ZIP**. Bấm **Preview generation plan**. Đối chiếu Imported rows / Existing / Target / Additional; xem các bảng protected, bảng bị loại, cảnh báo và lỗi. Cần giải quyết hết lỗi trước Build. Tổng record trong ZIP có thể khác tổng sẽ sinh vì bảng protected/bị loại và dữ liệu nền được giữ lại.
 6. Bấm **Build Data Sample**. Tool clone DB đang chạy sang DB riêng `ct_ds_*`, giữ schema/index/dữ liệu nền và sinh thêm theo plan. Ứng dụng vẫn dùng DB cũ trong thời gian build.
 7. Bấm **Validate** để kiểm tra số record, schema, FK thực và các quan hệ bổ sung đã xác nhận bởi sampling model. Dataset cần ở trạng thái **VALIDATED** mới Activate được.
 8. Chọn **Activate dataset → Activate and restart Tomcat**. Tool dừng Tomcat, trỏ JDBC sang DB sample, khởi động và kiểm tra HTTP/process/port/kết nối DB. WAR và cấu hình repository tiếp tục dùng bộ đang chạy. Nếu lỗi, luồng rollback hiện có phục hồi cấu hình DB trước đó; giữ DB ứng viên và log để kiểm tra.
 9. Dùng **ConTrack client cùng version/protocol với server**, kết nối endpoint server đang dùng. Đăng nhập bằng tài khoản baseline, mở project có quyền và thử chức năng mục tiêu. Có thể dùng **Save validated snapshot as baseline** để tái sử dụng.
 
-Nếu server đã switch xong, bỏ qua bước 1–4 và nhập ZIP tại **Data samples → Import customer collection**. Schema đích lấy từ môi trường đang RUNNING.
+Nếu server đã switch xong, bỏ qua bước 1–4 và nhập ZIP tại **Build sample database → Import customer ZIP (.zip)**. Schema đích lấy từ môi trường đang RUNNING.
 
 ## Thông tin trong ZIP được sử dụng như thế nào
 
