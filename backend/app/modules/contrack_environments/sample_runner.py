@@ -155,18 +155,22 @@ class SampleRunner:
             if table['name'] == 'file' and any(c['name'] == 'repository_path' and c['type'] in ('text', 'varchar', 'bpchar') for c in table['columns']):
                 table['file_path_seed_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
                     + ' WHERE "repository_path" IS NOT NULL AND btrim("repository_path")<>\'\''))
-            if table['name'] == 'diversion_situation':
+            if table['name'] != 'project' and any(c['name'] == 'project_id' for c in table['columns']):
                 child_type = next((c['type'] for c in table['columns'] if c['name'] == 'project_id'), None)
                 parent = next((t for t in metadata if t['schema'] == table['schema'] and t['name'] == 'project'), None)
                 parent_type = next((c['type'] for c in (parent or {}).get('columns', []) if c['name'] == 'project_id'), None)
                 if child_type and parent_type and (child_type == parent_type or {child_type, parent_type}.issubset({'text', 'varchar', 'bpchar', 'name'})
                                                    or {child_type, parent_type}.issubset({'int2', 'int4', 'int8'})):
                     table['orphan_project_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table) + ' c WHERE ' + self.project_orphan_condition(table)))
+                    if table['name'] == 'file' and table['orphan_project_rows'] and 'file_path_seed_rows' in table:
+                        table['retained_file_path_seed_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
+                            + ' c WHERE "repository_path" IS NOT NULL AND btrim("repository_path")<>\'\' AND NOT('
+                            + self.project_orphan_condition(table) + ')'))
         return metadata
 
     @staticmethod
     def schema_hash(metadata):
-        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows', 'orphan_project_rows')} for t in metadata])
+        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows', 'orphan_project_rows', 'retained_file_path_seed_rows')} for t in metadata])
 
     @staticmethod
     def seed_query(table, spec, entry=None):
@@ -187,6 +191,8 @@ class SampleRunner:
     @staticmethod
     def reference_query(table, fk, retained_only=False):
         present = ' AND '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
+        for column in fk.get('sample_empty_optional', []) if fk.get('sample_evidence') else []:
+            present += ' AND c.' + qi(column) + "<>''"
         match = ' AND '.join('p.' + qi(p) + '=c.' + qi(c) for c, p in zip(fk['columns'], fk['references']))
         parent = qi(fk['schema']) + '.' + qi(fk['table'])
         invalid = f'({present} AND NOT EXISTS (SELECT 1 FROM {parent} p WHERE {match}))'
@@ -203,17 +209,31 @@ class SampleRunner:
         return 'c."project_id" IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ' + parent + ' p WHERE p."project_id"=c."project_id")'
 
     def clean_baseline_orphans(self, database, metadata):
-        reports = []
+        reports, pending = [], {}
         for table in metadata:
             expected = table.get('orphan_project_rows', 0)
             if not table.get('source_model_orphan_cleanup') or not expected:
                 continue
             if not DB_NAME.fullmatch(database) or not database.startswith('ct_ds_'):
                 raise RunnerError('INVALID_SAMPLE_DATASET')
-            incoming = any(fk['schema'] == table['schema'] and fk['table'] == table['name'] for child in metadata for fk in child['fks'])
-            if (table['name'] != 'diversion_situation' or table.get('source_model_cleanup_blocked') or incoming
+            incoming = any(not fk.get('sample_evidence') and fk['schema'] == table['schema'] and fk['table'] == table['name']
+                           and child['count'] and (('project_id', 'project_id') not in zip(fk['columns'], fk['references']) or
+                           (child.get('orphan_project_rows', child['count']) > 0 and not child.get('source_model_orphan_cleanup')))
+                           for child in metadata for fk in child['fks'])
+            if (table.get('source_model_cleanup_blocked') or incoming
                     or table.get('triggers') or table.get('partition') or table.get('rls') or table.get('kind') != 'r'):
                 raise RunnerError('SAMPLE_BASELINE_CLEANUP_BLOCKED')
+            pending[table_key(table)] = table
+        ordered = []
+        while pending:
+            referenced = {fk['schema'] + '.' + fk['table'] for child in pending.values() for fk in child['fks'] if not fk.get('sample_evidence')}
+            leaves = sorted(set(pending) - referenced)
+            if not leaves:
+                raise RunnerError('SAMPLE_BASELINE_CLEANUP_BLOCKED')
+            for key in leaves:
+                ordered.append(pending.pop(key))
+        for table in ordered:
+            expected = table['orphan_project_rows']
             query = ('WITH removed AS (DELETE FROM ' + relation(table) + ' c WHERE '
                      + self.project_orphan_condition(table) + ' RETURNING 1) SELECT count(*) FROM removed')
             removed = int(self.sql(database, query))
@@ -221,6 +241,8 @@ class SampleRunner:
                 raise RunnerError('SAMPLE_PLAN_CHANGED')
             table['count'] -= removed
             table['orphan_project_rows'] = 0
+            if table['name'] == 'file' and 'file_path_seed_rows' in table:
+                table['file_path_seed_rows'] = table.get('retained_file_path_seed_rows', -1)
             reports.append({'table': table_key(table), 'excluded_rows': removed, 'reason': 'missing_project'})
         return reports
 
@@ -230,6 +252,8 @@ class SampleRunner:
             if not table['count']:
                 continue
             for fk in table['fks']:
+                if fk.get('sample_evidence') and fk.get('sample_soft_reference'):
+                    continue
                 retained_only = bool(exclude_planned_cleanup and table.get('source_model_orphan_cleanup')
                                      and table.get('orphan_project_rows') and not table.get('source_model_cleanup_blocked'))
                 if self.sql(database, self.reference_query(table, fk, retained_only)) == 't':
@@ -596,6 +620,8 @@ class SampleRunner:
                 if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} WHERE {qi(name)} NOT IN ({allowed}))') == 't':
                     raise RunnerError('SAMPLE_VALUE_DOMAIN_INVALID')
             for fk in table['fks']:
+                if fk.get('sample_evidence') and fk.get('sample_soft_reference'):
+                    continue
                 if self.sql(database, self.reference_query(table, fk)) == 't':
                     raise SampleReferenceError(table, fk)
         return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
@@ -752,10 +778,14 @@ class SampleRunner:
                 if plan['issues']:
                     raise RunnerError('SAMPLE_PLAN_CHANGED')
                 generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
-                log('baseline_cleanup', 'Checking approved missing-project diversion cleanup on staging DB only; source.dump retains the original rows.')
+                log('baseline_cleanup', 'Checking approved missing-project cleanup on staging DB only; source.dump retains the original rows.')
                 cleanup = self.clean_baseline_orphans(database, generation_metadata)
                 for excluded in cleanup:
                     log('baseline_cleanup', excluded['table'] + ': excluded ' + str(excluded['excluded_rows']) + ' rows with no project from staging DB.')
+                if cleanup:
+                    generation_metadata, retained_issues, _notes = effective_metadata(plan['profile'], generation_metadata, plan['scale'])
+                    if retained_issues:
+                        raise RunnerError('SAMPLE_SOURCE_MODEL_MISMATCH')
                 log('baseline_references', 'Checking retained rows in the cloned DB before inserting sample data.')
                 baseline_errors = self.reference_errors(database, generation_metadata)
                 if baseline_errors:

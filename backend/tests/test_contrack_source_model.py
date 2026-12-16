@@ -29,6 +29,62 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_branch_keyed_configuration_uses_existing_branches_instead_of_new_branch_ids(self):
+        keys = ['project_id', 'branch_uuid']
+        branch = table('branch', keys, keys, 2)
+        config = [table(name, keys, keys) for name in ('parsing_rule', 'individual_data_transfer')]
+        p = profile([{'schema': 'public', 'name': t['name'], 'rows': 2} for t in config])
+        plan = make_plan(p, [root(), branch, *config], 100, 1)
+        self.assertEqual(plan['issues'], [])
+        self.assertTrue(all(t['generation']['strategy'] == 'combinations' for t in plan['tables']))
+        self.assertTrue(all('branch_uuid' not in t['generation']['generated_columns'] for t in plan['tables']))
+
+    def test_missing_project_cleanup_allows_aligned_physical_children_and_keeps_protected_dependencies(self):
+        keys = ['project_id', 'branch_uuid', 'file_uuid']
+        file = table('file', keys, [*keys, 'repository_uuid', 'repository_path'], 3)
+        file.update(orphan_project_rows=1, file_path_seed_rows=2, retained_file_path_seed_rows=1)
+        file['columns'][-1]['nullable'] = True
+        product_keys = ['project_id', 'branch_uuid', 'product_uuid']
+        product = table('product', product_keys, [*product_keys, 'file_uuid'], 3)
+        product['orphan_project_rows'] = 1
+        product['fks'] = [{'schema': 'public', 'table': 'file', 'columns': keys, 'references': keys}]
+        branch = table('branch', keys[:2], keys[:2], 1)
+        repo = table('repository_setting', ['project_id', 'repository_uuid'], ['project_id', 'repository_uuid'], 1)
+        p = profile([{'schema': 'public', 'name': 'file', 'rows': 2}, {'schema': 'public', 'name': 'product', 'rows': 2}])
+        raw = [root(), branch, repo, file, product]
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan['issues'])
+        self.assertEqual([t['baseline_excluded'] for t in plan['tables']], [1, 1])
+        self.assertEqual(plan['tables'][0]['filename_backfill'], 1)
+        self.assertEqual([t['existing'] for t in plan['tables']], [2, 2])
+        p['tables'][1]['protected'] = True
+        self.assertTrue(any('orphan cleanup requires' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        product['orphan_project_rows'] = 0
+        self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
+
+    def test_optional_status_lookup_and_empty_tree_repository_never_relax_physical_fks(self):
+        status_key = ['project_id', 'status_uuid']
+        status = table('product_status', status_key, status_key, 1)
+        keys = ['project_id', 'branch_uuid', 'product_uuid', 'element_uuid']
+        transaction = table('product_status_transaction', keys, [*keys, 'status_uuid'], 1)
+        tree_keys = ['project_id', 'branch_uuid', 'domain_uuid', 'tree_uuid']
+        tree = table('tree', tree_keys, [*tree_keys, 'repository_uuid'], 1)
+        repo = table('repository_setting', ['project_id', 'repository_uuid'], ['project_id', 'repository_uuid'], 1)
+        p = profile([{'schema': 'public', 'name': transaction['name'], 'rows': 1}, {'schema': 'public', 'name': 'tree', 'rows': 1}])
+        raw = [root(), status, transaction, tree, repo]
+        modeled, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        ref = next(fk for fk in modeled[2]['fks'] if fk['table'] == 'product_status')
+        self.assertTrue(ref['sample_soft_reference'])
+        ref = next(fk for fk in modeled[3]['fks'] if fk['table'] == 'repository_setting')
+        self.assertEqual(ref['sample_empty_optional'], ['repository_uuid'])
+        transaction['fks'] = [{'schema': 'public', 'table': 'product_status', 'columns': status_key, 'references': status_key}]
+        tree['fks'] = [{'schema': 'public', 'table': 'repository_setting', 'columns': ['project_id', 'repository_uuid'], 'references': ['project_id', 'repository_uuid']}]
+        modeled, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        self.assertNotIn('sample_soft_reference', modeled[2]['fks'][0])
+        self.assertNotIn('sample_empty_optional', modeled[3]['fks'][0])
+
     def test_diversion_orphan_cleanup_plans_replacement_rows_and_blocks_dependent_tables(self):
         keys = ['project_id', 'branch_uuid', 'product_uuid']
         diversion = table('diversion_situation', keys, keys, 17)
@@ -42,7 +98,7 @@ class SourceModelTests(unittest.TestCase):
         row = plan['tables'][0]
         self.assertEqual((row['source_existing'], row['baseline_excluded'], row['existing'], row['additional'], row['target']), (17, 17, 0, 17, 17))
         self.assertEqual(diversion['count'], 17)
-        dependent = table('dependent', ['id'], ['id', *keys])
+        dependent = table('dependent', ['id'], ['id', *keys], 1)
         dependent['fks'] = [{'schema': 'public', 'table': 'diversion_situation', 'columns': keys, 'references': keys}]
         self.assertTrue(any('orphan cleanup requires' in s for s in make_plan(p, [*raw, dependent], 100, 1)['issues']))
         diversion['triggers'] = 1

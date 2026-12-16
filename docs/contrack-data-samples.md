@@ -1,6 +1,6 @@
 # Data samples after Switch Version
 
-Approved cleanup for `diversion_situation` rows with missing projects runs only on the new sample clone, with original rows retained in the source DB and source dump. Preview shows exclusions and valid replacement targets; other baseline reference errors block generation early. See [diversion orphan handling](contrack-diversion-orphan-samples-vi.md).
+Approved cleanup for project-scoped rows with missing projects runs only on the new sample clone, retaining the source DB and dump. Physical children are processed before parents; protected/external dependencies remain blockers. Preview shows exclusions and valid replacement targets. See [baseline cleanup and optional lookup semantics](contrack-baseline-cleanup-vi.md).
 
 The Datasets table shows up to five newest completed builds, numbered from 1, with the build completion time and latest Validate attempt/status. Times use the browser's local timezone. Clicking a validation status opens that job's log. A failed revalidation is shown even if the dataset retains its earlier VALIDATED state; no validation history is represented by a dash. Older datasets and job files are retained. This display update needs only backend/frontend deployment; host helper files are unchanged.
 

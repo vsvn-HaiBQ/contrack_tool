@@ -285,12 +285,18 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
             if type(excluded) is not int or not 0 <= excluded <= table['count']:
                 model_issues.append(table_key(table) + ': baseline row counts changed during inspection; run Preview again.')
             elif table.get('source_model_cleanup_blocked'):
-                model_issues.append(table_key(table) + ': orphan cleanup requires an ordinary table without incoming references, user triggers or RLS; reconcile the baseline before building.')
+                model_issues.append(table_key(table) + ': orphan cleanup requires supported project-scoped dependencies and an ordinary table without partitions, user triggers or RLS; reconcile the baseline before building.')
             else:
                 table['source_existing'] = table['count']
                 table['baseline_excluded'] = excluded
                 table['count'] -= excluded
+                if 'retained_file_path_seed_rows' in table:
+                    table['file_path_seed_rows'] = table['retained_file_path_seed_rows']
                 model_notes.append(table_key(table) + ': exclude ' + str(excluded) + ' baseline rows with missing projects from the sample clone. Source rows and source.dump are retained; generate valid replacement rows to reach the target.')
+    if any(t.get('baseline_excluded') for t in metadata):
+        metadata, retained_issues, retained_notes = effective_metadata(profile, metadata, scale)
+        model_issues.extend(retained_issues)
+        model_notes.extend(retained_notes)
     catalog = {table_key(t): t for t in metadata}
     index_owners = {(t['schema'], i['name']): table_key(t) for t in metadata for i in t['indexes']}
     issues, warnings, tables, skipped = list(model_issues), list(model_notes), [], []

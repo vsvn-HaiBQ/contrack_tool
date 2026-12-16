@@ -86,6 +86,107 @@ INSERT INTO file VALUES('p1','b1','f1','r1','real/model.xlsx');
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_multi_table_project_cleanup_deletes_physical_children_first_and_preserves_real_rows(self):
+        setup = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text UNIQUE NOT NULL);
+          INSERT INTO project VALUES(1,'p1');
+          CREATE TABLE branch(project_id text,branch_uuid text,PRIMARY KEY(project_id,branch_uuid));
+          INSERT INTO branch VALUES('p1','b1');
+          CREATE TABLE repository_setting(project_id text,repository_uuid text,PRIMARY KEY(project_id,repository_uuid));
+          INSERT INTO repository_setting VALUES('p1','r1');
+          CREATE TABLE product_domain(project_id text,product_domain_uuid text,PRIMARY KEY(project_id,product_domain_uuid));
+          INSERT INTO product_domain VALUES('p1','d1');
+          CREATE TABLE file(project_id text,branch_uuid text,file_uuid text,repository_uuid text,repository_path text,
+            PRIMARY KEY(project_id,branch_uuid,file_uuid));
+          INSERT INTO file VALUES('deleted','old','bad','old','bad.xlsx'),('p1','b1','f1','r1',NULL),('p1','b1','f2','r1','keep.xlsx');
+          CREATE TABLE product(project_id text,branch_uuid text,product_uuid text,file_uuid text,
+            PRIMARY KEY(project_id,branch_uuid,product_uuid),
+            FOREIGN KEY(project_id,branch_uuid,file_uuid) REFERENCES file(project_id,branch_uuid,file_uuid));
+          INSERT INTO product VALUES('deleted','old','bad','bad'),('p1','b1','p1','f1'),('p1','b1','p2','f2');
+          CREATE TABLE tree(project_id text,branch_uuid text,domain_uuid text,tree_uuid text,product_uuid text,repository_uuid text,
+            PRIMARY KEY(project_id,branch_uuid,domain_uuid,tree_uuid),
+            FOREIGN KEY(project_id,branch_uuid,product_uuid) REFERENCES product(project_id,branch_uuid,product_uuid));
+          INSERT INTO tree VALUES('deleted','old','old','bad','bad','old'),('p1','b1','d1','t1','p1',''),('p1','b1','d1','t2','p2','r1');
+        '''
+        p = validate_profile({'format_version': 1, 'name': 'Scoped cleanup graph', 'schema_version': '5.2.0',
+            'source_model': builtin_model('contrack-5.2.0'), 'tables': [
+                {'schema': 'public', 'name': name, 'rows': 2} for name in ('file', 'product', 'tree')]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        for t in raw:
+            t['count'] = 3 if t['name'] in ('file', 'product', 'tree') else 1
+            if t['name'] in ('file', 'product', 'tree'):
+                t['orphan_project_rows'] = 1
+            if t['name'] == 'file':
+                t.update(file_path_seed_rows=2, retained_file_path_seed_rows=1)
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan['issues'])
+        modeled, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        writes, checks = [], []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def actual(_db, query):
+                if query.startswith('WITH removed AS'):
+                    count = next(iter(self.engine(query, writes, setup)[0].values()))
+                    writes.append(query)
+                    return str(count)
+                writes.append(query)
+                return ''
+            runner.sql = actual
+            report = runner.clean_baseline_orphans('ct_ds_graph', modeled)
+            self.assertEqual([r['table'] for r in report], ['public.tree', 'public.product', 'public.file'])
+            self.assertEqual([r['excluded_rows'] for r in report], [1, 1, 1])
+            catalog = {table_key(t): t for t in modeled}
+            runner.fill_missing_file_names('ct_ds_graph', catalog['public.file'])
+            for t in raw:
+                t['count'] = 2 if t['name'] in ('file', 'product', 'tree') else 1
+                if t['name'] in ('file', 'product', 'tree'):
+                    t['orphan_project_rows'] = 0
+            runner.inspect = lambda _db: raw
+            def validate(_db, query):
+                checks.append(query)
+                return 'f'
+            runner.sql = validate
+            runner.validate_database('ct_ds_graph', {'plan': plan, 'built_schema': runner.schema_hash(raw)})
+        invalid = ' OR '.join('(' + q.removeprefix('SELECT ') + ')' for q in checks)
+        result = self.engine('''SELECT (SELECT count(*) FROM file) AS files,(SELECT count(*) FROM product) AS products,
+            (SELECT count(*) FROM tree) AS trees,(SELECT repository_path FROM file WHERE file_uuid='f2') AS kept,
+            (SELECT repository_path LIKE 'sample_%.dat' FROM file WHERE file_uuid='f1') AS filled,
+            (''' + invalid + ') AS invalid', writes, setup)
+        self.assertEqual(result, [{'files': 2, 'products': 2, 'trees': 2, 'kept': 'keep.xlsx', 'filled': True, 'invalid': False}])
+        self.assertEqual(self.engine("SELECT count(*) AS original FROM file WHERE project_id='deleted'", setup=setup), [{'original': 1}])
+
+    def test_deleted_status_is_a_soft_lookup_but_nonempty_tree_repository_is_checked(self):
+        setup = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text UNIQUE NOT NULL);
+          INSERT INTO project VALUES(1,'p1');
+          CREATE TABLE product_status(project_id text,status_uuid text,PRIMARY KEY(project_id,status_uuid));
+          CREATE TABLE product_status_transaction(project_id text,branch_uuid text,product_uuid text,element_uuid text,status_uuid text,
+            PRIMARY KEY(project_id,branch_uuid,product_uuid,element_uuid));
+          INSERT INTO product_status_transaction VALUES('p1','b1','prod','0','deleted-status');
+          CREATE TABLE repository_setting(project_id text,repository_uuid text,PRIMARY KEY(project_id,repository_uuid));
+          CREATE TABLE tree(project_id text,branch_uuid text,domain_uuid text,tree_uuid text,repository_uuid text,
+            PRIMARY KEY(project_id,branch_uuid,domain_uuid,tree_uuid));
+          INSERT INTO tree VALUES('p1','b1','d1','t1','');
+        '''
+        p = validate_profile({'format_version': 1, 'name': 'Optional lookups', 'schema_version': '5.2.0',
+            'source_model': builtin_model('contrack-5.2.0'), 'tables': [
+                {'schema': 'public', 'name': name, 'rows': 1} for name in ('tree', 'product_status_transaction')]})
+        raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+        for t in raw:
+            t['count'] = 0 if t['name'] in ('product_status', 'repository_setting') else 1
+        modeled, issues, _ = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            runner.sql = lambda _db, query: 't' if next(iter(self.engine(query, setup=setup)[0].values())) else 'f'
+            self.assertEqual(runner.reference_errors('ct_source', modeled), [])
+            changed = "UPDATE tree SET repository_uuid='unknown-repository'"
+            runner.sql = lambda _db, query: 't' if next(iter(self.engine(query, [changed], setup)[0].values())) else 'f'
+            errors = runner.reference_errors('ct_source', modeled)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].reference['parent'], 'public.repository_setting')
+
     def test_only_sample_clone_drops_missing_project_diversion_rows_and_generates_valid_replacements(self):
         setup = '''
           CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text NOT NULL UNIQUE);

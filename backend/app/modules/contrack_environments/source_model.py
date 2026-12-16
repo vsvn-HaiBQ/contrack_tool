@@ -21,6 +21,8 @@ OWNERSHIP_PARENTS = {'branch', 'repository_setting', 'file', 'product', 'element
 TRACE_TABLES = {'in_process_trace', 'inter_process_trace', 'in_process_trace_status', 'inter_process_trace_status'}
 # Feature ownership is explicit: matching key column names alone are insufficient.
 FEATURE_PARENTS = {
+    'parsing_rule': ('branch',),
+    'individual_data_transfer': ('branch',),
     'attribute_evidence_enum': ('attribute_evidence_setting',),
     'diffs_analysis_result': ('analysis_task',),
     'element_analysis_result': ('analysis_task',),
@@ -277,9 +279,17 @@ def effective_metadata(profile, raw, scale=100):
             if signature in signatures:
                 continue
             signatures.add(signature)
-            table['fks'].append({'name': '__sample_relation_' + str(len(table['fks'])), 'schema': parent['schema'],
-                                  'table': parent['name'], 'columns': rel['columns'], 'references': rel['references'],
-                                  'match': 's', 'sample_evidence': rel['evidence']})
+            sampling_fk = {'name': '__sample_relation_' + str(len(table['fks'])), 'schema': parent['schema'],
+                           'table': parent['name'], 'columns': rel['columns'], 'references': rel['references'],
+                           'match': 's', 'sample_evidence': rel['evidence']}
+            # Status names are optional lookups: deletion does not rewrite the
+            # transaction, and loadStatusNames explicitly tolerates missing status.
+            if table['name'].lower() == 'product_status_transaction' and parent['name'].lower() == 'product_status' and rel['evidence'] == 'inferred_query':
+                sampling_fk['sample_soft_reference'] = True
+            # TreeService.saveTree checks StringUtils.isEmpty(repositoryUuid).
+            if table['name'].lower() == 'tree' and parent['name'].lower() == 'repository_setting' and rel['evidence'] == 'inferred_query':
+                sampling_fk['sample_empty_optional'] = ['repository_uuid']
+            table['fks'].append(sampling_fk)
             table['source_model_relations'] = True
         if table.get('source_model_relations'):
             notes.append(table['schema'] + '.' + table['name'] + ': model sampling references will be checked against live parent keys, including shared project context.')
@@ -293,17 +303,14 @@ def effective_metadata(profile, raw, scale=100):
         if not hint or not hint['generate']:
             continue
         columns = {c['name']: c for c in table['columns']}
-        if (table['name'].lower() == 'diversion_situation' and not entries[(table['schema'], table['name'].lower())].get('protected')
+        if (table['name'].lower() != 'project' and not entries[(table['schema'], table['name'].lower())].get('protected')
                 and model['id'] == BUILTIN_MODELS.get(profile['schema_version'])
                 and any(fk['table'].lower() == 'project' and fk['schema'] == table['schema']
                         and fk['columns'] == ['project_id'] and fk['references'] == ['project_id'] for fk in table['fks'])):
             table['source_model_orphan_cleanup'] = 'missing_project'
-            incoming = any(fk['schema'] == table['schema'] and fk['table'].lower() == table['name'].lower()
-                           for child in metadata for fk in child['fks'])
-            table['source_model_cleanup_blocked'] = bool(incoming or table.get('triggers') or table.get('partition')
-                                                        or table.get('rls') or table.get('kind') != 'r')
+            table['source_model_cleanup_blocked'] = bool(table.get('triggers') or table.get('partition') or table.get('rls') or table.get('kind') != 'r')
             notes.append(table['schema'] + '.' + table['name'] + ': rows with no matching project are excluded only from the cloned sample DB; '
-                         'the source DB and its dump are retained. Replacement rows use existing product tuples.')
+                         'the source DB and its dump are retained. Generation uses valid retained parent context.')
         if table['name'].lower() == 'branch_in_repository':
             business_key = ['project_id', 'branch_uuid', 'repository_uuid']
             if set(business_key).issubset(columns):
@@ -347,6 +354,21 @@ def effective_metadata(profile, raw, scale=100):
             table['source_model_null_columns'] = sorted(set(nulls))
             notes.append(table['schema'] + '.' + table['name'] + ': optional empty-parent references use NULL for '
                          + ', '.join(sorted(set(nulls))) + '; parent tables and FK validation are retained.')
+    # Physical children must be cleaned first in the same project scope. An
+    # unselected/protected dependent or cross-project FK blocks automated cleanup.
+    for table in metadata:
+        if not table.get('source_model_orphan_cleanup'):
+            continue
+        for child in metadata:
+            if not child['count']:
+                continue
+            for fk in child['fks']:
+                if fk.get('sample_evidence') or (fk['schema'], fk['table']) != (table['schema'], table['name']):
+                    continue
+                aligned = ('project_id', 'project_id') in zip(fk['columns'], fk['references'])
+                needs_cleanup = child.get('orphan_project_rows', child['count']) > 0
+                if not aligned or (needs_cleanup and not child.get('source_model_orphan_cleanup')):
+                    table['source_model_cleanup_blocked'] = True
     return metadata, issues, notes
 
 

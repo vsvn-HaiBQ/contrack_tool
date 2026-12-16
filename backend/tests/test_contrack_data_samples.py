@@ -94,6 +94,8 @@ class SampleHost(HostRunner):
         self.queries.append((database, query))
         if query == 'SELECT 1': return '1'
         data = self.databases[database]
+        if query.startswith('SELECT count(*)') and ' c WHERE c."project_id" IS NOT NULL AND NOT EXISTS' in query:
+            return '0'
         if query == SCHEMA_SQL:
             return json.dumps([{k: v for k, v in t.items() if k != 'count'} for t in data])
         if 'FROM pg_database WHERE' in query:
@@ -155,9 +157,11 @@ class ProfileTests(unittest.TestCase):
         before = metadata()
         before[0]['file_path_seed_rows'] = 1
         before[0]['orphan_project_rows'] = 17
+        before[0]['retained_file_path_seed_rows'] = 1
         after = copy.deepcopy(before)
         after[0]['file_path_seed_rows'] = 20
         after[0]['orphan_project_rows'] = 0
+        after[0]['retained_file_path_seed_rows'] = 20
         self.assertEqual(SampleRunner.schema_hash(before), SampleRunner.schema_hash(after))
         after[0]['columns'][0]['nullable'] = True
         self.assertNotEqual(SampleRunner.schema_hash(before), SampleRunner.schema_hash(after))
