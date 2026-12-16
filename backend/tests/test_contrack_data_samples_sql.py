@@ -86,6 +86,72 @@ INSERT INTO file VALUES('p1','b1','f1','r1','real/model.xlsx');
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
+    def test_risk_type_level_and_element_links_generate_and_validate_in_the_same_project(self):
+        base = '''
+          CREATE TABLE project(project_seq_no bigint PRIMARY KEY,project_id text UNIQUE NOT NULL);
+          INSERT INTO project VALUES(1,'p1'),(2,'p2');
+          CREATE TABLE risk_type(project_id text,risk_type_uuid text,PRIMARY KEY(project_id,risk_type_uuid));
+          CREATE TABLE risk_level(project_id text,risk_type_uuid text,risk_level_uuid text,
+            PRIMARY KEY(project_id,risk_type_uuid,risk_level_uuid));
+          CREATE TABLE element(project_id text,branch_uuid text,product_uuid text,element_uuid text,
+            PRIMARY KEY(project_id,branch_uuid,product_uuid,element_uuid));
+          INSERT INTO element VALUES('p1','b1','product','element'),('p2','b1','product','element');
+          CREATE TABLE element_risk_level(project_id text,branch_uuid text,product_uuid text,element_uuid text,
+            risk_type_uuid text,risk_level_uuid text NOT NULL,
+            PRIMARY KEY(project_id,branch_uuid,product_uuid,element_uuid,risk_type_uuid));
+        '''
+        for seeded in (False, True):
+            with self.subTest(seeded=seeded):
+                setup = base + ("INSERT INTO risk_type VALUES('p1','same-type'),('p2','same-type');" if seeded else '')
+                targets = {'risk_type': 2 if seeded else 1, 'risk_level': 3, 'element_risk_level': 2 if seeded else 1}
+                p = validate_profile({'format_version': 1, 'name': 'Risk project scopes', 'schema_version': '5.2.0',
+                    'source_model': builtin_model('contrack-5.2.0'), 'tables': [
+                        {'schema': 'public', 'name': name, 'rows': count} for name, count in targets.items()]})
+                raw = json.loads(next(iter(self.engine(SCHEMA_SQL, setup=setup)[0].values())))
+                counts = {'project': 2, 'element': 2, 'risk_type': 2 if seeded else 0, 'risk_level': 0, 'element_risk_level': 0}
+                for t in raw:
+                    t['count'] = counts[t['name']]
+                plan = make_plan(p, raw, 100, 1)
+                self.assertEqual(plan['issues'], [], plan['issues'])
+                metadata, issues, _ = effective_metadata(p, raw)
+                self.assertEqual(issues, [])
+                catalog = {table_key(t): t for t in metadata}
+                entries = {table_key(t): t for t in plan['tables']}
+                statements, checks = [], []
+                active = ''
+                with tempfile.TemporaryDirectory() as directory:
+                    runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+                    def record(_db, query):
+                        if query.endswith(' SELECT count(*) FROM ds_values'):
+                            return str(2 if active == 'risk_type' else targets['risk_type'])
+                        if query.startswith('SELECT count(*)'):
+                            return str(counts[re.search(r'FROM "public"\."([^\"]+)"', query)[1]])
+                        if query.startswith('SELECT EXISTS'):
+                            checks.append(query)
+                            return 'f'
+                        statements.append(query)
+                        inserted = re.search(r'INSERT INTO "public"\."([^\"]+)"', query)
+                        if inserted:
+                            counts[inserted[1]] = targets[inserted[1]]
+                        return ''
+                    runner.sql = record
+                    for key in plan['order']:
+                        active = catalog[key]['name']
+                        runner.generate_table('ct_ds_risk', catalog[key], entries[key], catalog, 1)
+                        catalog[key]['count'] = counts[active]
+                    for t in raw:
+                        t['count'] = counts[t['name']]
+                    runner.inspect = lambda _db: raw
+                    runner.validate_database('ct_ds_risk', {'plan': plan, 'built_schema': runner.schema_hash(raw)})
+                invalid = ' OR '.join('(' + q.removeprefix('SELECT ') + ')' for q in checks)
+                query = '''SELECT (SELECT count(*) FROM risk_type) AS risk_type,
+                    (SELECT count(*) FROM risk_level) AS risk_level,
+                    (SELECT count(*) FROM element_risk_level) AS element_risk_level,(''' + invalid + ') AS invalid'
+                self.assertEqual(self.engine(query, statements, setup), [{**targets, 'invalid': False}])
+                if seeded:
+                    corrupt = "UPDATE element_risk_level SET risk_level_uuid=(SELECT risk_level_uuid FROM risk_level WHERE project_id='p2' LIMIT 1) WHERE project_id='p1'"
+                    self.assertEqual(self.engine('SELECT ' + invalid + ' AS invalid', [*statements, corrupt], setup), [{'invalid': True}])
+
     def repository_plan(self, target=5):
         p = validate_profile({'format_version': 1, 'name': 'Real seed paths and repository uniqueness',
             'schema_version': '5.2.0', 'source_model': builtin_model('contrack-5.2.0'), 'tables': [

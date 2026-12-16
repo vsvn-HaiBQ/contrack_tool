@@ -29,6 +29,49 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_risk_levels_use_full_project_scoped_type_and_level_references(self):
+        for version in ('5.2.0', '5.2.1', '5.2.2'):
+            with self.subTest(version=version):
+                type_key = ['project_id', 'risk_type_uuid']
+                level_key = [*type_key, 'risk_level_uuid']
+                risk_type = table('risk_type', type_key, type_key)
+                level = table('risk_level', level_key, level_key)
+                element_key = ['project_id', 'branch_uuid', 'product_uuid', 'element_uuid']
+                risk = table('element_risk_level', [*element_key, 'risk_type_uuid'], [*element_key, 'risk_type_uuid', 'risk_level_uuid'])
+                element = table('element', element_key, element_key, 2)
+                raw = [root(), risk_type, level, element, risk]
+                before = copy.deepcopy(raw)
+                p = validate_profile({'format_version': 1, 'name': 'Risk links', 'schema_version': version,
+                    'source_model': builtin_model('contrack-' + version), 'tables': [
+                        {'schema': 'public', 'name': 'risk_type', 'rows': 1},
+                        {'schema': 'public', 'name': 'risk_level', 'rows': 3},
+                        {'schema': 'public', 'name': 'element_risk_level', 'rows': 2}]})
+                effective, issues, _ = effective_metadata(p, raw)
+                self.assertEqual(issues, [])
+                self.assertEqual(raw, before)
+                level_links = [fk for fk in effective[2]['fks'] if fk['table'] == 'risk_type']
+                self.assertEqual(len(level_links), 1)
+                self.assertEqual(level_links[0]['columns'], type_key)
+                self.assertEqual(level_links[0]['references'], type_key)
+                risk_links = [fk for fk in effective[-1]['fks'] if fk['table'] == 'risk_level']
+                self.assertEqual([fk['columns'] for fk in risk_links], [level_key])
+                plan = make_plan(p, raw, 100, 1)
+                self.assertEqual(plan['issues'], [], plan['issues'])
+                self.assertLess(plan['order'].index('public.risk_type'), plan['order'].index('public.risk_level'))
+                self.assertLess(plan['order'].index('public.risk_level'), plan['order'].index('public.element_risk_level'))
+
+    def test_empty_risk_type_reports_parent_target_instead_of_inventing_a_type_uuid(self):
+        type_key = ['project_id', 'risk_type_uuid']
+        level_key = [*type_key, 'risk_level_uuid']
+        risk_type = table('risk_type', type_key, type_key)
+        level = table('risk_level', level_key, level_key)
+        p = profile([{'schema': 'public', 'name': 'risk_level', 'rows': 3}])
+        plan = make_plan(p, [root(), risk_type, level], 100, 1)
+        self.assertTrue(any('referenced table public.risk_type has no rows' in s for s in plan['issues']))
+        self.assertFalse(any('risk_type_uuid: empty table needs' in s for s in plan['issues']))
+        parent = next(t for t in plan['diagnostics']['required_seed_tables'] if t['table'] == 'public.risk_type')
+        self.assertTrue(parent['can_set_target'])
+
     def test_repository_business_key_uses_unused_branch_repository_pairs_even_with_seed(self):
         keys = ['project_id', 'branch_uuid', 'repository_uuid', 'branch_in_repository_uuid']
         bir = table('branch_in_repository', keys, keys, 1)

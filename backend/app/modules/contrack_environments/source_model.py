@@ -29,6 +29,8 @@ FEATURE_PARENTS = {
     'fmea_display_column_detail': ('fmea_display_column',),
     'fmea_failure_mode': ('fmea_guideword',),
     'fmea_rating_involuntary': ('fmea_rating', 'fmea_vendor'),
+    'risk_level': ('risk_type',),
+    'element_risk_level': ('risk_level',),
     'tag': ('branch_in_repository',),
 }
 # AiTrainingSettingService.insertAiTrainingScheduleInFirstTime in 5.2.0/1/2.
