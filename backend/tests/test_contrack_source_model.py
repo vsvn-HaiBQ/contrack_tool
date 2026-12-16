@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from app.modules.contrack_environments.sample_profile import ProfileError, make_plan, validate_profile
-from app.modules.contrack_environments.source_model import automatic_rules, builtin_model, compile_model, effective_metadata, validate_model
+from app.modules.contrack_environments.source_model import attach_builtin_model, automatic_rules, builtin_model, compile_model, effective_metadata, validate_model
 from app.modules.contrack_environments.version_model_compiler import compile_version_model, query_reference
 
 
@@ -28,6 +28,28 @@ def profile(entries):
 
 
 class SourceModelTests(unittest.TestCase):
+    def test_520_model_is_selected_by_db_schema_and_preserves_generic_or_explicit_inputs(self):
+        model = builtin_model('contrack-5.2.0')
+        self.assertEqual(model['schema_version'], '5.2.0')
+        self.assertEqual(len(model['tables']), 125)
+        self.assertFalse(model['provenance']['live_database_verified'])
+        self.assertIn('version-source-manifest.json', model['provenance']['files'])
+        value = {'format_version': 1, 'name': '520 CSV', 'schema_version': '5.2.0',
+                 'tables': [{'schema': 'public', 'name': 'branch', 'rows': 4}]}
+        resolved = attach_builtin_model(value)
+        self.assertEqual(resolved['source_model']['id'], 'contrack-5.2.0')
+        self.assertNotIn('source_model', value)
+        self.assertIs(attach_builtin_model(resolved), resolved)
+        unknown = {**value, 'schema_version': '5.1.0'}
+        self.assertIs(attach_builtin_model(unknown), unknown)
+        generic = {**value, 'tables': [{'schema': 'public', 'name': 'custom_items', 'rows': 4}]}
+        self.assertIs(attach_builtin_model(generic), generic)
+        branch = table('branch', ['project_id', 'branch_uuid'], ['project_id', 'branch_uuid', 'branch_name'])
+        plan = make_plan(resolved, [root(), branch], 100, 1)
+        self.assertEqual(plan['issues'], [], plan)
+        self.assertEqual(plan['diagnostics']['source_model_id'], 'contrack-5.2.0')
+        self.assertGreater(plan['diagnostics']['sampling_references'], 0)
+
     def test_521_model_uses_target_version_evidence_and_handles_empty_project_references(self):
         model = builtin_model('contrack-5.2.1')
         self.assertEqual(model['schema_version'], '5.2.1')

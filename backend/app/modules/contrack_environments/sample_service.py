@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from .config import EnvironmentError, contained
 from .sample_profile import ProfileError, canonical, csv_profile, fingerprint, validate_profile
-from .source_model import builtin_model
+from .source_model import attach_builtin_model, builtin_model
 from .state import EnvironmentLock, RuntimeStateService, now, read_yaml, write_atomic_text
 from .version_switch import SSHHostRunner, VersionSwitchService
 
@@ -57,7 +57,9 @@ class SampleService:
                 value = {**value, 'source_model': builtin_model(value['source_model'])}
             if len(canonical(value).encode()) > 1_000_000:
                 raise ProfileError('Profile must be at most 1 MB.')
-            profile = validate_profile(value)
+            profile = attach_builtin_model(validate_profile(value))
+            if len(canonical(profile).encode()) > 1_000_000:
+                raise ProfileError('Profile including its sampling model must be at most 1 MB.')
         except (ProfileError, TypeError, ValueError) as exc:
             message = str(exc) if isinstance(exc, ProfileError) else 'Invalid profile JSON.'
             raise EnvironmentError(message, 'INVALID_SAMPLE_PROFILE') from exc
@@ -80,8 +82,6 @@ class SampleService:
             schema_version = self.ready().get('schema_version')
         try:
             profile, collection = collection_profile(content, name, schema_version)
-            if schema_version in ('5.2.1', '5.2.2'):
-                profile['source_model'] = builtin_model('contrack-' + schema_version)
         except ProfileError as exc:
             raise EnvironmentError(str(exc), 'INVALID_CUSTOMER_ZIP') from exc
         return self.import_profile(profile, actor, collection=collection)
@@ -105,8 +105,6 @@ class SampleService:
         current = self.ready()
         try:
             profile = csv_profile(content, name, current.get('schema_version'))
-            if current.get('schema_version') in ('5.2.1', '5.2.2'):
-                profile['source_model'] = builtin_model('contrack-' + current['schema_version'])
         except ProfileError as exc:
             raise EnvironmentError(str(exc), 'INVALID_SAMPLE_PROFILE') from exc
         return self.import_profile(profile, actor)
@@ -161,6 +159,7 @@ class SampleService:
         lock = EnvironmentLock(self.settings.path('lock')).acquire()
         try:
             current = self.ready()
+            preview_input = None
             # Same SSH transport and same root identity as a normal switch. No new SSH permission is needed.
             actual = VersionSwitchService(self.settings, self.runner)._check_host()
             if actual.get('data_samples_protocol') != 5:
@@ -170,6 +169,15 @@ class SampleService:
                 imported = self.profile(payload['profile_id'])
                 if imported['profile']['schema_version'] != current.get('schema_version'):
                     raise EnvironmentError('Imported profile does not match the active schema version.', 'SAMPLE_SCHEMA_VERSION_MISMATCH')
+                original_profile_id = imported['id']
+                # Old switch-linked inputs can predate a bundled model. Resolve a fresh,
+                # immutable input for this new Preview; never rewrite old profiles/jobs.
+                if attach_builtin_model(imported['profile']) is not imported['profile']:
+                    imported = self.import_profile(imported['profile'], actor, collection=imported.get('collection'))
+                preview_input = {'input_profile_id': original_profile_id, 'resolved_profile': {
+                    'id': imported['id'], 'name': imported['profile']['name'],
+                    'schema_version': imported['profile']['schema_version'],
+                    'source_model': imported['profile'].get('source_model', {}).get('id')}}
                 payload = {'profile': imported['profile'], 'scale': payload['scale'], 'seed': payload['seed']}
             elif action == 'build':
                 preview = self.get_job(payload['preview_id'], False)
@@ -187,6 +195,8 @@ class SampleService:
             directory.mkdir(parents=True, mode=0o700)
             state = {'run_id': job_id, 'operation_mode': 'data_sample', 'action': action, 'actor': actor,
                      'status': 'QUEUED', 'working_database': database, 'created_at': now(), 'updated_at': now()}
+            if preview_input:
+                state.update(preview_input)
             request = {'action': action, 'payload': payload, 'state': state, 'recipe': {'working_database': database}}
             write_atomic_text(directory / 'host-request.json', canonical(request))
             write_atomic_text(directory / 'state.yaml', canonical(state))

@@ -7,6 +7,7 @@ export type SamplePlan = { tables: SampleTable[]; skipped_tables?: Array<{ schem
 export type SampleJob = {
   run_id: string; action: string; status: string; created_at: string; working_database: string;
   step?: string; error?: { code: string; message: string }; log?: string;
+  input_profile_id?: string; resolved_profile?: { id: string; name: string; schema_version: string; source_model: string | null };
   result?: { plan?: SamplePlan; dataset_id?: string; baseline_id?: string; status?: string };
 };
 export type SampleDataset = {

@@ -12,6 +12,7 @@ import re
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]{0,62}')
 SCOPES = {'project_root', 'direct_project', 'attachment', 'shared_lookup', 'optional_history', 'unresolved'}
 EVIDENCE = {'declared_orm', 'inferred_query'}
+BUILTIN_MODELS = {version: 'contrack-' + version for version in ('5.2.0', '5.2.1', '5.2.2')}
 
 
 def names(values):
@@ -98,9 +99,25 @@ def compile_model(directory, schema_version='5.2.2'):
 
 
 def builtin_model(model_id):
-    if model_id not in {'contrack-5.2.1', 'contrack-5.2.2'}:
+    if model_id not in BUILTIN_MODELS.values():
         raise ValueError('Unknown built-in source model.')
     return validate_model(json.loads((Path(__file__).parent / 'sample_models' / (model_id + '.json')).read_text(encoding='utf-8')))
+
+
+def attach_builtin_model(profile):
+    """Use an exact schema match for recognizable ConTrack inputs; retain generic profiles.
+
+    A custom CSV containing only unrelated tables must not silently become a protected,
+    zero-growth profile simply because its schema label matches a ConTrack version.
+    Explicit JSON model choices remain unchanged.
+    """
+    if profile.get('source_model') or profile.get('schema_version') not in BUILTIN_MODELS:
+        return profile
+    model = builtin_model(BUILTIN_MODELS[profile['schema_version']])
+    known = {t['name'].lower() for t in model['tables']}
+    if not any(t['name'].lower() in known for t in profile['tables']):
+        return profile
+    return {**profile, 'source_model': model}
 
 
 def hint_for(model, name):

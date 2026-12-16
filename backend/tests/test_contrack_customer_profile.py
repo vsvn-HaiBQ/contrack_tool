@@ -80,7 +80,8 @@ class CustomerProfileTests(unittest.TestCase):
         self.assertEqual(profile['format_version'], 1)
         self.assertEqual(profile['schema_version'], '5.2.0')
         self.assertEqual(report['format_version'], '1.0')
-        self.assertTrue(any('No bundled' in w for w in report['warnings']))
+        self.assertFalse(any('No bundled' in w for w in report['warnings']))
+        self.assertTrue(any('No bundled' in w for w in collection_profile(zip_bytes(), 'Customer export', '5.1.0')[1]['warnings']))
         with self.assertRaises(ProfileError):
             collection_profile(zip_bytes(), 'Customer export', None)
 

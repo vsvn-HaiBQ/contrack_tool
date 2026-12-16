@@ -378,7 +378,8 @@ class SampleWorkflowTests(EnvironmentTestCase):
         (self.settings.path('current') / 'version.yaml').unlink()
         with self.assertRaisesRegex(EnvironmentError, 'Switch an environment'):
             self.s.import_zip(zip_bytes(), 'Collection', None, 'user')
-        imported = self.s.import_zip(zip_bytes(), 'Collection', '5.2.2', 'user')
+        known = CSV_DATA.replace('public,items,', 'public,attribute,').replace(',TRUE,', ',FALSE,')
+        imported = self.s.import_zip(zip_bytes(content=known), 'Collection', '5.2.2', 'user')
         self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.2')
         self.assertNotIn('source_model', self.s.import_zip(zip_bytes(), 'Collection', '5.2.0', 'user')['profile'])
 
@@ -546,23 +547,57 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.assertEqual(imported['profile']['target_mode'], 'minimum')
         self.assertNotIn('source_model', self.s.import_csv(CSV_DATA, 'Older DB', 'user')['profile'])
         save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'schema_version': '5.2.2'})
-        csv = self.s.import_csv(CSV_DATA, 'Current DB', 'user')
+        csv = self.s.import_csv(CSV_DATA.replace('public,items,', 'public,attribute,'), 'Current DB', 'user')
         self.assertEqual(csv['profile']['source_model']['id'], 'contrack-5.2.2')
-        preview = self.action('preview', {'profile_id': csv['id'], 'scale': 100, 'seed': 1})
+        generic = self.s.import_csv(CSV_DATA, 'Generic DB tables', 'user')
+        self.assertNotIn('source_model', generic['profile'])
+        preview = self.action('preview', {'profile_id': generic['id'], 'scale': 100, 'seed': 1})
         self.assertEqual(preview['status'], 'SUCCESS', preview)
-        self.assertTrue(all(t['protected'] for t in preview['result']['plan']['tables']))
+        self.assertFalse(any(t['protected'] for t in preview['result']['plan']['tables']))
         self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
 
     def test_521_csv_and_zip_imports_attach_the_matching_model_and_keep_old_profiles_immutable(self):
         from test_contrack_customer_profile import zip_bytes
         old = self.s.import_profile({**profile(), 'schema_version': '5.2.1'}, 'user')
         save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'schema_version': '5.2.1'})
-        for imported in (self.s.import_csv(CSV_DATA, '5.2.1 CSV', 'user'),
-                         self.s.import_zip(zip_bytes(), '5.2.1 ZIP', None, 'user')):
+        known = CSV_DATA.replace('public,items,', 'public,attribute,').replace(',TRUE,', ',FALSE,')
+        for imported in (self.s.import_csv(known, '5.2.1 CSV', 'user'),
+                         self.s.import_zip(zip_bytes(content=known), '5.2.1 ZIP', None, 'user')):
             self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.1')
             self.assertEqual(imported['profile']['source_model']['schema_version'], '5.2.1')
             self.assertNotEqual(imported['id'], old['id'])
         self.assertNotIn('source_model', self.s.profile(old['id'])['profile'])
+
+    def test_520_inputs_attach_exact_model_and_new_preview_upgrades_legacy_input_without_rewriting_it(self):
+        from test_contrack_customer_profile import zip_bytes
+        known = CSV_DATA.replace('public,items,', 'public,branch,').replace(',TRUE,', ',FALSE,')
+        for imported in (self.s.import_csv(known, '5.2.0 CSV', 'user'),
+                         self.s.import_zip(zip_bytes(content=known), '5.2.0 ZIP', None, 'user'),
+                         self.s.import_profile({'format_version': 1, 'name': '5.2.0 JSON', 'schema_version': '5.2.0',
+                             'tables': [{'schema': 'public', 'name': 'branch', 'rows': 4}]}, 'user')):
+            self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.0')
+        legacy = {'format_version': 1, 'name': 'Old input without model', 'schema_version': '5.2.0',
+                  'tables': [{'schema': 'public', 'name': 'branch', 'rows': 4}]}
+        legacy = validate_profile(legacy)
+        from app.modules.contrack_environments.sample_profile import fingerprint
+        legacy_id = 'profile-' + fingerprint(legacy)[:24]
+        path = self.s.profiles / (legacy_id + '.json')
+        save_json(path, {'id': legacy_id, 'profile': legacy, 'actor': 'old-backend', 'imported_at': '2026-12-01'})
+        original_bytes = path.read_bytes()
+        state, lock = self.s.begin('preview', {'profile_id': legacy_id, 'scale': 100, 'seed': 1}, 'user')
+        lock.release()
+        self.assertEqual(state['input_profile_id'], legacy_id)
+        self.assertEqual(state['resolved_profile']['source_model'], 'contrack-5.2.0')
+        self.assertNotEqual(state['resolved_profile']['id'], legacy_id)
+        request = read_yaml(self.s.job_dir(state['run_id']) / 'host-request.json')
+        self.assertEqual(request['payload']['profile']['source_model']['schema_version'], '5.2.0')
+        self.assertEqual(path.read_bytes(), original_bytes)
+
+    def test_preview_does_not_apply_a_model_from_the_war_label_to_a_different_db_schema(self):
+        imported = self.s.import_profile(profile(), 'user')
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'schema_version': '5.2.1'})
+        with self.assertRaisesRegex(EnvironmentError, 'does not match'):
+            self.s.begin('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1}, 'user')
 
     def test_csv_profile_uses_running_schema_and_builds_only_in_staging(self):
         imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
@@ -650,7 +685,7 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.assertEqual(zipped.status_code, 200, zipped.text)
         self.assertEqual(zipped.json()['profile']['schema_version'], '5.2.0')
         self.assertEqual(zipped.json()['collection']['table_count'], 2)
-        staged = client.post(base + '/profiles/zip', data={'schema_version': '5.2.2'}, files={'file': ('collection.zip', zip_bytes(), 'application/zip')})
+        staged = client.post(base + '/profiles/zip', data={'schema_version': '5.2.2'}, files={'file': ('collection.zip', zip_bytes(content=CSV_DATA.replace('public,items,', 'public,attribute,').replace(',TRUE,', ',FALSE,')), 'application/zip')})
         self.assertEqual(staged.status_code, 200, staged.text)
         self.assertEqual(staged.json()['profile']['source_model']['id'], 'contrack-5.2.2')
         rejected = client.post(base + '/profiles/zip', files={'file': ('bad.zip', b'bad zip', 'application/zip')})

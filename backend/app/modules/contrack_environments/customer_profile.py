@@ -16,6 +16,7 @@ import zlib
 from pathlib import PurePosixPath
 
 from .sample_profile import CSV_COLUMNS, ProfileError, canonical, csv_profile
+from .source_model import BUILTIN_MODELS
 
 MAX_ZIP_BYTES = 5_000_000
 MAX_EXPANDED_BYTES = 10_000_000
@@ -169,7 +170,7 @@ def collection_profile(content, name, schema_version):
         'Server, PostgreSQL tuning and repository statistics are reference information; host settings and repository files are not recreated.',
         'Client access uses baseline users, roles and application configuration. Validate and Activate must pass; client login and feature smoke tests remain required.',
     ]
-    if schema_version not in ('5.2.1', '5.2.2'):
+    if schema_version not in BUILTIN_MODELS:
         warnings.append('No bundled ConTrack relationship model for this schema version; generation uses actual database constraints and baseline seed rows.')
     if manifest.get('reviewedByOperator') is not True:
         warnings.append('The export does not record an operator review acknowledgement.')

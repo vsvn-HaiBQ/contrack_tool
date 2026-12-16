@@ -77,6 +77,15 @@ test('a preview with blockers cannot build',async t=>{
   await state.build();assert.equal(calls.length,0);
 });
 
+test('preview adopts the resolved model/profile for an old input and waits for the new plan before build',async t=>{
+  const {state,calls,job}=mount(t,{preview:async id=>{calls.push(['preview',id]);return {...job,resolved_profile:{id:'profile-520-model',name:'Resolved',schema_version:'5.2.0',source_model:'contrack-5.2.0'}};}});
+  await flush();await importJson(state);assert.equal(state.importedFile.value.model,undefined);
+  await state.preview();assert.equal(state.profileId.value,'profile-520-model');assert.equal(state.importedFile.value.model,'contrack-5.2.0');
+  assert.equal(state.previewJob.value.status,'QUEUED');assert.equal(state.canBuild.value,false);
+  await state.refresh();assert.equal(state.canBuild.value,true);
+  await state.build();assert.deepEqual(calls.at(-1),['build',job.run_id]);
+});
+
 test('activation requires a validated dataset and explicit selection of its confirmation',async t=>{
   const {state,data,calls}=mount(t);await flush();
   data.datasets.push({id:'dataset-1',status:'BUILT'});

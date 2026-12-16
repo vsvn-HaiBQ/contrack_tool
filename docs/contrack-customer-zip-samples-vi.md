@@ -34,7 +34,7 @@ Nếu server đã switch xong, bỏ qua bước 1–4 và nhập ZIP tại **Bui
 
 Count `Estimated`/`Exact` trở thành mục tiêu tổng tối thiểu: nếu baseline có nhiều record hơn thì giữ nguyên. `Unavailable` giữ `rows: null` và không sinh thêm. Không lấy table/index bytes để suy ra DDL index, độ dài trường hay phân bố giá trị. Dead tuples/index scans không được giả lập thành hoạt động trên DB.
 
-Schema **5.2.1** và **5.2.2** tự gắn model tương ứng `contrack-5.2.1` / `contrack-5.2.2`, gồm composite key và quan hệ theo project. Model 5.2.1 được đối chiếu source ORM/query 5.2.1; xem [hướng dẫn sửa lỗi thiếu seed trên 5.2.1](contrack-5.2.1-data-sample-vi.md). Preview vẫn đối chiếu catalog DB thực. Bảng tài khoản/role/session/license, bảng chưa xác định hoặc ngoài phạm vi model được bảo vệ/loại theo chính sách model và hiển thị trong plan. Model là phân tích source, chưa phải xác nhận schema server khách hàng. Schema khác sử dụng constraint thực và seed baseline; nếu thiếu quan hệ/cột bắt buộc thì Preview chặn để bổ sung seed hoặc dùng JSON có rule được hỗ trợ.
+Schema **5.2.0**, **5.2.1** và **5.2.2** tự gắn model tương ứng `contrack-5.2.0` / `contrack-5.2.1` / `contrack-5.2.2`, gồm composite key và quan hệ theo project. Model từng version được đối chiếu source ORM/query tương ứng; xem [hướng dẫn schema 5.2.0](contrack-5.2.0-data-sample-vi.md) và [hướng dẫn 5.2.1](contrack-5.2.1-data-sample-vi.md). Preview vẫn đối chiếu catalog DB thực. Bảng tài khoản/role/session/license, bảng chưa xác định hoặc ngoài phạm vi model được bảo vệ/loại theo chính sách model và hiển thị trong plan. Model là phân tích source, chưa phải xác nhận schema server khách hàng. Schema khác sử dụng constraint thực và seed baseline; nếu thiếu quan hệ/cột bắt buộc thì Preview chặn để bổ sung seed hoặc dùng JSON có rule được hỗ trợ.
 
 ## Điều kiện dùng ConTrack client
 
@@ -45,6 +45,8 @@ Baseline cần schema đúng version, user/role/quyền hợp lệ, cấu hình 
 **VALIDATED** xác nhận các kiểm tra DB; Activate xác nhận server chạy với DB đó. Chưa có xác nhận mọi chức năng client hoạt động. Smoke test tối thiểu: đăng nhập, thấy project có quyền, mở cây product/element/attribute và thử chức năng mục tiêu. Git/SVN, đọc file hoặc binary attachment cần repository/file thật tương ứng ngoài DB.
 
 ## Lưu trữ và cập nhật
+
+Preview mới có thể tạo profile dẫn xuất có model đúng schema cho input ConTrack cũ chưa có model. Profile/job cũ được giữ nguyên, không bắt buộc upload lại ZIP. JSON có model được chỉ định rõ ràng giữ nguyên lựa chọn đó.
 
 Profile chuẩn hóa, SHA-256 ZIP và tóm tắt metric nằm tại `runs/data-samples/profiles/profile-*.json` dưới `root` hiện có. Không lưu ZIP gốc hoặc file không dùng. ID bao gồm metadata collection, không trộn hai gói có số record giống nhau. Request switch lưu `sample_profile_id` tại `runs/<run-id>/request.yaml`; backend khôi phục liên kết theo run đang RUNNING, không phụ thuộc bộ nhớ trình duyệt hay filesystem tạm container.
 

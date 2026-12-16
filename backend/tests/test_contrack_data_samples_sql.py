@@ -109,6 +109,9 @@ class NativeSQLTests(unittest.TestCase):
     def test_521_model_generates_linked_empty_core_tables_and_retains_login_seed_in_postgres(self):
         self.assert_core_model_sql('5.2.1')
 
+    def test_520_model_generates_linked_empty_core_tables_and_retains_login_seed_in_postgres(self):
+        self.assert_core_model_sql('5.2.0')
+
     def assert_core_model_sql(self, version):
         fixture = Path(__file__).parent / 'fixtures/contrack_522_core.sql'
         setup = fixture.read_text(encoding='utf-8')
