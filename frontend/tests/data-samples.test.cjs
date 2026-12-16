@@ -8,6 +8,23 @@ const vue = require('vue');
 const renderer = vue.createRenderer({ createElement: type => ({type}), createText: text => ({text}), createComment: () => ({}),
   setText(){},setElementText(){},patchProp(){},insert(){},remove(){},parentNode(){},nextSibling(){} });
 const flush = async () => { await new Promise(r=>setImmediate(r)); await vue.nextTick(); };
+
+test('H2 statistics render unavailable counters and preserve measured zero',async t=>{
+  const {state,props}=mount(t);await flush();
+  const statistics={status:'Estimated',reason:null,is_sample:false,table_bytes:null,index_bytes:null,dead_tuples:null,index_scans:0};
+  state.previewJob.value={status:'SUCCESS',result:{plan:{tables:[{schema:'public',name:'items',rows:6,existing:1,target:6,additional:5,protected:false,statistics}],issues:[],warnings:[],additional_rows:5}}};
+  const file=path.join(__dirname,'../src/modules/contrack_environments/DataSamplesPanel.vue');
+  const parsed=parse(fs.readFileSync(file,'utf8'),{filename:file});
+  const compiled=require('@vue/compiler-sfc').compileTemplate({source:parsed.descriptor.template.content,filename:file,id:'h2-statistics'});
+  assert.deepEqual(compiled.errors,[]);
+  const code=ts.transpileModule(compiled.code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText;
+  const mod={exports:{}};
+  new Function('require','module','exports',code)(require,mod,mod.exports);
+  const app=vue.createSSRApp({props:['environment','busy'],setup:()=>({...state}),render:mod.exports.render},props);
+  const html=await require('@vue/server-renderer').renderToString(app);
+  assert.match(html,/Table: Not available bytes; indexes: Not available bytes/);
+  assert.match(html,/Dead tuples: Not available; index scans: 0/);
+});
 const importJson = (state, rows=204) => state.importFile({target:{files:[{
   name:'input.json',size:200,text:async()=>JSON.stringify({format_version:1,name:'Input data',schema_version:'5.2.0',
     tables:[{schema:'public',name:'ai_booking_training',rows}]})}],value:'input.json'}});

@@ -131,6 +131,18 @@ class Bridge:
 
 
 class ProfileTests(unittest.TestCase):
+    def test_unmeasured_statistics_counters_remain_null_but_invalid_values_are_rejected(self):
+        p = csv_profile(CSV_DATA, 'Customer DB', '5.2.0')
+        counters = ('table_bytes', 'index_bytes', 'dead_tuples', 'index_scans')
+        p['tables'][0]['statistics'].update(dict.fromkeys(counters))
+        self.assertEqual(validate_profile(p), p)
+        self.assertEqual(make_plan(p, metadata(), 100, 1)['tables'][0]['statistics'], p['tables'][0]['statistics'])
+        for value in (True, -1, 1.5, '0', 9223372036854775808):
+            invalid = copy.deepcopy(p)
+            invalid['tables'][0]['statistics']['table_bytes'] = value
+            with self.subTest(value=value), self.assertRaises(ProfileError):
+                validate_profile(invalid)
+
     def test_csv_example_preserves_statistics_and_false_rows_are_generation_targets(self):
         path = Path(__file__).resolve().parents[2] / 'deploy/contrack-environments/data-sample-statistics.example.csv'
         p = csv_profile('\ufeff' + path.read_text(encoding='utf-8').replace('\n', '\r\n'), 'Customer DB', '5.2.0')
@@ -467,6 +479,35 @@ class SampleWorkflowTests(EnvironmentTestCase):
         imported = self.s.import_zip(zip_bytes(content=known), 'Collection', '5.2.2', 'user')
         self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.2')
         self.assertNotIn('source_model', self.s.import_zip(zip_bytes(), 'Collection', '5.2.0', 'user')['profile'])
+
+    def test_h2_zip_import_build_validate_activate_preserves_unknown_counters_and_live_source(self):
+        from test_contrack_customer_profile import h2_members, zip_bytes
+        imported = self.s.import_zip(zip_bytes(h2_members()), 'H2 collection', None, 'demo-user')
+        self.assertEqual(imported['collection']['source_database'], 'H2')
+        self.assertEqual(self.s.overview()['switch_profile']['imported']['id'], imported['id'])
+        self.assertIsNone(SampleService(self.settings, self.s.runner).profile(imported['id'])['profile']['tables'][0]['statistics']['index_bytes'])
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['result']['plan']['issues'], [])
+        self.assertIsNone(preview['result']['plan']['tables'][0]['statistics']['table_bytes'])
+        build = self.action('build', {'preview_id': preview['run_id']})
+        self.assertEqual(build['status'], 'SUCCESS', build)
+        self.assertEqual(self.s.runtime.get_current_environment()['database'], 'ct_source')
+        self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
+        self.assertEqual(self.action('validate', {'dataset_id': build['run_id']})['status'], 'SUCCESS')
+        self.assertEqual(self.action('activate', {'dataset_id': build['run_id']})['status'], 'SUCCESS')
+        current = self.s.runtime.get_current_environment()
+        self.assertEqual([t['count'] for t in self.host.databases[current['database']]], [3, 6])
+
+    def test_h2_zip_staged_for_war_attaches_selected_contrack_model_after_identifier_mapping(self):
+        from test_contrack_customer_profile import H2_DATA, h2_members, zip_bytes
+        (self.settings.path('current') / 'version.yaml').unlink()
+        content = H2_DATA.replace('ITEMS,', 'ATTRIBUTE,')
+        for version in ('5.2.0', '5.2.1', '5.2.2'):
+            with self.subTest(version=version):
+                imported = self.s.import_zip(zip_bytes(h2_members(content)), 'H2', version, 'demo-user')
+                self.assertEqual(imported['profile']['source_model']['id'], 'contrack-' + version)
+                self.assertEqual(imported['profile']['tables'][0]['name'], 'attribute')
+                self.assertEqual(imported['collection']['source_database'], 'H2')
 
     def test_switch_link_is_recovered_only_for_running_matching_environment(self):
         from test_contrack_customer_profile import zip_bytes

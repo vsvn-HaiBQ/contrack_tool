@@ -1,6 +1,6 @@
 import { http } from "../../shared/http";
 
-export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
+export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number | null; index_bytes: number | null; dead_tuples: number | null; index_scans: number | null };
 export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics; recipe_override?: boolean; original_rows?: number | null };
 export type ParentSeedTarget = { table: string; existing: number; target: number; measurement_status: string | null; can_set_target?: boolean; suggested_rows?: number; required_by: string[] };
 export type SampleDiagnostics = { schema_version: string; source_model_id: string | null; physical_foreign_keys: number; sampling_references: number; missing_tables: string[]; unseeded_tables: Array<{ table: string; columns: string[] }>; required_seed_tables?: ParentSeedTarget[]; configured_parent_targets?: ParentSeedTarget[] };
@@ -16,7 +16,7 @@ export type SampleDataset = {
   source: { signature: string; database: string; schema_version: string; war: string; run_id: string };
   plan: { profile: { name: string; schema_version: string } }; created_at: string; published_baseline_id?: string;
 };
-export type CustomerCollection = { name: string; format_version: string; sha256: string; created_utc: string; table_count: number; measured_table_count: number; unavailable_table_count: number; requested_rows: number; warnings: string[]; metrics: Record<string, Array<{ metric: string; value: string | null; unit: string; status: string }>> };
+export type CustomerCollection = { name: string; source_database?: "H2" | "PostgreSQL"; format_version: string; sha256: string; created_utc: string; table_count: number; measured_table_count: number; unavailable_table_count: number; requested_rows: number; warnings: string[]; metrics: Record<string, Array<{ metric: string; value: string | null; unit: string; status: string }>> };
 export type SampleProfile = { id: string; profile: { name: string; schema_version: string; tables?: unknown[]; source_model?: { id: string } }; imported_at: string; table_count?: number; collection?: CustomerCollection };
 export type SamplesOverview = { enabled: boolean; ready: boolean; busy?: boolean; profiles: SampleProfile[]; datasets: SampleDataset[]; jobs: SampleJob[]; switch_profile?: { run_id: string; imported?: SampleProfile; error?: string } | null };
 const base = "/contrack-environments/data-samples";

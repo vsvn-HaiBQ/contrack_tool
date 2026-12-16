@@ -54,8 +54,8 @@ def validate_statistics(value):
     if value['reason'] is not None and (not isinstance(value['reason'], str) or len(value['reason']) > 500 or
                                       any(ord(c) < 32 for c in value['reason'])):
         raise ProfileError('reason must be empty or text of at most 500 characters without control characters.')
-    if any(type(value[k]) is not int or not 0 <= value[k] <= 9_223_372_036_854_775_807 for k in STAT_COUNTERS):
-        raise ProfileError('Statistics counters must be nonnegative 64-bit integers.')
+    if any(value[k] is not None and (type(value[k]) is not int or not 0 <= value[k] <= 9_223_372_036_854_775_807) for k in STAT_COUNTERS):
+        raise ProfileError('Statistics counters must be nonnegative 64-bit integers or null when not measured.')
     return dict(value)
 
 

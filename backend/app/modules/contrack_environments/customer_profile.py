@@ -10,12 +10,13 @@ import csv
 import hashlib
 import io
 import json
+import re
 import stat
 import zipfile
 import zlib
 from pathlib import PurePosixPath
 
-from .sample_profile import CSV_COLUMNS, ProfileError, canonical, csv_profile
+from .sample_profile import CSV_COLUMNS, STAT_COUNTERS, ProfileError, canonical, csv_profile, validate_profile
 from .source_model import BUILTIN_MODELS
 
 MAX_ZIP_BYTES = 5_000_000
@@ -27,6 +28,8 @@ METRICS = {
     'database_environment': ('postgresql_version', 'encoding', 'collation', 'ctype', 'timezone', 'database_size'),
     'database_configuration': ('autovacuum', 'autovacuum_analyze_threshold', 'autovacuum_max_workers',
                                'checkpoint_timeout', 'effective_cache_size', 'max_connections'),
+    'h2_environment': ('h2_version', 'connection_mode', 'read_only'),
+    'h2_configuration': ('database_mode', 'cache_size', 'max_memory_rows', 'lock_timeout'),
     'server': ('os_distribution', 'os_version', 'architecture', 'cpu_family', 'logical_cores', 'memory_total',
                'memory_available', 'swap_total', 'storage_capacity', 'storage_available', 'filesystem_type',
                'disk_type', 'network_latency'),
@@ -103,12 +106,74 @@ def _read_members(content):
         raise ProfileError('Customer ZIP is corrupt or uses an unsupported format.') from exc
 
 
+H2_COLUMNS = CSV_COLUMNS[:6]
+
+
+def _h2_profile(content, name, schema_version):
+    """Adapt H2 measurements to the PostgreSQL baseline without inventing PG counters.
+
+    Default H2 identifiers are uppercase. Fold those to PostgreSQL's default lowercase;
+    preserve mixed-case identifiers so Preview can check them against the real catalog.
+    """
+    if len(content.encode('utf-8')) > 1_000_000:
+        raise ProfileError('H2 CSV must be UTF-8 text of at most 1 MB.')
+    reader = csv.reader(io.StringIO(content.removeprefix('\ufeff'), newline=''), strict=True)
+    tables, seen = [], set()
+    try:
+        headers = [h.strip() for h in next(reader, [])]
+        if len(headers) != len(H2_COLUMNS) or set(headers) != set(H2_COLUMNS):
+            raise ProfileError('H2 CSV headers must be: ' + ','.join(H2_COLUMNS))
+        for values in reader:
+            if not values:
+                continue
+            try:
+                if len(values) != len(headers):
+                    raise ProfileError('Expected exactly 6 columns; quote values containing commas.')
+                row = dict(zip(headers, (v.strip() for v in values)))
+                status = {'estimated': 'Estimated', 'exact': 'Exact', 'unavailable': 'Unavailable'}.get(row['status'].lower(), row['status'])
+                count = row['estimated_rows']
+                if status == 'Unavailable' and count.lower() in ('', 'none', 'null', 'n/a'):
+                    count = None
+                elif not re.fullmatch(r'[0-9]{1,19}', count):
+                    raise ProfileError('estimated_rows must be a nonnegative integer, without separators or decimals.')
+                else:
+                    count = int(count)
+                if row['is_sample'].lower() not in ('true', 'false'):
+                    raise ProfileError('is_sample must be TRUE or FALSE.')
+                schema, table_name = (row[k].lower() if row[k].isupper() else row[k] for k in ('schema', 'table'))
+                table = {'schema': schema, 'name': table_name, 'rows': None if status == 'Unavailable' else count,
+                         'protected': status == 'Unavailable', 'statistics': {
+                             'status': status, 'reason': None if row['reason'].lower() in ('', 'none', 'null') else row['reason'],
+                             'is_sample': row['is_sample'].lower() == 'true', **dict.fromkeys(STAT_COUNTERS)}}
+                validate_profile({'format_version': 1, 'name': name, 'schema_version': schema_version, 'tables': [table]})
+                if (schema, table_name) in seen:
+                    raise ProfileError('Duplicate schema/table measurement after H2 identifier mapping.')
+                seen.add((schema, table_name))
+                tables.append(table)
+                if len(tables) > 500:
+                    raise ProfileError('Supply between 1 and 500 tables.')
+            except ProfileError as exc:
+                raise ProfileError(f'CSV row {reader.line_num}: {exc}') from exc
+    except csv.Error as exc:
+        raise ProfileError(f'CSV row {reader.line_num}: malformed CSV quoting.') from exc
+    return validate_profile({'format_version': 1, 'name': name, 'schema_version': schema_version, 'tables': tables})
+
+
 def collection_profile(content, name, schema_version):
     members = _read_members(content)
-    required = ('manifest.json', 'profile.json', 'database/table_profile.csv')
-    if any(path not in members for path in required):
-        raise ProfileError('Customer ZIP requires manifest.json, profile.json and database/table_profile.csv at its root.')
-    manifest, document = (_json(members[path], path) for path in required[:2])
+    candidates = {'table_profile': 'database/table_profile.csv', 'h2_table_profile': 'database/h2_table_profile.csv'}
+    present = [key for key, path in candidates.items() if path in members]
+    if any(path not in members for path in ('manifest.json', 'profile.json')) or not present:
+        raise ProfileError('Customer ZIP requires manifest.json and profile.json at its root, plus '
+                           'database/table_profile.csv (PostgreSQL) or database/h2_table_profile.csv (H2).')
+    if len(present) != 1:
+        raise ProfileError('Customer ZIP must contain exactly one database table profile: PostgreSQL or H2, not both.')
+    section_id = present[0]
+    csv_path = candidates[section_id]
+    is_h2 = section_id == 'h2_table_profile'
+    parser = _h2_profile if is_h2 else csv_profile
+    columns = H2_COLUMNS if is_h2 else CSV_COLUMNS
+    manifest, document = (_json(members[path], path) for path in ('manifest.json', 'profile.json'))
     for label, value in (('manifest.json', manifest), ('profile.json', document)):
         if value.get('schemaVersion') != '1.0' or type(value.get('isSample')) is not bool:
             raise ProfileError(f'ZIP {label}: supported collection schemaVersion is 1.0; isSample must be boolean.')
@@ -124,28 +189,30 @@ def collection_profile(content, name, schema_version):
                 or len(section['rows']) > 1000):
             raise ProfileError('ZIP profile.json contains invalid or duplicate sections.')
         indexed[section['id']] = section
-    table_section = indexed.get('table_profile')
+    if any(key in indexed for key in candidates if key != section_id):
+        raise ProfileError('ZIP profile.json contains a conflicting database table profile section.')
+    table_section = indexed.get(section_id)
     if not table_section or table_section.get('status') not in ('Estimated', 'Exact', 'Collected'):
-        raise ProfileError('ZIP table_profile was not collected successfully.')
+        raise ProfileError(f'ZIP {section_id} was not collected successfully.')
     try:
-        profile = csv_profile(members[required[2]].decode('utf-8-sig'), name, schema_version)
+        profile = parser(members[csv_path].decode('utf-8-sig'), name, schema_version)
     except UnicodeError as exc:
-        raise ProfileError('ZIP database/table_profile.csv must be UTF-8.') from exc
+        raise ProfileError(f'ZIP {csv_path} must be UTF-8.') from exc
     # The package repeats its measurements in JSON and CSV. Reject ambiguity rather than silently
     # choosing one source. Unavailable counts are normalized identically by the existing CSV parser.
     stream = io.StringIO(newline='')
     writer = csv.writer(stream)
-    writer.writerow(CSV_COLUMNS)
+    writer.writerow(columns)
     for row in table_section['rows']:
         if not isinstance(row, dict) or not isinstance(row.get('fields'), dict):
-            raise ProfileError('ZIP table_profile contains an invalid table row.')
+            raise ProfileError(f'ZIP {section_id} contains an invalid table row.')
         fields = row['fields']
         writer.writerow([row.get('status', ''), row.get('reason', ''), str(document['isSample']).lower(),
-                         *[fields.get(key, '') for key in CSV_COLUMNS[3:]]])
-    repeated = csv_profile(stream.getvalue(), name, schema_version)
+                         *[fields.get(key, '') for key in columns[3:]]])
+    repeated = parser(stream.getvalue(), name, schema_version)
     order = lambda p: sorted(p['tables'], key=lambda t: (t['schema'], t['name']))
     if canonical(order(profile)) != canonical(order(repeated)):
-        raise ProfileError('ZIP table measurements disagree between profile.json and database/table_profile.csv.')
+        raise ProfileError(f'ZIP table measurements disagree between profile.json and {csv_path}.')
     # Preserve baseline credentials, lookup data and larger baseline tables. Never delete rows to
     # imitate an estimate. Existing generator/Preview still enforce catalog and relationship checks.
     profile['target_mode'] = 'minimum'
@@ -167,15 +234,22 @@ def collection_profile(content, name, schema_version):
         'Row counts are targets; missing measurements retain baseline rows. Larger baseline tables are retained.',
         'The selected sampling model can protect or exclude measured tables. Preview reports actual targets and exclusions; the imported row total is not the final generated total.',
         'Index sizes and scan counters do not define indexes or value distributions. Baseline indexes are retained.',
-        'Server, PostgreSQL tuning and repository statistics are reference information; host settings and repository files are not recreated.',
+        'Server, database tuning and repository statistics are reference information; host settings and repository files are not recreated.',
         'Client access uses baseline users, roles and application configuration. Validate and Activate must pass; client login and feature smoke tests remain required.',
     ]
+    if is_h2:
+        warnings.extend([
+            'H2 row targets are applied to the selected PostgreSQL baseline; this does not create an H2 database or migrate H2 row contents.',
+            'Uppercase H2 schema/table names are mapped to lowercase PostgreSQL names; mixed-case names are preserved and checked by Preview.',
+            'H2 does not supply PostgreSQL table/index sizes, dead tuples or index scans in this export; these measurements remain unavailable, not zero.',
+        ])
     if schema_version not in BUILTIN_MODELS:
         warnings.append('No bundled ConTrack relationship model for this schema version; generation uses actual database constraints and baseline seed rows.')
     if manifest.get('reviewedByOperator') is not True:
         warnings.append('The export does not record an operator review acknowledgement.')
     return profile, {
         'format': 'contrack-production-profile', 'format_version': '1.0',
+        'source_database': 'H2' if is_h2 else 'PostgreSQL',
         'sha256': hashlib.sha256(content).hexdigest(), 'name': name,
         'created_utc': _text(document.get('createdUtc', ''), 'createdUtc', 60),
         'is_sample': document['isSample'], 'reviewed_by_operator': manifest.get('reviewedByOperator') is True,

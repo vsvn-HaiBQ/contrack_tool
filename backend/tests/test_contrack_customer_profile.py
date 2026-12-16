@@ -11,11 +11,32 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.modules.contrack_environments.customer_profile import collection_profile
-from app.modules.contrack_environments.sample_profile import CSV_COLUMNS, ProfileError
+from app.modules.contrack_environments.sample_profile import CSV_COLUMNS, STAT_COUNTERS, ProfileError, validate_profile
 
 
 HEADER = ','.join(CSV_COLUMNS) + '\n'
 DATA = HEADER + 'Estimated,None,false,public,items,6,8192,32768,0,0\nExact,None,false,public,projects,3,8192,49152,0,0\n'
+H2_DATA = ','.join(CSV_COLUMNS[:6]) + '\nEstimated,None,false,PUBLIC,ITEMS,6\nExact,None,false,PUBLIC,PROJECTS,3\n'
+
+
+def h2_members(content=H2_DATA):
+    members = collection_members()
+    members.pop('database/table_profile.csv')
+    members['database/h2_table_profile.csv'] = content
+    rows = list(csv.DictReader(io.StringIO(content)))
+    document = json.loads(members['profile.json'])
+    document['sections'] = [
+        {'id': 'h2_table_profile', 'status': 'Estimated', 'rows': [
+            {'status': r['status'], 'reason': r['reason'],
+             'fields': {k: r[k] for k in CSV_COLUMNS[3:6]}} for r in rows]},
+        {'id': 'h2_environment', 'status': 'Collected', 'rows': [
+            {'status': 'Collected', 'fields': {'metric': 'h2_version', 'value': '1.4.199', 'unit': ''}}]},
+        {'id': 'h2_configuration', 'status': 'Collected', 'rows': [
+            {'status': 'Unavailable', 'fields': {'metric': 'cache_size', 'value': None, 'unit': 'kB'}},
+            {'status': 'Collected', 'fields': {'metric': 'password', 'value': 'DO_NOT_STORE', 'unit': ''}}]},
+    ]
+    members['profile.json'] = json.dumps(document)
+    return members
 
 
 def collection_members(content=DATA):
@@ -45,6 +66,78 @@ def zip_bytes(members=None, content=DATA):
 
 
 class CustomerProfileTests(unittest.TestCase):
+    def test_h2_six_column_export_maps_names_without_inventing_postgresql_statistics(self):
+        profile, report = collection_profile(zip_bytes(h2_members()), 'H2 collection', '5.2.0')
+        self.assertEqual([(t['schema'], t['name'], t['rows']) for t in profile['tables']],
+                         [('public', 'items', 6), ('public', 'projects', 3)])
+        self.assertEqual(profile, validate_profile(profile))
+        self.assertEqual(profile['target_mode'], 'minimum')
+        self.assertTrue(all(t['statistics'][k] is None for t in profile['tables'] for k in STAT_COUNTERS))
+        self.assertEqual(report['requested_rows'], 9)
+        self.assertEqual(report['source_database'], 'H2')
+        self.assertEqual(report['metrics']['h2_environment'][0]['value'], '1.4.199')
+        self.assertIsNone(report['metrics']['h2_configuration'][0]['value'])
+        self.assertNotIn('DO_NOT_STORE', json.dumps(report))
+        self.assertTrue(any('does not create an H2' in w for w in report['warnings']))
+
+    def test_h2_unknown_count_retains_baseline_and_zero_is_still_a_measurement(self):
+        data = H2_DATA + 'Unavailable,MetadataOnly,false,PUBLIC,UNKNOWN,\nEstimated,None,false,PUBLIC,EMPTY,0\n'
+        profile, report = collection_profile(zip_bytes(h2_members(data)), 'H2', '5.2.1')
+        self.assertIsNone(profile['tables'][2]['rows'])
+        self.assertTrue(profile['tables'][2]['protected'])
+        self.assertEqual(profile['tables'][3]['rows'], 0)
+        self.assertFalse(profile['tables'][3]['protected'])
+        self.assertEqual(report['unavailable_table_count'], 1)
+        self.assertEqual(report['measured_table_count'], 3)
+
+    def test_h2_bom_quoted_crcrlf_export_and_reordered_json_are_accepted(self):
+        members = h2_members()
+        document = json.loads(members['profile.json'])
+        document['sections'][0]['rows'].reverse()
+        members['profile.json'] = '\ufeff' + json.dumps(document)
+        rows = list(csv.reader(io.StringIO(H2_DATA)))
+        stream = io.StringIO(newline='')
+        writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator='\r\r\n')
+        writer.writerows(rows)
+        members['database/h2_table_profile.csv'] = '\ufeff' + stream.getvalue()
+        self.assertEqual(collection_profile(zip_bytes(members), 'H2', '5.2.0')[1]['requested_rows'], 9)
+
+    def test_h2_invalid_counts_identifiers_duplicates_and_quoting_keep_row_number(self):
+        for data in [H2_DATA.replace('ITEMS,6', 'ITEMS,-1'), H2_DATA.replace('ITEMS,6', 'ITEMS,1.5'),
+                     H2_DATA.replace('ITEMS,6', 'ITEMS,'), H2_DATA.replace('ITEMS,6', 'ITEMS,1000000001'),
+                     H2_DATA.replace('false,PUBLIC,ITEMS', 'maybe,PUBLIC,ITEMS'),
+                     H2_DATA.replace('PUBLIC,ITEMS', 'INFORMATION_SCHEMA,ITEMS'),
+                     H2_DATA + 'Estimated,None,false,public,items,2\n',
+                     H2_DATA + 'Estimated,"unterminated']:
+            members = h2_members()
+            members['database/h2_table_profile.csv'] = data
+            with self.subTest(data=data), self.assertRaisesRegex(ProfileError, 'CSV row'):
+                collection_profile(zip_bytes(members), 'H2', '5.2.0')
+
+    def test_h2_preserves_mixed_case_and_detects_csv_json_disagreement(self):
+        members = h2_members(H2_DATA.replace('ITEMS', 'MixedCase'))
+        profile, _ = collection_profile(zip_bytes(members), 'H2', '5.2.0')
+        self.assertEqual(profile['tables'][0]['name'], 'MixedCase')
+        document = json.loads(members['profile.json'])
+        document['sections'][0]['rows'][0]['fields']['estimated_rows'] = '7'
+        members['profile.json'] = json.dumps(document)
+        with self.assertRaisesRegex(ProfileError, 'disagree.*h2_table_profile.csv'):
+            collection_profile(zip_bytes(members), 'H2', '5.2.0')
+
+    def test_ambiguous_database_exports_and_mismatched_sections_are_rejected(self):
+        members = h2_members()
+        with self.assertRaisesRegex(ProfileError, 'exactly one'):
+            collection_profile(zip_bytes({**members, 'database/table_profile.csv': DATA}), 'H2', '5.2.0')
+        document = json.loads(members['profile.json'])
+        document['sections'].append({'id': 'table_profile', 'rows': []})
+        members['profile.json'] = json.dumps(document)
+        with self.assertRaisesRegex(ProfileError, 'conflicting'):
+            collection_profile(zip_bytes(members), 'H2', '5.2.0')
+        members = h2_members()
+        members['profile.json'] = collection_members()['profile.json']
+        with self.assertRaisesRegex(ProfileError, 'conflicting'):
+            collection_profile(zip_bytes(members), 'H2', '5.2.0')
+
     def test_tool_exposes_zip_input_and_switch_but_does_not_expose_customer_collection_endpoints(self):
         from app.modules.contrack_environments.router import router
         app = FastAPI()

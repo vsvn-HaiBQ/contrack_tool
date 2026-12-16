@@ -2,6 +2,8 @@
 
 Tool nhận trực tiếp `ConTrack_Production_Profile.zip`. Có thể nhập khi chọn version để switch, hoặc tại Data samples sau khi switch thành công.
 
+Hỗ trợ cả ZIP PostgreSQL (`database/table_profile.csv`, 10 cột) và ZIP H2 (`database/h2_table_profile.csv`, 6 cột). Xem [nhập thống kê H2 để tạo sample trên PostgreSQL](contrack-h2-profile-import-vi.md). Không cần sửa ZIP; DB sample đích vẫn là PostgreSQL theo baseline đã chọn.
+
 Thu thập Server/Database/Repository thực hiện tại **tool khác**. Tool này chỉ nhận ZIP đầu ra để tạo DB sample và triển khai ConTrack; giao diện/API thu thập trực tiếp không nằm trong luồng này. Mục **Build sample database** nằm ngay sau phần Switch Version trên màn hình chính. CSV/JSON được giữ trong lựa chọn nâng cao.
 
 ## Thao tác trên giao diện
@@ -23,9 +25,9 @@ Nếu server đã switch xong, bỏ qua bước 1–4 và nhập ZIP tại **Bui
 | Thành phần | Cách xử lý |
 |---|---|
 | `manifest.json` | Xác định định dạng collection; hỗ trợ `schemaVersion: "1.0"`. |
-| `profile.json` | Đọc `table_profile` và các metric đã biết. So sánh thống kê bảng với CSV, báo lỗi nếu khác nhau. |
-| `database/table_profile.csv` | Chuyển số record và thống kê sang profile sinh dữ liệu. Giữ thông báo lỗi kèm số dòng CSV. |
-| DB environment/configuration | Hiển thị PostgreSQL version, encoding/collation/timezone và tuning để đối chiếu; không tự sửa PostgreSQL demo. |
+| `profile.json` | Đọc `table_profile` (PostgreSQL) hoặc `h2_table_profile` (H2) và các metric đã biết. So sánh thống kê bảng với CSV, báo lỗi nếu khác nhau. |
+| `database/table_profile.csv` hoặc `database/h2_table_profile.csv` | Chuyển số record và thống kê có sẵn sang profile sinh dữ liệu. Giữ thông báo lỗi kèm số dòng CSV. |
+| DB environment/configuration | Hiển thị version/cấu hình PostgreSQL hoặc H2 để đối chiếu; không tự sửa PostgreSQL demo. |
 | Server/runtime | Hiển thị cấu hình máy, Java/Tomcat/JVM thu thập được; không thay tài nguyên/cấu hình host. |
 | SVN/GitHub/branch statistics | Hiển thị để đối chiếu; không tạo repository, revision, commit hoặc file thật. |
 | File hướng dẫn, SQL, lệnh trong ZIP | Không thực thi. Không giải nén ra filesystem. |
