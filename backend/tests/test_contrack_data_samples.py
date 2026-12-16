@@ -479,6 +479,44 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.assertEqual([t['count'] for t in self.host.databases[current['database']]], [3, 6])
         self.assertIn('SECRET', self.jdbc.read_text())
 
+    def test_build_fills_missing_filenames_in_clone_even_when_no_additional_rows_are_needed(self):
+        f = metadata_table('file', count=2)
+        names = ['project_id', 'branch_uuid', 'file_uuid', 'repository_uuid', 'repository_path']
+        f['columns'] = [{'name': name, 'type': 'text', 'sql_type': 'text', 'nullable': name == 'repository_path',
+                         'identity': False, 'generated': False, 'default': None} for name in names]
+        f['pk'] = names[:3]
+        self.host.databases['ct_source'] = [f]
+        paths, writes = {'ct_source': 0}, []
+        original_pg = self.host.pg_command
+        def pg(tool, args, **kwargs):
+            if tool == 'psql':
+                query = next(a.split('=', 1)[1] for a in args if a.startswith('--command='))
+                database = next(a.split('=', 1)[1] for a in args if a.startswith('--dbname='))
+                if query.startswith('SELECT count(*)') and 'WHERE "repository_path"' in query:
+                    return str(paths.get(database, 0))
+                if query.startswith('UPDATE "public"."file"'):
+                    self.assertNotEqual(database, 'ct_source')
+                    writes.append((database, query))
+                    paths[database] = self.host.databases[database][0]['count']
+                    return ''
+            return original_pg(tool, args, **kwargs)
+        with patch.object(self.host, 'pg_command', side_effect=pg):
+            imported = self.s.import_profile({'format_version': 1, 'name': 'Filename backfill', 'schema_version': '5.2.0',
+                'tables': [{'schema': 'public', 'name': 'file', 'rows': 2}]}, 'user')
+            preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+            self.assertEqual(preview['result']['plan']['issues'], [])
+            self.assertEqual(preview['result']['plan']['additional_rows'], 0)
+            self.assertEqual(preview['result']['plan']['tables'][0]['filename_backfill'], 2)
+            build = self.action('build', {'preview_id': preview['run_id']})
+            self.assertEqual(build['status'], 'SUCCESS', build)
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(writes[0][0], build['working_database'])
+            self.assertEqual(paths['ct_source'], 0)
+            self.assertEqual(paths[build['working_database']], 2)
+            self.assertEqual(self.s.runtime.get_current_environment(), self.original)
+            validate = self.action('validate', {'dataset_id': build['run_id']})
+            self.assertEqual(validate['status'], 'SUCCESS', validate)
+
     def test_zip_can_be_staged_before_first_switch_and_attaches_model_for_selected_schema_only(self):
         from test_contrack_customer_profile import zip_bytes
         (self.settings.path('current') / 'version.yaml').unlink()

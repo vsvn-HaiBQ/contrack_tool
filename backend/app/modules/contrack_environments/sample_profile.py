@@ -340,7 +340,21 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
         if "index_count" in entry and entry["index_count"] != len(table["indexes"]) and not entry["indexes"]:
             warnings.append(key + ": index count is observational; supply definitions to add indexes. Existing indexes are retained.")
         if table.get('source_model_required_paths') and table.get('file_path_seed_rows', table['count']) < table['count']:
-            issues.append(key + '.repository_path: baseline contains null/blank file paths. Correct the baseline using real repository files before building; existing rows will not be overwritten.')
+            if table.get('source_model_filename_fallback'):
+                warnings.append(key + '.repository_path: null/blank baseline paths will receive single-level sample filenames in the cloned DB; source rows and existing paths are retained.')
+                item['filename_backfill'] = table['count'] - table['file_path_seed_rows']
+            else:
+                issues.append(key + '.repository_path: protected baseline contains null/blank file paths; supply valid paths or remove explicit protection to allow sample filenames.')
+        if table.get('source_model_filename_fallback'):
+            path = columns['repository_path']
+            size = re.search(r'\((\d+)\)', path['sql_type'])
+            if size and int(size[1]) < 43:
+                issues.append(key + '.repository_path: sample filenames require a text column of at least 43 characters.')
+        if item.get('filename_backfill'):
+            if table.get('kind') != 'r' or table.get('partition') or table.get('rls'):
+                issues.append(key + ': filename backfill into partitions, partitioned tables or RLS tables is not supported.')
+            if table.get('triggers'):
+                issues.append(key + ': filename backfill with user triggers requires a reviewed generator.')
         if not additional:
             continue
         for path in table.get('source_model_required_paths', []):
@@ -349,7 +363,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
                                   (rule['kind'] == 'choice' and all(isinstance(v, str) and v.strip() for v in rule['values']))))
             if rule and not reviewed:
                 issues.append(key + '.' + path + ': use a reviewed nonempty constant/choice of real repository file paths; synthetic path rules are not supported.')
-            elif not reviewed and (not table['count'] or table.get('file_path_seed_rows') == 0):
+            elif not reviewed and not table.get('source_model_filename_fallback') and (not table['count'] or table.get('file_path_seed_rows') == 0):
                 issues.append(key + '.' + path + ': register a real sample file in the source ConTrack environment, or supply a reviewed real path rule, before Build. No repository file path will be invented.')
         if table.get("kind") != "r" or table.get("partition") or table.get("rls"):
             issues.append(key + ": generation into partitions, partitioned tables or RLS tables is not supported in version 1.")
@@ -370,7 +384,8 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
             if col["name"] in fk_columns or col.get("generated"):
                 continue
             unique = col['name'] in spec['generated_columns']
-            if not table["count"] and not col.get("default") and not col.get("nullable") and col["name"] not in entry["columns"] and col['name'] not in item['auto_columns'] and not unique and col['type'] not in TEMPORAL_TYPES:
+            filename = table.get('source_model_filename_fallback') and col['name'] == 'repository_path'
+            if not table["count"] and not col.get("default") and not col.get("nullable") and col["name"] not in entry["columns"] and col['name'] not in item['auto_columns'] and not unique and not filename and col['type'] not in TEMPORAL_TYPES:
                 missing_columns.append(col['name'])
                 issues.append(key + "." + col["name"] + ": empty table needs a baseline seed row, column rule or schema default; reference/business values are not guessed.")
         if missing_columns:

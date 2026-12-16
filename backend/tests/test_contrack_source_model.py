@@ -44,7 +44,7 @@ class SourceModelTests(unittest.TestCase):
         self.assertIn('branch_in_repository_uuid', spec['generated_columns'])
         self.assertEqual(bir, before)
 
-    def test_nullable_file_path_requires_real_seed_or_reviewed_static_rule(self):
+    def test_file_paths_allow_sample_filename_backfill_and_keep_explicit_protection(self):
         keys = ['project_id', 'branch_uuid', 'file_uuid']
         f = table('file', keys, [*keys, 'repository_uuid', 'repository_path'])
         f['columns'][-1]['nullable'] = True
@@ -52,19 +52,37 @@ class SourceModelTests(unittest.TestCase):
         repo = table('repository_setting', ['project_id', 'repository_uuid'], ['project_id', 'repository_uuid'], 1)
         p = profile([{'schema': 'public', 'name': 'file', 'rows': 4}])
         raw = [root(), branch, repo, f]
-        self.assertTrue(any('register a real sample file' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
         p['tables'][0]['columns']['repository_path'] = {'kind': 'constant', 'value': 'actual/project.xlsx'}
         self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
         p['tables'][0]['columns']['repository_path'] = {'kind': 'text', 'prefix': 'fake/'}
         self.assertTrue(any('reviewed nonempty constant/choice' in s for s in make_plan(p, raw, 100, 1)['issues']))
         p['tables'][0]['columns'] = {}
         f['count'], f['file_path_seed_rows'] = 2, 1
-        self.assertTrue(any('baseline contains null/blank' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [])
+        self.assertEqual(plan['tables'][0]['filename_backfill'], 1)
+        self.assertTrue(any('single-level sample filenames' in s for s in plan['warnings']))
         f['file_path_seed_rows'] = 2
         self.assertEqual(make_plan(p, raw, 100, 1)['issues'], [])
+        f['file_path_seed_rows'], f['triggers'] = 0, 1
+        p['tables'][0]['rows'] = f['count']
+        self.assertTrue(any('filename backfill with user triggers' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        f['triggers'], f['rls'] = 0, True
+        self.assertTrue(any('filename backfill into partitions' in s for s in make_plan(p, raw, 100, 1)['issues']))
+        f['rls'] = False
         f['count'], f['file_path_seed_rows'] = 4, 3
         p['tables'][0]['protected'] = True
         self.assertTrue(any('baseline contains null/blank' in s for s in make_plan(p, raw, 100, 1)['issues']))
+
+    def test_filename_fallback_checks_live_column_size_and_does_not_change_input(self):
+        keys = ['project_id', 'branch_uuid', 'file_uuid']
+        f = table('file', keys, [*keys, 'repository_path'])
+        f['columns'][-1].update(type='varchar', sql_type='character varying(20)')
+        p = profile([{'schema': 'public', 'name': 'file', 'rows': 2}])
+        before = copy.deepcopy(f)
+        self.assertTrue(any('at least 43 characters' in s for s in make_plan(p, [root(), f], 100, 1)['issues']))
+        self.assertEqual(f, before)
 
     def test_empty_zero_target_does_not_require_a_generation_key_but_growth_still_does(self):
         keys = ['project_id', 'branch_uuid', 'client_processing_id']

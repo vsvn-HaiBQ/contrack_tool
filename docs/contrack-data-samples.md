@@ -1,6 +1,6 @@
 # Data samples after Switch Version
 
-Repository-aware samples retain real baseline file paths and enforce one repository registration per project/branch. Missing paths, duplicate registrations and exhausted branch/repository combinations block validation or generation. See [repository integrity and seed preparation](contrack-sample-repository-integrity-vi.md).
+Repository-aware samples retain existing file paths and enforce one repository registration per project/branch. Missing paths receive single-level sample filenames in the cloned DB during Build, unless file rows are explicitly protected. Duplicate registrations and exhausted branch/repository combinations still block validation or generation. See [repository integrity and filename handling](contrack-sample-repository-integrity-vi.md).
 
 When measurements omit required parent data, Preview now provides [parent target editing and recipe audit](contrack-required-parent-targets-vi.md). It creates a new generation recipe without altering customer measurements or the live DB. Backend/host helper fingerprints must match even when both advertise protocol 6.
 

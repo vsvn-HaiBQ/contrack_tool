@@ -131,7 +131,7 @@ class SampleRunner:
     def seed_query(table, spec, entry=None):
         predicates = []
         for name in table.get('source_model_required_paths', []):
-            if name not in (entry or {}).get('columns', {}):
+            if name not in (entry or {}).get('columns', {}) and not table.get('source_model_filename_fallback'):
                 predicates.append(qi(name) + ' IS NOT NULL AND btrim(' + qi(name) + ')<>\'\'')
         return ('SELECT * FROM ' + relation(table) + (' WHERE ' + ' AND '.join(predicates) if predicates else '')
                 + ' ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1')
@@ -142,6 +142,23 @@ class SampleRunner:
                      + ','.join(qi(c) for c in group) + ' HAVING count(*)>1)')
             if self.sql(database, query) == 't':
                 raise RunnerError('SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH')
+
+    @staticmethod
+    def sample_filename(value):
+        # The label is deterministic, one level, and independent of unsafe ID characters.
+        return "E'sample_'||md5((" + value + ")::text)||E'.dat'"
+
+    def fill_missing_file_names(self, database, table):
+        if not table.get('source_model_filename_fallback') or not table['count']:
+            return
+        if not DB_NAME.fullmatch(database) or not database.startswith('ct_ds_'):
+            raise RunnerError('INVALID_SAMPLE_DATASET')
+        if table.get('file_path_seed_rows', -1) >= table['count']:
+            return
+        if table.get('triggers') or table.get('kind') != 'r' or table.get('partition') or table.get('rls'):
+            raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
+        self.sql(database, 'UPDATE ' + relation(table) + ' SET "repository_path"='
+                 + self.sample_filename('"file_uuid"') + ' WHERE "repository_path" IS NULL OR btrim("repository_path")=\'\'')
 
     def dump(self, database, destination):
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -192,6 +209,14 @@ class SampleRunner:
                 return '(' + literal(rule.get('prefix', '')) + f'||{text_ordinal}::text||' + literal(rule.get('suffix', '')) + ')::' + column['sql_type']
             if kind == 'uuid':
                 return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{ordinal}::text)::uuid'
+        if name == 'repository_path' and table.get('source_model_filename_fallback'):
+            key = next(c for c in table['columns'] if c['name'] == 'file_uuid')
+            value = self.column_expression(table, key, entry, seed, maximum, has_seed, generated, ordinal)
+            fallback = self.sample_filename(value)
+            if has_seed:
+                return ('(CASE WHEN s."repository_path" IS NULL OR btrim(s."repository_path")=\'\' THEN '
+                        + fallback + ' ELSE s."repository_path" END)::' + column['sql_type'])
+            return '(' + fallback + ')::' + column['sql_type']
         unique = name in (generated if generated is not None else generation_spec(table, entry)['generated_columns'])
         if unique:
             if typ in ('int2', 'int4', 'int8'):
@@ -377,7 +402,7 @@ class SampleRunner:
             raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
         self.check_business_values(database, table)
         for name in table.get('source_model_required_paths', []):
-            if name not in entry['columns'] and table['count']:
+            if name not in entry['columns'] and table['count'] and not table.get('source_model_filename_fallback'):
                 query = 'SELECT EXISTS(SELECT 1 FROM (' + self.seed_query(table, spec, entry) + ') ds_seed)'
                 if self.sql(database, query) != 't':
                     raise RunnerError('SAMPLE_FILE_PATH_REQUIRED')
@@ -636,6 +661,10 @@ class SampleRunner:
                 generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
                 catalog = {table_key(t): t for t in generation_metadata}
                 entries = {table_key(t): t for t in plan['tables']}
+                for key, entry in entries.items():
+                    if catalog[key].get('source_model_filename_fallback') and catalog[key]['count']:
+                        log('file_names', key + ': filling missing paths with sample filenames in staging DB; existing paths are retained.')
+                        self.fill_missing_file_names(database, catalog[key])
                 for key in plan['order']:
                     log('generate', key + ': adding ' + str(entries[key]['additional']) + ' rows')
                     self.generate_table(database, catalog[key], entries[key], catalog, plan['seed'], lambda msg: log('generate', msg))
@@ -679,7 +708,7 @@ class SampleRunner:
                      'SAMPLE_PREVIEW_OUTDATED': ' Run a new Preview with the current sampling policy before Build.',
                      'SAMPLE_PARENT_EMPTY': ' No coherent parent tuples are available. Seed the required parent/lookup records or include their generation targets.',
                      'SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH': ' A repository is registered more than once in the same project/branch. Rebuild from a corrected baseline; rows were not deduplicated automatically.',
-                     'SAMPLE_FILE_PATH_REQUIRED': ' File repository_path is missing. Register a real sample file in the source ConTrack environment, confirm client access, then Preview and Build again. Repository files are not created by sampling.',
+                     'SAMPLE_FILE_PATH_REQUIRED': ' File repository_path is missing. Run a fresh Preview and Build to fill sample filenames, or supply paths for explicitly protected file rows. Repository files are not created by sampling.',
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,

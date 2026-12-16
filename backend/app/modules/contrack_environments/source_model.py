@@ -301,8 +301,13 @@ def effective_metadata(profile, raw, scale=100):
                 issues.append(table['schema'] + '.' + table['name'] + '.repository_path: live column must be a text path; reconcile this schema.')
                 continue
             table['source_model_required_paths'] = ['repository_path']
-            notes.append(table['schema'] + '.' + table['name'] + ': repository_path must come from a valid baseline file or reviewed static path rule. '
-                         'Repository file contents are not created; confirm client access to the seed file before Build.')
+            entry = entries[(table['schema'], table['name'].lower())]
+            if not entry.get('protected') and 'file_uuid' in columns:
+                table['source_model_filename_fallback'] = True
+                notes.append(table['schema'] + '.' + table['name'] + ': missing repository_path values use single-level sample_<hash>.dat filenames '
+                             'in the cloned sample DB. Existing paths and source DB rows are retained; no repository files are created.')
+            else:
+                notes.append(table['schema'] + '.' + table['name'] + ': protected file rows retain their paths; missing paths must be corrected before activation.')
     for table in metadata:
         entry = entries.get((table['schema'], table['name'].lower()))
         if not table.get('source_model_active') or table['count'] or not entry:

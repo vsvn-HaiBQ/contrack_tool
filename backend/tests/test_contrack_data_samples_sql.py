@@ -4,6 +4,7 @@ Set CT_SAMPLE_SQL_ENGINE to the installed @electric-sql/pglite package directory
 No running PostgreSQL server, customer data, Docker socket or application DB is used.
 """
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -168,6 +169,7 @@ class NativeSQLTests(unittest.TestCase):
     def test_file_seed_selection_skips_null_paths_and_rejects_missing_seed_at_runtime(self):
         _p, _raw, plan, metadata, _counts = self.repository_plan()
         f = next(t for t in metadata if t['name'] == 'file')
+        f.pop('source_model_filename_fallback', None)  # Reviewed strict path mode still rejects a missing seed.
         entry = next(t for t in plan['tables'] if t['name'] == 'file')
         bad_first = "INSERT INTO file VALUES('p1','b1','a-null','r1',NULL)"
         with tempfile.TemporaryDirectory() as directory:
@@ -182,6 +184,50 @@ class NativeSQLTests(unittest.TestCase):
             with self.assertRaises(RunnerError) as error:
                 runner.generate_table('ct_ds_no_file', f, entry, {table_key(t): t for t in metadata}, 1)
             self.assertEqual(error.exception.code, 'SAMPLE_FILE_PATH_REQUIRED')
+
+    def test_missing_file_paths_are_filled_only_in_clone_and_existing_paths_are_retained(self):
+        _p, _raw, plan, metadata, _counts = self.repository_plan()
+        f = next(t for t in metadata if t['name'] == 'file')
+        setup = REPOSITORY_SETUP + "INSERT INTO file VALUES('p1','b1','f/unsafe-id','r1',NULL),('p1','b1','blank','r1','   ');"
+        statements = []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            runner.sql = lambda db, query: statements.append(query)
+            with self.assertRaises(RunnerError) as error:
+                runner.fill_missing_file_names('ct_source', f)
+            self.assertEqual(error.exception.code, 'INVALID_SAMPLE_DATASET')
+            self.assertEqual(statements, [])
+            with self.assertRaises(RunnerError) as blocked:
+                runner.fill_missing_file_names('ct_ds_names', {**f, 'triggers': 1})
+            self.assertEqual(blocked.exception.code, 'SAMPLE_PREVIEW_REQUIRED')
+            self.assertEqual(statements, [])
+            runner.fill_missing_file_names('ct_ds_names', f)
+        result = self.engine('''SELECT repository_path FROM file ORDER BY file_uuid''', statements, setup)
+        self.assertEqual(result[0]['repository_path'], 'sample_' + hashlib.md5(b'blank').hexdigest() + '.dat')
+        self.assertEqual(result[1]['repository_path'], 'sample_' + hashlib.md5(b'f/unsafe-id').hexdigest() + '.dat')
+        self.assertEqual(result[2]['repository_path'], 'real/model.xlsx')
+        untouched = self.engine('SELECT count(*) AS missing FROM file WHERE repository_path IS NULL OR btrim(repository_path)=\'\'', setup=setup)
+        self.assertEqual(untouched, [{'missing': 2}])
+
+    def test_empty_file_table_gets_single_level_names_for_nullable_and_required_path_columns(self):
+        for nullable in (True, False):
+            with self.subTest(nullable=nullable):
+                _p, _raw, plan, metadata, _counts = self.repository_plan()
+                f = next(t for t in metadata if t['name'] == 'file')
+                f['count'] = 0
+                path = next(c for c in f['columns'] if c['name'] == 'repository_path')
+                path['nullable'] = nullable
+                entry = next(t for t in plan['tables'] if t['name'] == 'file')
+                key = next(c for c in f['columns'] if c['name'] == 'file_uuid')
+                with tempfile.TemporaryDirectory() as directory:
+                    runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+                    uuid = runner.column_expression(f, key, entry, 1, 0, False, ['file_uuid'])
+                    filename = runner.column_expression(f, path, entry, 1, 0, False, ['file_uuid'])
+                result = self.engine('SELECT ' + uuid + ' AS uuid,' + filename + ' AS name FROM generate_series(1,3) g(i)')
+                self.assertEqual(len({r['name'] for r in result}), 3)
+                for row in result:
+                    self.assertEqual(row['name'], 'sample_' + hashlib.md5(row['uuid'].encode()).hexdigest() + '.dat')
+                    self.assertNotRegex(row['name'], r'[/\\]')
 
     def test_h2_zero_task_target_and_empty_ai_schedule_build_with_application_defaults(self):
         from app.modules.contrack_environments.customer_profile import collection_profile
