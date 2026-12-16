@@ -14,7 +14,7 @@ from test_contrack_environments import EnvironmentTestCase
 from app.modules.contrack_environments.catalog import DatabaseBaseline, VersionCatalogService
 from app.modules.contrack_environments.config import EnvironmentError
 from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, change_jdbc, file_lock, save_json, sha256
-from app.modules.contrack_environments.sample_profile import ProfileError, csv_profile, literal, make_plan, validate_profile
+from app.modules.contrack_environments.sample_profile import ProfileError, csv_profile, generation_spec, literal, make_plan, validate_profile
 from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL
 from app.modules.contrack_environments.sample_service import SampleService
 from app.modules.contrack_environments.state import EnvironmentLock, RunHistoryService, read_yaml
@@ -228,7 +228,7 @@ class ProfileTests(unittest.TestCase):
         for p in variants:
             with self.subTest(p=p), self.assertRaises(ProfileError): validate_profile(p)
 
-    def test_blockers_explain_cycles_empty_parents_composite_keys_and_budgets(self):
+    def test_blockers_explain_cycles_empty_parents_and_budgets(self):
         data = metadata()
         data[0]['fks'] = [{'schema': 'public', 'table': 'items', 'columns': ['id'], 'references': ['id']}]
         self.assertTrue(any('cyclic' in s for s in make_plan(profile(), data, 100, 1)['issues']))
@@ -239,8 +239,63 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(any('has no rows' in s for s in make_plan(p, data, 100, 1)['issues']))
         data = metadata()
         data[1]['pk'].append('name')
-        self.assertTrue(any('single-column' in s for s in make_plan(profile(), data, 100, 1)['issues']))
+        self.assertEqual(make_plan(profile(), data, 100, 1)['issues'], [])
         self.assertTrue(any('budget' in s for s in make_plan(profile(), metadata(), 100, 1, 2)['issues']))
+
+    def test_composite_key_generation_varies_one_component_and_keeps_fk_context(self):
+        data = metadata()
+        data[1]['pk'] = ['project_id', 'id']
+        plan = make_plan(profile(), data, 100, 1)
+        self.assertEqual(plan['issues'], [])
+        spec = plan['tables'][0]['generation']
+        self.assertEqual(spec['strategy'], 'seed')
+        self.assertEqual(spec['generated_columns'], ['id'])
+
+    def test_nonnull_unique_key_can_replace_a_missing_pk_but_no_constraints_still_blocks(self):
+        table = metadata()[0]
+        table['pk'] = []
+        table['unique'] = [['id']]
+        entry = validate_profile(profile())['tables'][1]
+        self.assertEqual(generation_spec(table, entry)['key'], ['id'])
+        self.assertEqual(generation_spec(table, entry)['problems'], [])
+        table['unique'] = []
+        self.assertTrue(generation_spec(table, entry)['problems'])
+
+    def test_composite_scope_is_preserved_even_when_pk_order_is_reversed_and_orm_fk_is_not_declared(self):
+        table = metadata_table('attribute')
+        table['columns'][0].update(name='attribute_uuid', type='text', sql_type='text', identity=False)
+        table['columns'].append({'name': 'project_id', 'type': 'text', 'sql_type': 'text', 'nullable': False})
+        table['pk'] = ['attribute_uuid', 'project_id']
+        entry = validate_profile({'format_version': 1, 'name': 'Customer', 'schema_version': '5.2.2',
+                                 'tables': [{'schema': 'public', 'name': 'attribute', 'rows': 10}]})['tables'][0]
+        spec = generation_spec(table, entry)
+        self.assertEqual(spec['strategy'], 'seed')
+        self.assertEqual(spec['generated_columns'], ['attribute_uuid'])
+
+    def test_only_unavailable_missing_tables_are_skipped_and_estimated_targets_keep_baseline_floor(self):
+        p = csv_profile(CSV_METADATA_ONLY, 'Customer', '5.2.0')
+        p['tables'][1]['name'] = 'projects_backup'
+        p['tables'][0]['rows'] = 0
+        plan = make_plan(p, metadata(), 100, 1)
+        self.assertEqual(plan['issues'], [])
+        self.assertEqual(plan['skipped_tables'][0]['name'], 'projects_backup')
+        self.assertEqual(plan['tables'][0]['requested_target'], 0)
+        self.assertEqual(plan['tables'][0]['target'], 1)
+        p['tables'][0]['statistics']['status'] = 'Exact'
+        self.assertTrue(any('below existing' in s for s in make_plan(p, metadata(), 100, 1)['issues']))
+        p['tables'][1]['statistics']['status'] = 'Estimated'
+        p['tables'][1]['rows'] = 1
+        p['tables'][1]['protected'] = False
+        self.assertTrue(any('table not found' in s for s in make_plan(p, metadata(), 100, 1)['issues']))
+
+    def test_empty_temporal_values_are_supported_but_unknown_business_references_need_seeds(self):
+        table = metadata()[0]
+        table['count'] = 0
+        table['columns'][1].update(name='occurred_at', type='timestamp', sql_type='timestamp without time zone')
+        p = profile(); p['tables'] = [p['tables'][1]]
+        self.assertEqual(make_plan(p, [table], 100, 1)['issues'], [])
+        table['columns'][1].update(name='repository_uuid', type='text', sql_type='text')
+        self.assertTrue(any('reference/business values are not guessed' in s for s in make_plan(p, [table], 100, 1)['issues']))
 
     def test_empty_required_columns_need_rules_and_index_count_does_not_invent_indexes(self):
         data = metadata()
@@ -297,6 +352,50 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.assertEqual(preview['status'], 'SUCCESS', preview)
         return self.action('build', {'preview_id': preview['run_id']})
 
+    def test_customer_zip_import_build_validate_activate_uses_staging_and_keeps_collection_after_reload(self):
+        from test_contrack_customer_profile import zip_bytes
+        imported = self.s.import_zip(zip_bytes(), 'Customer collection', None, 'demo-user')
+        self.assertEqual(imported['collection']['requested_rows'], 9)
+        self.assertEqual(imported['profile']['schema_version'], '5.2.0')
+        self.assertEqual(self.s.import_zip(zip_bytes(), 'Customer collection', None, 'demo-user')['id'], imported['id'])
+        reloaded = SampleService(self.settings, self.s.runner)
+        self.assertEqual(reloaded.profile(imported['id'])['collection'], imported['collection'])
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['result']['plan']['issues'], [])
+        build = self.action('build', {'preview_id': preview['run_id']})
+        self.assertEqual(build['status'], 'SUCCESS', build)
+        self.assertEqual(self.s.runtime.get_current_environment()['database'], 'ct_source')
+        self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
+        self.assertEqual(self.action('validate', {'dataset_id': build['run_id']})['status'], 'SUCCESS')
+        self.assertEqual(self.action('activate', {'dataset_id': build['run_id']})['status'], 'SUCCESS')
+        current = self.s.runtime.get_current_environment()
+        self.assertNotEqual(current['database'], 'ct_source')
+        self.assertEqual([t['count'] for t in self.host.databases[current['database']]], [3, 6])
+        self.assertIn('SECRET', self.jdbc.read_text())
+
+    def test_zip_can_be_staged_before_first_switch_and_attaches_model_for_selected_schema_only(self):
+        from test_contrack_customer_profile import zip_bytes
+        (self.settings.path('current') / 'version.yaml').unlink()
+        with self.assertRaisesRegex(EnvironmentError, 'Switch an environment'):
+            self.s.import_zip(zip_bytes(), 'Collection', None, 'user')
+        imported = self.s.import_zip(zip_bytes(), 'Collection', '5.2.2', 'user')
+        self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.2')
+        self.assertNotIn('source_model', self.s.import_zip(zip_bytes(), 'Collection', '5.2.0', 'user')['profile'])
+
+    def test_switch_link_is_recovered_only_for_running_matching_environment(self):
+        from test_contrack_customer_profile import zip_bytes
+        imported = self.s.import_zip(zip_bytes(), 'Collection', None, 'user')
+        save_json(self.settings.path('runs') / self.original_id / 'request.yaml', {'sample_profile_id': imported['id']})
+        linked = SampleService(self.settings, self.s.runner).overview()['switch_profile']
+        self.assertEqual(linked['run_id'], self.original_id)
+        self.assertEqual(linked['imported']['id'], imported['id'])
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'status': 'UNKNOWN'})
+        self.assertIsNone(self.s.overview()['switch_profile'])
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'schema_version': '5.2.2'})
+        self.assertIn('does not match', self.s.overview()['switch_profile']['error'])
+        self.s.profiles.joinpath(imported['id'] + '.json').unlink()
+        self.assertIn('missing', self.s.overview()['switch_profile']['error'])
+
     def test_full_workflow_keeps_live_db_and_war_until_activation_and_can_publish_validated_snapshot(self):
         original_jdbc = self.jdbc.read_bytes()
         build = self.build()
@@ -323,6 +422,30 @@ class SampleWorkflowTests(EnvironmentTestCase):
         self.assertIn(baseline_id, catalog.databases)
         DatabaseBaseline.model_validate(read_yaml(self.root / 'catalog/databases/5.2.0' / ('sample-' + dataset_id) / 'manifest.yaml'))
         self.assertNotIn('SECRET', json.dumps(self.s.overview()))
+
+    def test_composite_key_build_and_validation_keep_current_database_unchanged(self):
+        self.host.databases['ct_source'][1]['pk'] = ['project_id', 'id']
+        build = self.build()
+        self.assertEqual(build['status'], 'SUCCESS', build)
+        dataset = read_yaml(self.s.job_dir(build['run_id']) / 'dataset.json')
+        entry = next(t for t in dataset['plan']['tables'] if t['name'] == 'items')
+        self.assertEqual(entry['generation']['strategy'], 'seed')
+        self.assertEqual(entry['generation']['generated_columns'], ['id'])
+        validated = self.action('validate', {'dataset_id': build['run_id']})
+        self.assertEqual(validated['status'], 'SUCCESS', validated)
+        self.assertEqual(self.s.runtime.get_current_environment()['database'], 'ct_source')
+        self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
+        self.assertNotIn('stop', self.host.calls)
+
+    def test_metadata_only_missing_backup_is_reported_and_does_not_block_existing_tables(self):
+        imported = self.s.import_csv(CSV_METADATA_ONLY.replace('public,projects,', 'public,projects_backup,'), 'Customer', 'user')
+        preview = self.action('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['status'], 'SUCCESS', preview)
+        self.assertEqual(preview['result']['plan']['issues'], [])
+        self.assertEqual(preview['result']['plan']['skipped_tables'][0]['name'], 'projects_backup')
+        build = self.action('build', {'preview_id': preview['run_id']})
+        self.assertEqual(build['status'], 'SUCCESS', build)
+        self.assertEqual([t['name'] for t in self.host.databases[build['working_database']]], ['projects', 'items'])
 
     def test_activate_without_validation_fails_without_stopping_tomcat(self):
         built = self.build()
@@ -415,6 +538,21 @@ class SampleWorkflowTests(EnvironmentTestCase):
         p['tables'][0]['columns'] = {'name': {'kind': 'constant', 'value': float('nan')}}
         with self.assertRaises(EnvironmentError): self.s.import_profile(p, 'user')
 
+    def test_builtin_project_profile_expands_model_and_csv_uses_only_matching_version(self):
+        path = Path(__file__).resolve().parents[2] / 'deploy/contrack-environments/contrack-5.2.2-sample.example.json'
+        imported = self.s.import_profile(json.loads(path.read_text(encoding='utf-8')), 'user')
+        self.assertEqual(imported['profile']['source_model']['id'], 'contrack-5.2.2')
+        self.assertFalse(imported['profile']['source_model']['provenance']['live_database_verified'])
+        self.assertEqual(imported['profile']['target_mode'], 'minimum')
+        self.assertNotIn('source_model', self.s.import_csv(CSV_DATA, 'Older DB', 'user')['profile'])
+        save_json(self.settings.path('current') / 'version.yaml', {**self.original, 'schema_version': '5.2.2'})
+        csv = self.s.import_csv(CSV_DATA, 'Current DB', 'user')
+        self.assertEqual(csv['profile']['source_model']['id'], 'contrack-5.2.2')
+        preview = self.action('preview', {'profile_id': csv['id'], 'scale': 100, 'seed': 1})
+        self.assertEqual(preview['status'], 'SUCCESS', preview)
+        self.assertTrue(all(t['protected'] for t in preview['result']['plan']['tables']))
+        self.assertEqual([t['count'] for t in self.host.databases['ct_source']], [1, 1])
+
     def test_csv_profile_uses_running_schema_and_builds_only_in_staging(self):
         imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
         self.assertEqual(imported['profile']['schema_version'], '5.2.0')
@@ -454,7 +592,7 @@ class SampleWorkflowTests(EnvironmentTestCase):
     def test_old_host_is_rejected_before_queueing_profiles_with_statistics(self):
         imported = self.s.import_csv(CSV_DATA, 'Customer CSV', 'user')
         actual = self.host.check()
-        actual['data_samples_protocol'] = 2
+        actual['data_samples_protocol'] = 4
         with patch.object(self.host, 'check', return_value=actual), self.assertRaises(EnvironmentError) as caught:
             self.s.begin('preview', {'profile_id': imported['id'], 'scale': 100, 'seed': 1}, 'user')
         self.assertEqual(caught.exception.code, 'SAMPLE_HOST_UPDATE_REQUIRED')
@@ -489,12 +627,24 @@ class SampleWorkflowTests(EnvironmentTestCase):
         base = '/api/contrack-environments/data-samples'
         self.assertEqual(client.get(base).status_code, 401)
         self.assertEqual(client.post(base + '/profiles/csv', json={'name': 'Customer', 'content': CSV_DATA}).status_code, 401)
+        from test_contrack_customer_profile import zip_bytes
+        self.assertEqual(client.post(base + '/profiles/zip', files={'file': ('collection.zip', zip_bytes(), 'application/zip')}).status_code, 401)
         for route in router.routes:
             for dependency in route.dependant.dependencies:
                 if dependency.call is not service:
                     app.dependency_overrides[dependency.call] = lambda: SimpleNamespace(username='api-user')
         imported = client.post(base + '/profiles', json={'profile': profile()})
         self.assertEqual(imported.status_code, 200, imported.text)
+        zipped = client.post(base + '/profiles/zip', files={'file': ('collection.zip', zip_bytes(), 'application/zip')})
+        self.assertEqual(zipped.status_code, 200, zipped.text)
+        self.assertEqual(zipped.json()['profile']['schema_version'], '5.2.0')
+        self.assertEqual(zipped.json()['collection']['table_count'], 2)
+        staged = client.post(base + '/profiles/zip', data={'schema_version': '5.2.2'}, files={'file': ('collection.zip', zip_bytes(), 'application/zip')})
+        self.assertEqual(staged.status_code, 200, staged.text)
+        self.assertEqual(staged.json()['profile']['source_model']['id'], 'contrack-5.2.2')
+        rejected = client.post(base + '/profiles/zip', files={'file': ('bad.zip', b'bad zip', 'application/zip')})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn('ZIP', rejected.json()['detail'])
         imported_csv = client.post(base + '/profiles/csv', json={'name': 'Customer CSV', 'content': CSV_DATA})
         self.assertEqual(imported_csv.status_code, 200, imported_csv.text)
         self.assertEqual(imported_csv.json()['profile']['schema_version'], '5.2.0')

@@ -116,6 +116,31 @@ class VersionSwitchTests(EnvironmentTestCase):
         self.service.execute(state, lock)
         return self.service.history.get(state["run_id"])
 
+    def test_switch_persists_customer_zip_link_and_restores_it_after_backend_reload(self):
+        from app.modules.contrack_environments.sample_service import SampleService
+        from test_contrack_customer_profile import zip_bytes
+        samples = SampleService(self.settings, self.service.runner)
+        imported = samples.import_zip(zip_bytes(), 'Collection', '5.2.0', 'user')
+        self.payload = self.payload.model_copy(update={'sample_profile_id': imported['id']})
+        self.assertEqual(self.service.validate(self.payload)['recipe']['sample_profile_id'], imported['id'])
+        run = self.switch()
+        self.assertEqual(run['status'], 'READY', run)
+        self.assertEqual(run['request']['sample_profile_id'], imported['id'])
+        self.assertEqual(samples.overview()['switch_profile']['imported']['id'], imported['id'])
+        self.assertEqual(set(self.host.databases), {'existing_db', run['working_database']})
+
+    def test_mismatched_or_missing_customer_zip_blocks_switch_before_stopping_server(self):
+        from app.modules.contrack_environments.sample_service import SampleService
+        from test_contrack_customer_profile import zip_bytes
+        imported = SampleService(self.settings).import_zip(zip_bytes(), 'Collection', '5.2.2', 'user')
+        self.payload = self.payload.model_copy(update={'sample_profile_id': imported['id']})
+        with self.assertRaisesRegex(EnvironmentError, 'match'):
+            self.service.begin(self.payload, 'user')
+        self.payload = self.payload.model_copy(update={'sample_profile_id': 'profile-' + '0' * 24})
+        with self.assertRaisesRegex(EnvironmentError, 'not found'):
+            self.service.begin(self.payload, 'user')
+        self.assertEqual(self.host.calls, [])
+
     def test_switch_restores_fresh_db_then_stops_changes_jdbc_and_app_war_and_checks_health(self):
         run = self.switch()
         self.assertEqual(run["status"], "READY", run["log"])

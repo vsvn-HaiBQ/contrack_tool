@@ -1,0 +1,14 @@
+[Unit]
+Description=ConTrack read-only resource collector
+After=network.target docker.service
+
+[Service]
+Type=simple
+User=vsvndev
+WorkingDirectory=/home/vsvndev/contrack_tool/backend/app/modules/contrack_environments
+ExecStart=/usr/bin/python3 resource_agent.py --config /home/vsvndev/Contrack-Recreate/config/host-switch.json --token-file /home/vsvndev/Contrack-Recreate/secrets/resource-agent.token --listen 0.0.0.0 --port 3220 --certfile /home/vsvndev/Contrack-Recreate/config/resource-agent.crt --keyfile /home/vsvndev/Contrack-Recreate/secrets/resource-agent.key
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -12,8 +12,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.modules.contrack_environments.sample_profile import make_plan, table_key
+from app.modules.contrack_environments.sample_profile import make_plan, table_key, validate_profile
+from app.modules.contrack_environments.source_model import builtin_model, effective_metadata
 from app.modules.contrack_environments.sample_runner import SampleRunner, SCHEMA_SQL
+from app.modules.contrack_environments.resource_probe import DATABASE_SQL
+from app.modules.contrack_environments.host_runner import RunnerError
 
 NODE = r"""
 const fs = require('node:fs');
@@ -41,15 +44,213 @@ INSERT INTO items(name,project_id,tenant_id,external_id,enabled)
  VALUES('seed',1,7,'11111111-1111-1111-1111-111111111111',true);
 """
 
+COMPOSITE_SETUP = """
+CREATE TABLE project(project_id text PRIMARY KEY);
+CREATE TABLE contrack_user(user_id bigint PRIMARY KEY);
+CREATE TABLE branch(project_id text REFERENCES project,branch_uuid varchar(36),label text NOT NULL,
+ PRIMARY KEY(project_id,branch_uuid));
+CREATE TABLE attribute(project_id text,branch_uuid varchar(36),attribute_uuid varchar(36),value text NOT NULL,
+ PRIMARY KEY(project_id,branch_uuid,attribute_uuid),FOREIGN KEY(project_id,branch_uuid) REFERENCES branch);
+CREATE TABLE project_member(project_id text REFERENCES project,user_id bigint REFERENCES contrack_user,
+ PRIMARY KEY(project_id,user_id));
+CREATE TABLE domain_reference(project_id text,branch_uuid varchar(36),user_id bigint,
+ PRIMARY KEY(project_id,branch_uuid,user_id),
+ FOREIGN KEY(project_id,branch_uuid) REFERENCES branch,
+ FOREIGN KEY(project_id,user_id) REFERENCES project_member);
+CREATE TABLE audit_log(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,occurred_at timestamp NOT NULL,
+ message text NOT NULL DEFAULT 'sample');
+CREATE TABLE floating_waiting_user(connect_start_time timestamp PRIMARY KEY,user_tag text NOT NULL DEFAULT 'demo');
+INSERT INTO project VALUES('p1'),('p2'); INSERT INTO contrack_user VALUES(1),(2);
+INSERT INTO branch VALUES('p1','00000000-0000-0000-0000-000000000001','p1 branch'),
+ ('p2','00000000-0000-0000-0000-000000000002','p2 branch');
+INSERT INTO attribute VALUES('p1','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000003','seed');
+INSERT INTO project_member VALUES('p1',1);
+"""
+
 
 @unittest.skipUnless(os.getenv('CT_SAMPLE_SQL_ENGINE'), 'Set CT_SAMPLE_SQL_ENGINE to run embedded PostgreSQL SQL checks')
 class NativeSQLTests(unittest.TestCase):
-    def engine(self, query, statements=()):
+    def test_customer_zip_targets_generate_real_postgres_rows_with_valid_links_and_preserved_seed(self):
+        from app.modules.contrack_environments.customer_profile import collection_profile
+        from test_contrack_customer_profile import zip_bytes
+        profile, _report = collection_profile(zip_bytes(), 'Customer collection', '5.2.0')
+        rows = self.engine(SCHEMA_SQL)
+        metadata = json.loads(next(iter(rows[0].values())))
+        for table in metadata:
+            table['count'] = 1
+        plan = make_plan(profile, metadata, 100, 1)
+        self.assertEqual(plan['issues'], [], plan)
+        statements = []
+        catalog = {table_key(t): t for t in metadata}
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_database, query):
+                if query.startswith('SELECT count(*)') or query.startswith('SELECT COALESCE(max('):
+                    name = re.search(r'FROM "public"\."([^\"]+)"', query)[1]
+                    return str(catalog['public.' + name]['count'])
+                statements.append(query)
+                return ''
+            runner.sql = record
+            entries = {table_key(t): t for t in plan['tables']}
+            for key in plan['order']:
+                runner.generate_table('ct_ds_zip', catalog[key], entries[key], catalog, 1)
+                catalog[key]['count'] = entries[key]['target']
+        result = self.engine('''SELECT (SELECT count(*) FROM projects) AS projects,
+          (SELECT count(*) FROM items) AS items,
+          (SELECT count(*) FROM items i LEFT JOIN projects p ON i.project_id=p.id AND i.tenant_id=p.tenant_id
+           WHERE p.id IS NULL) AS orphans,
+          (SELECT name FROM projects WHERE id=1) AS preserved_seed,
+          (SELECT count(DISTINCT external_id) FROM items) AS unique_uuids''', statements)
+        self.assertEqual(result, [{'projects': 3, 'items': 6, 'orphans': 0, 'preserved_seed': 'seed', 'unique_uuids': 6}])
+
+    def test_source_informed_core_sample_joins_projects_and_checks_references_without_db_fks(self):
+        fixture = Path(__file__).parent / 'fixtures/contrack_522_core.sql'
+        setup = fixture.read_text(encoding='utf-8')
+        sample = Path(__file__).resolve().parents[2] / 'deploy/contrack-environments/contrack-5.2.2-sample.example.json'
+        p = json.loads(sample.read_text(encoding='utf-8'))
+        p['source_model'] = builtin_model(p['source_model'])
+        p = validate_profile(p)
+        rows = self.engine(SCHEMA_SQL, setup=setup)
+        raw = json.loads(next(iter(rows[0].values())))
+        counts = {t['name']: (1 if t['name'] in ('contrack_user', 'user_role') else 0) for t in raw}
+        for t in raw:
+            t['count'] = counts[t['name']]
+        self.assertTrue(all(not t['fks'] for t in raw))
+        plan = make_plan(p, raw, 100, 1)
+        self.assertEqual(plan['issues'], [], plan)
+        metadata, issues, _notes = effective_metadata(p, raw)
+        self.assertEqual(issues, [])
+        catalog = {table_key(t): t for t in metadata}
+        entries = {table_key(t): t for t in plan['tables']}
+        pools = {'branch': 2, 'repository_setting': 2, 'file': 4, 'product': 20, 'element': 20, 'attribute_setting': 4}
+        statements, validations = [], []
+        active = ''
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_database, query):
+                if query.endswith(' SELECT count(*) FROM ds_values'):
+                    return str(pools[active])
+                if query.startswith('SELECT count(*)') or query.startswith('SELECT COALESCE(max('):
+                    name = re.search(r'FROM "public"\."([^"]+)"', query)[1]
+                    return str(counts[name])
+                if query.startswith('SELECT EXISTS'):
+                    validations.append(query)
+                    return 'f'
+                statements.append(query)
+                match = re.search(r'INSERT INTO "public"\."([^"]+)"', query)
+                if match:
+                    counts[match[1]] = entries['public.' + match[1]]['target']
+                return ''
+            runner.sql = record
+            for key in plan['order']:
+                active = catalog[key]['name']
+                runner.generate_table('ct_ds_model', catalog[key], entries[key], catalog, 1)
+                catalog[key]['count'] = counts[active]
+            for t in raw:
+                t['count'] = counts[t['name']]
+            runner.inspect = lambda _db: raw
+            dataset = {'plan': plan, 'built_schema': runner.schema_hash(raw)}
+            report = runner.validate_database('ct_ds_model', dataset)
+            self.assertGreater(report['sampling_references_checked'], 0)
+        validation = ' OR '.join('(' + q.removeprefix('SELECT ') + ')' for q in validations)
+        query = '''SELECT (SELECT count(*) FROM project) AS projects,
+          (SELECT count(*) FROM branch) AS branches,(SELECT count(*) FROM repository_setting) AS repositories,
+          (SELECT count(*) FROM file) AS files,(SELECT count(*) FROM product) AS products,
+          (SELECT count(*) FROM element) AS elements,(SELECT count(*) FROM attribute_setting) AS settings,
+          (SELECT count(*) FROM attribute) AS attributes,(SELECT count(*) FROM project_member) AS memberships,
+          (SELECT password_hash FROM contrack_user) AS unchanged_password,
+          (SELECT count(*) FROM pg_constraint WHERE contype='f') AS physical_fks, (''' + validation + ') AS invalid_references'
+        result = self.engine(query, statements, setup)
+        self.assertEqual(result, [{'projects': 2, 'branches': 4, 'repositories': 2, 'files': 20, 'products': 20,
+                                  'elements': 200, 'settings': 8, 'attributes': 400, 'memberships': 2,
+                                  'unchanged_password': 'UNCHANGED_HASH', 'physical_fks': 0, 'invalid_references': False}])
+        corrupted = self.engine('SELECT ' + validation + ' AS invalid_references',
+                                [*statements, "UPDATE product SET file_uuid='missing'"], setup)
+        self.assertEqual(corrupted, [{'invalid_references': True}])
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            expression = runner.column_expression(
+                {'schema': 'public', 'name': 'project', 'count': 2, 'source_model_active': True},
+                {'name': 'project_name', 'type': 'varchar', 'sql_type': 'varchar(100)'},
+                {'columns': {'project_name': {'kind': 'text', 'prefix': 'Sample project '}}}, 1, 2, True)
+        initial_names = "INSERT INTO project(project_id,project_name) VALUES('p1','Sample project 1'),('p2','Sample project 2');"
+        insertion = "INSERT INTO project(project_id,project_name) SELECT 'p3'," + expression + ' FROM generate_series(1,1) g(i)'
+        appended = self.engine("SELECT project_name FROM project WHERE project_id='p3'", [insertion], setup + initial_names)
+        self.assertEqual(appended, [{'project_name': 'Sample project 3'}])
+
+    def test_resource_metadata_query_executes_and_returns_table_and_index_statistics(self):
+        result = self.engine(DATABASE_SQL)
+        value = json.loads(next(iter(result[0].values())))
+        self.assertTrue(value['version'])
+        self.assertEqual({t['table'] for t in value['tables']}, {'items', 'projects'})
+        self.assertTrue(all(t['schema'] == 'public' and t['table_bytes'] > 0 and t['index_bytes'] > 0 for t in value['tables']))
+
+    def engine(self, query, statements=(), setup=SETUP):
         result = subprocess.run(['node', '-e', NODE, os.environ['CT_SAMPLE_SQL_ENGINE']],
-            input=json.dumps({'setup': SETUP, 'query': query, 'statements': statements}),
+            input=json.dumps({'setup': setup, 'query': query, 'statements': statements}),
             capture_output=True, text=True, timeout=90, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def capture_composite(self, targets, capacities=None):
+        rows = self.engine(SCHEMA_SQL, setup=COMPOSITE_SETUP)
+        metadata = json.loads(next(iter(rows[0].values())))
+        counts = {'project': 2, 'contrack_user': 2, 'branch': 2, 'attribute': 1,
+                  'project_member': 1, 'domain_reference': 0, 'audit_log': 0, 'floating_waiting_user': 0}
+        for table in metadata:
+            table['count'] = counts[table['name']]
+        profile = {'format_version': 1, 'name': 'ConTrack composite fixtures', 'schema_version': '5.2.2',
+                   'tables': [{'schema': 'public', 'name': name, 'rows': count} for name, count in targets.items()]}
+        plan = make_plan(profile, metadata, 100, 1)
+        self.assertEqual(plan['issues'], [], plan)
+        catalog = {table_key(t): t for t in metadata}
+        entries = {table_key(t): t for t in plan['tables']}
+        statements = []
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SampleRunner(SimpleNamespace(root=Path(directory), layout={'runs': 'runs'}, config={}))
+            def record(_database, query):
+                if query.startswith('SELECT count(*)') or query.startswith('SELECT COALESCE(max('):
+                    name = re.search(r'FROM "public"\."([^"]+)"', query)[1]
+                    return str(counts[name])
+                statements.append(query)
+                match = re.search(r'INSERT INTO "public"\."([^"]+)"', query)
+                if match:
+                    name = match[1]
+                    counts[name] = min(targets[name], (capacities or {}).get(name, targets[name]))
+                return ''
+            runner.sql = record
+            try:
+                for key in plan['order']:
+                    runner.generate_table('ct_ds_test', catalog[key], entries[key], catalog, plan['seed'])
+                    catalog[key]['count'] = entries[key]['target']
+            except RunnerError as exc:
+                return plan, statements, exc.code
+        return plan, statements, None
+
+    def test_composite_keys_shared_fk_context_unused_pairs_and_empty_timestamps_execute_in_postgres(self):
+        plan, statements, failure = self.capture_composite({'branch': 3, 'attribute': 5, 'project_member': 4,
+                                                           'domain_reference': 4, 'audit_log': 2, 'floating_waiting_user': 3})
+        self.assertIsNone(failure)
+        result = self.engine("""SELECT (SELECT count(*) FROM branch) AS branches,
+          (SELECT count(*) FROM attribute) AS attributes,
+          (SELECT count(*) FROM project_member) AS members,
+          (SELECT count(*) FROM domain_reference) AS refs,
+          (SELECT count(*) FROM audit_log WHERE occurred_at IS NOT NULL) AS dated_audits,
+          (SELECT count(DISTINCT connect_start_time) FROM floating_waiting_user) AS temporal_keys,
+          (SELECT count(DISTINCT project_id) FROM attribute) AS attribute_projects,
+          (SELECT count(*) FROM branch WHERE length(branch_uuid)=36) AS valid_uuid_length,
+          (SELECT count(*) FROM domain_reference r LEFT JOIN branch b USING(project_id,branch_uuid)
+            LEFT JOIN project_member m ON m.project_id=r.project_id AND m.user_id=r.user_id
+            WHERE b.branch_uuid IS NULL OR m.user_id IS NULL) AS orphans""", statements, COMPOSITE_SETUP)
+        self.assertEqual(result, [{'branches': 3, 'attributes': 5, 'members': 4, 'refs': 4, 'dated_audits': 2, 'temporal_keys': 3,
+                                  'attribute_projects': 1, 'valid_uuid_length': 3, 'orphans': 0}])
+        self.assertTrue(any(t['generation']['strategy'] == 'combinations' for t in plan['tables']))
+
+    def test_exhausted_fk_key_space_stops_instead_of_claiming_the_requested_count(self):
+        _, statements, failure = self.capture_composite({'project_member': 5}, {'project_member': 4})
+        self.assertEqual(failure, 'SAMPLE_KEY_SPACE_EXHAUSTED')
+        result = self.engine('SELECT count(*) AS members FROM project_member', statements, COMPOSITE_SETUP)
+        self.assertEqual(result, [{'members': 4}])
 
     def test_production_catalog_query_and_generator_execute_with_fk_uuid_identity_choices_and_indexes(self):
         rows = self.engine(SCHEMA_SQL)

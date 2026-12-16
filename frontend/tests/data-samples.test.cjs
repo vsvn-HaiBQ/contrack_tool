@@ -20,6 +20,7 @@ function mount(t, overrides={}) {
     build:async id=>{calls.push(['build',id]);return {...job,action:'build'};},
     importProfile:async p=>{calls.push(['import',p]);return data.profiles[0];},
     importCsv:async(...args)=>{calls.push(['importCsv',...args]);return data.profiles[0];},
+    importZip:async file=>{calls.push(['importZip',file.name]);return data.profiles[0];},
     action:async(...args)=>{calls.push(args);return {...job,action:args[0]};},...overrides};
   const file=path.join(__dirname,'../src/modules/contrack_environments/DataSamplesPanel.vue');
   const parsed=parse(fs.readFileSync(file,'utf8'),{filename:file});
@@ -136,6 +137,45 @@ test('JSON profiles and UTF-8 BOM JSON remain importable',async t=>{
   const profile={format_version:1,name:'Advanced rules',schema_version:'5.2.0',tables:[]};
   await state.importFile({target:{files:[{name:'advanced.json',size:100,text:async()=> '\ufeff'+JSON.stringify(profile)}],value:'advanced.json'}});
   assert.deepEqual(calls,[['import',profile]]);
+});
+
+test('binary ZIP import uses multipart API without reading the file as text and keeps its summary',async t=>{
+  const collection={name:'Collection',table_count:155,measured_table_count:87,unavailable_table_count:68};
+  const {state,calls}=mount(t,{importZip:async file=>{calls.push(['zip',file.name]);return {id:'profile-zip',profile:{name:'Collection'},collection};}});
+  await flush();
+  const input={files:[{name:'collection.ZIP',size:2_000_000,text:async()=>{throw Error('Binary ZIP must not be decoded');}}],value:'zip'};
+  await state.importFile({target:input});
+  assert.deepEqual(calls,[['zip','collection.ZIP']]);assert.equal(state.profileId.value,'profile-zip');
+  assert.deepEqual(state.importedFile.value.collection,collection);assert.equal(input.value,'');
+});
+
+test('successful switch restores only its explicitly linked ZIP after reload and never overrides a new import',async t=>{
+  const {state,props,data}=mount(t);await flush();
+  props.environment.run_id='switch-1';
+  data.switch_profile={run_id:'switch-1',imported:{id:'profile-linked',profile:{name:'Linked',source_model:{id:'contrack-5.2.2'}},collection:{name:'collection.zip'}}};
+  await state.refresh();assert.equal(state.profileId.value,'profile-linked');assert.equal(state.importedFile.value.name,'collection.zip');
+  await importJson(state);await state.refresh();assert.equal(state.profileId.value,'profile-1');
+  props.environment.run_id='switch-2';await flush();await state.refresh();assert.equal(state.profileId.value,'');
+  data.switch_profile={run_id:'switch-2',imported:{id:'profile-next',profile:{name:'Next'}}};
+  await state.refresh();assert.equal(state.profileId.value,'profile-next');
+});
+
+test('ZIP import errors survive polling and block a prior successful plan',async t=>{
+  const {state}=mount(t,{importZip:async()=>{throw Error('ZIP table measurements disagree');}});
+  await flush();await importJson(state);await state.preview();await state.refresh();assert.equal(state.canBuild.value,true);
+  await state.importFile({target:{files:[{name:'bad.zip',size:20}],value:'bad.zip'}});
+  const error=state.importError.value;assert.match(error,/disagree/);await state.refresh();
+  assert.equal(state.importError.value,error);assert.equal(state.profileId.value,'');assert.equal(state.canBuild.value,false);
+});
+
+test('the imported model label follows the current file instead of carrying over to generic profiles',async t=>{
+  let first=true;
+  const {state}=mount(t,{importProfile:async()=>({id:'source-profile',profile:{name:'Sample',schema_version:'5.2.2',
+    ...(first?{source_model:{id:'contrack-5.2.2'}}:{})}})});
+  await flush();await importJson(state);
+  assert.equal(state.importedFile.value.model,'contrack-5.2.2');
+  first=false;await importJson(state);
+  assert.equal(state.importedFile.value.model,undefined);
 });
 
 test('finished sample jobs notify parent to refresh runtime/catalog and retain job errors',async t=>{

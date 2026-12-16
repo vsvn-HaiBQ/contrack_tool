@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from pydantic import Field
 
 from app.dependencies import require_menu_permission
@@ -8,6 +8,7 @@ from app.models import User
 from .catalog import StrictModel
 from .config import EnvironmentError, load_settings
 from .sample_service import SampleService
+from .customer_profile import MAX_ZIP_BYTES
 
 router = APIRouter(prefix='/data-samples', tags=['contrack-data-samples'])
 
@@ -74,6 +75,20 @@ def import_profile(body: ImportProfile, actor: User = Depends(require_menu_permi
 def import_csv(body: ImportCSV, actor: User = Depends(require_menu_permission('contrack_environments')),
                s: SampleService = Depends(service)):
     return call(lambda: s.import_csv(body.content, body.name, actor.username))
+
+
+@router.post('/profiles/zip')
+async def import_zip(file: UploadFile = File(...), schema_version: str | None = Form(default=None, max_length=100),
+                     actor: User = Depends(require_menu_permission('contrack_environments')),
+                     s: SampleService = Depends(service)):
+    try:
+        content = await file.read(MAX_ZIP_BYTES + 1)
+        # Discard client-supplied paths; the display name is never used as a filesystem path.
+        name = (file.filename or 'Customer collection').replace('\\', '/').rsplit('/', 1)[-1]
+        name = name.removesuffix('.zip').removesuffix('.ZIP').strip()[:100] or 'Customer collection'
+        return call(lambda: s.import_zip(content, name, schema_version, actor.username))
+    finally:
+        await file.close()
 
 
 def enqueue(action, body, tasks, actor, s):

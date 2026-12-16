@@ -11,10 +11,12 @@ from pathlib import Path
 
 if __package__:
     from .host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
-    from .sample_profile import ProfileError, fingerprint, literal, make_plan, qi, relation, table_key
+    from .sample_profile import ProfileError, TEMPORAL_TYPES, fingerprint, generation_spec, literal, make_plan, qi, relation, table_key
+    from .source_model import effective_metadata
 else:
     from host_runner import DB_NAME, RUN_ID, RunnerError, atomic, change_jdbc, health_diagnostic, inside, save_json, sha256, stamp
-    from sample_profile import ProfileError, fingerprint, literal, make_plan, qi, relation, table_key
+    from sample_profile import ProfileError, TEMPORAL_TYPES, fingerprint, generation_spec, literal, make_plan, qi, relation, table_key
+    from source_model import effective_metadata
 
 
 SCHEMA_SQL = r"""
@@ -148,48 +150,172 @@ class SampleRunner:
             self.h.pg_command('pg_restore', ['--no-password', '-U', self.h.pg['user'], '--exit-on-error',
                 '--single-transaction', '--no-owner', '--no-tablespaces', '--dbname=' + database], source=data)
 
-    def column_expression(self, table, column, entry, seed, maximum, has_seed):
+    def column_expression(self, table, column, entry, seed, maximum, has_seed, generated=None, ordinal='g.i'):
         name, typ = column['name'], column['type']
-        rule = entry['columns'].get(name)
-        serial = f'({maximum}+g.i)'
+        rule = entry['columns'].get(name) or entry.get('auto_columns', {}).get(name)
+        serial = f'({maximum}+{ordinal})'
         if rule:
             kind = rule['kind']
             if kind == 'constant':
                 return literal(rule['value']) + '::' + column['sql_type']
             if kind == 'choice':
                 vals = ','.join(literal(v) for v in rule['values'])
-                return f'(ARRAY[{vals}]::' + column['sql_type'] + f'[])[1+((g.i-1+{seed})%{len(rule["values"])})::int]'
+                return f'(ARRAY[{vals}]::' + column['sql_type'] + f'[])[1+(({ordinal}-1+{seed})%{len(rule["values"])})::int]'
             if kind == 'sequence':
-                return f'({rule["start"]}+g.i-1)::' + column['sql_type']
+                return f'({rule["start"]}+{ordinal}-1)::' + column['sql_type']
             if kind == 'text':
-                return '(' + literal(rule.get('prefix', '')) + '||g.i::text||' + literal(rule.get('suffix', '')) + ')::' + column['sql_type']
+                text_ordinal = f'({table["count"]}+{ordinal})' if table.get('source_model_active') else ordinal
+                return '(' + literal(rule.get('prefix', '')) + f'||{text_ordinal}::text||' + literal(rule.get('suffix', '')) + ')::' + column['sql_type']
             if kind == 'uuid':
-                return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + '||g.i::text)::uuid'
-        unique = name in table['pk'] or any(u == [name] for u in table['unique']) or any(
-            i.get('unique') and i['columns'] == [name] for i in [*table['indexes'], *entry['indexes']])
+                return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{ordinal}::text)::uuid'
+        unique = name in (generated if generated is not None else generation_spec(table, entry)['generated_columns'])
         if unique:
             if typ in ('int2', 'int4', 'int8'):
                 return serial + '::' + column['sql_type']
             if typ == 'uuid':
                 return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid'
             if typ in ('text', 'varchar', 'bpchar'):
+                if name.lower().endswith('uuid'):
+                    return '(md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid)::' + column['sql_type']
                 return '(' + literal(f'ds{seed}_') + f'||{serial}::text)::' + column['sql_type']
+            if typ in TEMPORAL_TYPES:
+                return self.temporal_expression(column, ordinal, maximum)
             raise RunnerError('SAMPLE_COLUMN_RULE_REQUIRED')
         if has_seed:
             return 's.' + qi(name)
         if column.get('default'):
             return column['default']  # Trusted expression from this source database, never from the import.
+        if not column['nullable'] and typ in TEMPORAL_TYPES:
+            return self.temporal_expression(column, ordinal)
         if column['nullable']:
             return 'NULL::' + column['sql_type']
         raise RunnerError('SAMPLE_COLUMN_RULE_REQUIRED')
+
+    @staticmethod
+    def temporal_expression(column, ordinal, base=None):
+        typ = column['type']
+        base = base or ("date '2000-01-01'" if typ == 'date' else f"'2000-01-01 00:00:00+00'::{column['sql_type']}")
+        step = f'({ordinal})::int' if typ == 'date' else f"({ordinal}) * interval '1 microsecond'"
+        return f'({base} + {step})::{column["sql_type"]}'
+
+    def parent_pool(self, table, catalog):
+        ctes, joins, values = [], [], {}
+        for index, fk in enumerate(table['fks']):
+            parent = catalog[fk['schema'] + '.' + fk['table']]
+            alias = 'ds_parent' + str(index)
+            refs = ','.join(qi(c) for c in fk['references'])
+            present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
+            ctes.append(f'{alias} AS MATERIALIZED (SELECT DISTINCT {refs} FROM {relation(parent)} WHERE {present})')
+            conditions = [values[c] + '=' + alias + '.' + qi(ref) for c, ref in zip(fk['columns'], fk['references']) if c in values]
+            joins.append(('JOIN ' + alias + ' ON ' + ' AND '.join(conditions)) if conditions else ('CROSS JOIN ' + alias) if joins else ('FROM ' + alias))
+            for name, ref in zip(fk['columns'], fk['references']):
+                values.setdefault(name, alias + '.' + qi(ref))
+        return ctes, joins, values
+
+    def generate_joined(self, database, table, entry, catalog, seed, progress):
+        """Generate free keys over coherent parent tuples, including source-informed references."""
+        spec = entry['generation']
+        target = relation(table)
+        ctes, joins, values = self.parent_pool(table, catalog)
+        selected = ','.join(expression + ' AS ' + qi(name) for name, expression in values.items())
+        pool = ('ds_values AS MATERIALIZED (SELECT DISTINCT ' + selected + ' ' + ' '.join(joins) + ' LIMIT 100000)')
+        pool_ctes = ','.join([*ctes, pool])
+        pool_count = int(self.sql(database, 'WITH ' + pool_ctes + ' SELECT count(*) FROM ds_values'))
+        if not pool_count:
+            raise RunnerError('SAMPLE_PARENT_EMPTY')
+        rank = '__sample_rank'
+        while rank in values:
+            rank += '_'
+        ranked = ('ds_pool AS MATERIALIZED (SELECT *,row_number() OVER (ORDER BY ' + ','.join(qi(c) for c in values)
+                  + f')-1 AS {qi(rank)} FROM ds_values)')
+        columns, expressions = [], []
+        for column in table['columns']:
+            if column.get('generated'):
+                continue
+            name = column['name']
+            maximum = table['count']
+            if name in spec['generated_columns'] and column['type'] in ('int2', 'int4', 'int8'):
+                maximum = int(self.sql(database, f'SELECT COALESCE(max({qi(name)}),0) FROM {target}'))
+            if name in spec['generated_columns'] and column['type'] in TEMPORAL_TYPES:
+                baseline = "date '2000-01-01'" if column['type'] == 'date' else f"'2000-01-01 00:00:00+00'::{column['sql_type']}"
+                maximum = f'(SELECT COALESCE(max({qi(name)}),{baseline}) FROM {target})'
+            expression = ('p.' + qi(name) if name in values else self.column_expression(
+                table, column, entry, seed, maximum, bool(table['count']), spec['generated_columns']))
+            columns.append(qi(name)); expressions.append(expression)
+        seed_join = (' CROSS JOIN (SELECT * FROM ' + target + ' ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1) s') if table['count'] else ''
+        batch = max(1000, min(int(self.h.config.get('data_samples', {}).get('batch_rows', 100_000)), 1_000_000))
+        for start in range(1, entry['additional'] + 1, batch):
+            end = min(entry['additional'], start + batch - 1)
+            sql = 'WITH ' + pool_ctes + ',' + ranked + f' INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
+            sql += ','.join(expressions) + f' FROM generate_series({start},{end}) g(i) JOIN ds_pool p ON p.{qi(rank)}=((g.i-1+{seed})%{pool_count})' + seed_join
+            self.sql(database, sql)
+            if progress:
+                progress(table_key(table) + ': ' + str(end) + '/' + str(entry['additional']) + ' model-linked rows loaded')
+
+    def generate_combinations(self, database, table, entry, catalog, seed, progress):
+        """Unused FK-backed keys; shared local FK columns are equality joins, never independent draws."""
+        spec = entry['generation']
+        target = relation(table)
+        ctes, joins, values = self.parent_pool(table, catalog)
+        keys = [values[c] for c in spec['key']]
+        present_key = ' AND '.join('old.' + qi(c) + '=' + values[c] for c in spec['key'])
+        selected = ','.join(expression + ' AS ' + qi(name) for name, expression in values.items())
+        ordering = ','.join(dict.fromkeys([*keys, *values.values()]))
+        ordinal_name = '__ds_ordinal'
+        while ordinal_name in {c['name'] for c in table['columns']}:
+            ordinal_name += '_'
+        ordinal = 'g.' + qi(ordinal_name)
+        columns, expressions = [], []
+        for column in table['columns']:
+            if column.get('generated'):
+                continue
+            name = column['name']
+            maximum = table['count']
+            if name in spec['generated_columns'] and column['type'] in ('int2', 'int4', 'int8'):
+                maximum = int(self.sql(database, f'SELECT COALESCE(max({qi(name)}),0) FROM {target}'))
+            if name in spec['generated_columns'] and column['type'] in TEMPORAL_TYPES:
+                baseline = "date '2000-01-01'" if column['type'] == 'date' else f"'2000-01-01 00:00:00+00'::{column['sql_type']}"
+                maximum = f'(SELECT COALESCE(max({qi(name)}),{baseline}) FROM {target})'
+            expression = ('g.' + qi(name) if name in values else
+                          self.column_expression(table, column, entry, seed, maximum, bool(table['count']), spec['generated_columns'], ordinal))
+            columns.append(qi(name)); expressions.append(expression)
+        batch_size = max(1000, min(int(self.h.config.get('data_samples', {}).get('batch_rows', 100_000)), 1_000_000))
+        seed_join = (' CROSS JOIN (SELECT * FROM ' + target + ' ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1) s') if table['count'] else ''
+        for start in range(1, entry['additional'] + 1, batch_size):
+            end = min(entry['additional'], start + batch_size - 1)
+            candidates = (f'ds_candidates AS MATERIALIZED (SELECT DISTINCT ON ({",".join(keys)}) {selected} '
+                          + ' '.join(joins) + f' WHERE NOT EXISTS(SELECT 1 FROM {target} old WHERE {present_key}) '
+                          + f'ORDER BY {ordering} LIMIT {end - start + 1})')
+            ranked = ('ds_ranked AS (SELECT *,row_number() OVER (ORDER BY ' + ','.join(qi(c) for c in spec['key'])
+                      + f')+{start - 1} AS {qi(ordinal_name)} FROM ds_candidates)')
+            sql = 'WITH ' + ','.join([*ctes, candidates, ranked])
+            sql += f' INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
+            sql += ','.join(expressions) + ' FROM ds_ranked g' + seed_join
+            self.sql(database, sql)
+            if int(self.sql(database, 'SELECT count(*) FROM ' + target)) != entry['existing'] + end:
+                raise RunnerError('SAMPLE_KEY_SPACE_EXHAUSTED')
+            if progress:
+                progress(table_key(table) + ': ' + str(end) + '/' + str(entry['additional']) + ' new key combinations loaded')
 
     def generate_table(self, database, table, entry, catalog, seed, progress=None):
         additional = entry['additional']
         if not additional:
             return
+        spec = entry.get('generation') or generation_spec(table, entry)
+        entry = {**entry, 'generation': spec}
+        if spec['problems']:
+            raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
+        if spec['strategy'] == 'combinations':
+            self.generate_combinations(database, table, entry, catalog, seed, progress)
+            self.sync_sequences(database, table)
+            return
+        if spec['strategy'] == 'joined_fk':
+            self.generate_joined(database, table, entry, catalog, seed, progress)
+            self.sync_sequences(database, table)
+            return
         target = relation(table)
         ctes, joins, fk_values = [], [], {}
-        for index, fk in enumerate(table['fks']):
+        for index, fk in enumerate(table['fks'] if spec['strategy'] != 'seed' else []):
             parent = catalog[fk['schema'] + '.' + fk['table']]
             present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
             parent_count = int(self.sql(database, 'SELECT count(*) FROM ' + relation(parent) + ' WHERE ' + present))
@@ -210,14 +336,16 @@ class SampleRunner:
             name = column['name']
             if column.get('generated'):
                 continue
-            unique = name in table['pk'] or any(u == [name] for u in table['unique']) or any(
-                i.get('unique') and i['columns'] == [name] for i in [*table['indexes'], *entry['indexes']])
+            unique = name in spec['generated_columns']
             if unique and column['type'] in ('int2', 'int4', 'int8'):
                 maximums[name] = int(self.sql(database, f'SELECT COALESCE(max({qi(name)}),0) FROM {target}'))
+            if unique and column['type'] in TEMPORAL_TYPES:
+                baseline = "date '2000-01-01'" if column['type'] == 'date' else f"'2000-01-01 00:00:00+00'::{column['sql_type']}"
+                maximums[name] = f'(SELECT COALESCE(max({qi(name)}),{baseline}) FROM {target})'
             if name in fk_values:
                 expression = fk_values[name]
             else:
-                expression = self.column_expression(table, column, entry, seed, maximums.get(name, table['count']), bool(table['count']))
+                expression = self.column_expression(table, column, entry, seed, maximums.get(name, table['count']), bool(table['count']), spec['generated_columns'])
             columns.append(qi(name))
             expressions.append(expression)
         # Bounded batches keep FK trigger queues and transaction sizes bounded. Parent ranks are
@@ -226,12 +354,16 @@ class SampleRunner:
         batch_size = max(1000, min(batch_size, 1_000_000))
         for start in range(1, additional + 1, batch_size):
             end = min(additional, start + batch_size - 1)
-            seed_join = f'CROSS JOIN (SELECT * FROM {target} ORDER BY {qi(table["pk"][0])} LIMIT 1) s' if table['count'] else ''
+            seed_join = f'CROSS JOIN (SELECT * FROM {target} ORDER BY ' + ','.join(qi(c) for c in spec['key']) + ' LIMIT 1) s' if table['count'] else ''
             sql = ('WITH ' + ','.join(ctes) + ' ' if ctes else '') + f'INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
             sql += ','.join(expressions) + f' FROM generate_series({start},{end}) g(i) {seed_join} ' + ' '.join(joins)
             self.sql(database, sql)
             if progress:
                 progress(table_key(table) + ': ' + str(end) + '/' + str(additional) + ' new rows loaded')
+        self.sync_sequences(database, table)
+
+    def sync_sequences(self, database, table):
+        target = relation(table)
         for column in table['columns']:
             if column.get('identity') or (column.get('default') or '').startswith('nextval('):
                 col = qi(column['name'])
@@ -250,6 +382,9 @@ class SampleRunner:
         metadata = self.inspect(database)
         if self.schema_hash(metadata) != dataset['built_schema']:
             raise RunnerError('SAMPLE_SCHEMA_CHANGED')
+        metadata, model_issues, _notes = effective_metadata(dataset['plan']['profile'], metadata)
+        if model_issues:
+            raise RunnerError('SAMPLE_SOURCE_MODEL_MISMATCH')
         catalog = {table_key(t): t for t in metadata}
         for entry in dataset['plan']['tables']:
             if catalog[table_key(entry)]['count'] != entry['target']:
@@ -266,8 +401,9 @@ class SampleRunner:
                     some_present = ' OR '.join('c.' + qi(c) + ' IS NOT NULL' for c in fk['columns'])
                     invalid += f' OR (({some_null}) AND ({some_present}))'
                 if self.sql(database, f'SELECT EXISTS(SELECT 1 FROM {relation(table)} c WHERE {invalid})') == 't':
-                    raise RunnerError('SAMPLE_FOREIGN_KEY_INVALID')
+                    raise RunnerError('SAMPLE_SAMPLING_REFERENCE_INVALID' if fk.get('sample_evidence') else 'SAMPLE_FOREIGN_KEY_INVALID')
         return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
+                'sampling_references_checked': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
                 'business_validation': 'Application smoke test required when activating the dataset.'}
 
     def dataset(self, job_id):
@@ -406,7 +542,8 @@ class SampleRunner:
                                  self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
                 if plan['issues']:
                     raise RunnerError('SAMPLE_PLAN_CHANGED')
-                catalog = {table_key(t): t for t in metadata}
+                generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata)
+                catalog = {table_key(t): t for t in generation_metadata}
                 entries = {table_key(t): t for t in plan['tables']}
                 for key in plan['order']:
                     log('generate', key + ': adding ' + str(entries[key]['additional']) + ' rows')
@@ -444,7 +581,12 @@ class SampleRunner:
             log(action, 'Completed')
         except Exception as exc:
             code = exc.code if isinstance(exc, RunnerError) else 'SAMPLE_OPERATION_FAILED'
+            hints = {'SAMPLE_KEY_SPACE_EXHAUSTED': ' There are not enough unused valid parent-key combinations for the requested count; add parent seed data or lower this table target.',
+                     'SAMPLE_COLUMN_RULE_REQUIRED': ' Supply a valid baseline row or explicit column rule for required business/reference values.',
+                     'SAMPLE_PARENT_EMPTY': ' No coherent parent tuples are available. Seed the required parent/lookup records or include their generation targets.',
+                     'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
+                     'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,
-                'message': 'Sample job failed; inspect this job and host configuration.' + health_diagnostic(exc)})
+                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc)})
             log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + '; staging DB and backups retained.')
         return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'SAMPLE_OPERATION_FAILED')}

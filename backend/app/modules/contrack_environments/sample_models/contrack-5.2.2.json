@@ -1,0 +1,5545 @@
+{
+  "id": "contrack-5.2.2",
+  "schema_version": "5.2.2",
+  "provenance": {
+    "kind": "static_source_analysis",
+    "live_database_verified": false,
+    "files": {
+      "tables.csv": "c9d427886f70b68569afc20819ef50d10f27aab2b75c79d253b0ad81f3dda5b9",
+      "columns.csv": "a6022bb84ae68aa04acca762013ba7da3e69f3f051780b34fccf1bfd12c63f80",
+      "relationships.csv": "038b175f3df10ff49412e1eb84688b09c8221aaf65fec91bf44cd1603aada2e7",
+      "project-export-mapping.json": "8f202262e601593a4fb8e10c7392d273d1771523092b4dee17b975f138a2e959",
+      "README.md": "2ed6f2e7b189d5fa5846cf33486da0621fe0f1acecbb21f4d780b763b9a4e2bc",
+      "project-relationship-diagram.md": "071a3e48a2551faf2d275183df814e96ec2ec09529551f72b945b20eff176ffb",
+      "unresolved-items.md": "5203a9dd8f643dc07e7930dbda077d0e3a5e48f3e52886ce120b5d714fd821c6"
+    }
+  },
+  "tables": [
+    {
+      "name": "admin_user",
+      "primary_key": [
+        "user_seq_no"
+      ],
+      "columns": [
+        "current_login_date",
+        "lang",
+        "password",
+        "previous_login_date",
+        "user_id",
+        "user_name",
+        "user_seq_no",
+        "user_status"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "ai",
+      "primary_key": [
+        "task_id"
+      ],
+      "columns": [
+        "branch_uuid",
+        "project_id",
+        "task_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "ai_booking_training",
+      "primary_key": [
+        "task_id",
+        "ai_server_uri",
+        "product_uuid"
+      ],
+      "columns": [
+        "ai_server_uri",
+        "ai_training_status",
+        "booking_training_date",
+        "booking_training_time",
+        "created_date_time",
+        "product_uuid",
+        "project_id",
+        "task_id",
+        "updated_date_time"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "ai_llm_model",
+      "primary_key": [
+        "ai_model_uuid",
+        "project_id"
+      ],
+      "columns": [
+        "ai_model_uuid",
+        "api_endpoint",
+        "api_version",
+        "created_date_time",
+        "display_name",
+        "name",
+        "project_id",
+        "provider",
+        "rate_limit",
+        "rate_limit_rpm",
+        "rate_limit_tpm",
+        "secret_key",
+        "status",
+        "updated_date_time"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "ai_training_schedule_setting",
+      "primary_key": [
+        "project_id"
+      ],
+      "columns": [
+        "ai_training_day",
+        "ai_training_max_time",
+        "ai_training_time_from",
+        "ai_training_time_to",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "analysis_task",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "analysis_task_id",
+        "file_uuid"
+      ],
+      "columns": [
+        "account",
+        "analysis_flag",
+        "analysis_results",
+        "analysis_task_id",
+        "auto_registration",
+        "branch_uuid",
+        "change_management_credentials",
+        "comment",
+        "created_at",
+        "destination_domain_uuid",
+        "destination_path",
+        "document_password",
+        "error_info",
+        "file_uuid",
+        "impact_analysis",
+        "ip_address",
+        "machine_name",
+        "product_uuid",
+        "project_id",
+        "registration_flag",
+        "repositories",
+        "repository_path",
+        "rule_uuid",
+        "ticket_creation",
+        "timeout_period",
+        "upload_filename",
+        "upload_flag"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "file",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "project_id",
+            "destination_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "branch_in_repository",
+          "columns": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "parsing_rule",
+          "columns": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "attribute",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "attribute_uuid"
+      ],
+      "columns": [
+        "attribute_uuid",
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "updated_at",
+        "updated_by",
+        "value"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "attribute_datatype",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "attribute_uuid"
+      ],
+      "columns": [
+        "accuracy",
+        "attribute_uuid",
+        "branch_uuid",
+        "data_type",
+        "data_type_id",
+        "data_type_long_name",
+        "max_length",
+        "max_value",
+        "min_value",
+        "multi_select",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "attribute_setting",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "attribute_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "attribute_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "attribute_enum",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "attribute_uuid",
+        "enum_identifier"
+      ],
+      "columns": [
+        "attribute_uuid",
+        "branch_uuid",
+        "enum_identifier",
+        "member_name",
+        "project_id",
+        "value"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "attribute_evidence_datatype",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "evidence_attribute_uuid"
+      ],
+      "columns": [
+        "accuracy",
+        "branch_uuid",
+        "data_type",
+        "data_type_id",
+        "data_type_long_name",
+        "evidence_attribute_uuid",
+        "max_length",
+        "max_value",
+        "min_value",
+        "multi_select",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "attribute_evidence_setting",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "evidence_attribute_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "evidence_attribute_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "attribute_evidence_enum",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "evidence_attribute_uuid",
+        "attribute_evidence_setting_uuid"
+      ],
+      "columns": [
+        "attribute_evidence_setting_color",
+        "attribute_evidence_setting_name",
+        "attribute_evidence_setting_uuid",
+        "attribute_evidence_setting_value",
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "display_order",
+        "enum_identifier",
+        "evidence_attribute_uuid",
+        "project_id",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "attribute_evidence_setting",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "evidence_attribute_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "display_order",
+        "evidence_attribute_name",
+        "evidence_attribute_uuid",
+        "evidence_status",
+        "evidence_type",
+        "input_rules",
+        "mold",
+        "project_id",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "attribute_setting",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "attribute_uuid"
+      ],
+      "columns": [
+        "attribute_name",
+        "attribute_uuid",
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "project_id",
+        "spec_attribute_long_name",
+        "spec_type_id",
+        "spec_type_kind",
+        "unavailable_edit_flag",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "attribute_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "attribute_uuid"
+      ],
+      "columns": [
+        "attribute_name",
+        "attribute_uuid",
+        "branch_uuid",
+        "contrack_revision",
+        "element_name",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "update_status",
+        "value"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "auto_trace_destination",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "seq"
+      ],
+      "columns": [
+        "branch_uuid",
+        "destination_domain_uuid",
+        "direction",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "seq",
+        "trace_destination_id",
+        "trace_type_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "trace_destination_id"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "destination_domain_uuid"
+          ],
+          "references": [
+            "domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "branch_uuid"
+          ],
+          "references": [
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "auto_trace_destination_setting",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "domain_uuid",
+        "trace_destination_setting_seq"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "destination_domain_uuid",
+        "direction",
+        "domain_uuid",
+        "project_id",
+        "rule_prefix",
+        "rule_suffix",
+        "trace_destination_setting_seq",
+        "trace_type_uuid",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "auto_trace_destination_temp",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "file_uuid",
+        "element_uuid",
+        "seq",
+        "analysis_task_id"
+      ],
+      "columns": [
+        "analysis_task_id",
+        "branch_uuid",
+        "destination_domain_uuid",
+        "direction",
+        "element_uuid",
+        "file_uuid",
+        "project_id",
+        "seq",
+        "trace_destination_id",
+        "trace_type_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "auto_trace_element_id",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "seq"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_id",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "seq"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "element_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "auto_trace_element_id_setting",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "domain_uuid",
+        "seq"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "domain_uuid",
+        "exclude_element_body",
+        "exclude_root_element",
+        "extract_rule",
+        "project_id",
+        "seq",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "auto_trace_element_id_temp",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "file_uuid",
+        "element_uuid",
+        "seq",
+        "analysis_task_id"
+      ],
+      "columns": [
+        "analysis_task_id",
+        "branch_uuid",
+        "element_id",
+        "element_uuid",
+        "file_uuid",
+        "project_id",
+        "seq"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "branch",
+      "primary_key": [
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_description",
+        "branch_name",
+        "branch_name_in_repos",
+        "branch_status",
+        "branch_uuid",
+        "display_order",
+        "locked",
+        "migration_locked",
+        "project_id",
+        "removed"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "branch_in_repository",
+          "columns": [
+            "branch_uuid"
+          ],
+          "references": [
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "individual_data_transfer",
+          "columns": [
+            "branch_uuid"
+          ],
+          "references": [
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "branch_in_repository",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "repository_uuid",
+        "branch_in_repository_uuid"
+      ],
+      "columns": [
+        "base_revision",
+        "branch_in_reporitory_path",
+        "branch_in_repository_uuid",
+        "branch_uuid",
+        "is_branch_tag",
+        "is_default_branch",
+        "is_direct_push_prohibition",
+        "project_id",
+        "repository_name",
+        "repository_uuid",
+        "stream_position",
+        "tag_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "repository_setting",
+          "columns": [
+            "repository_uuid"
+          ],
+          "references": [
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tag",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "branch_in_repository_uuid",
+            "repository_uuid",
+            "tag_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "branch_in_repository_uuid",
+            "repository_uuid",
+            "tag_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "client_processing_task",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "client_processing_id",
+        "client_processing_mode"
+      ],
+      "columns": [
+        "branch_uuid",
+        "client_processed_flag",
+        "client_processing_id",
+        "client_processing_mode",
+        "created_at",
+        "error_info",
+        "ip_address",
+        "machine_name",
+        "process_info",
+        "project_id",
+        "repositories",
+        "result"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "client_processing_task_error",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "client_processing_id",
+        "seq"
+      ],
+      "columns": [
+        "branch_uuid",
+        "client_processing_id",
+        "detail",
+        "project_id",
+        "seq"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "common_data_transfer",
+      "primary_key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "transfer_end_time",
+        "transfer_error_status",
+        "transfer_start_time",
+        "transfer_status"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "configuration_controlled_item",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "domain_uuid",
+        "product_uuid",
+        "configuration_controlled_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "configuration_controlled_uuid",
+        "created_at",
+        "created_by",
+        "domain_uuid",
+        "product_uuid",
+        "project_id",
+        "updated_at",
+        "updated_by",
+        "value"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "configuration_controlled_item_datatype",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "configuration_controlled_item_setting_uuid"
+      ],
+      "columns": [
+        "accuracy",
+        "branch_uuid",
+        "configuration_controlled_item_setting_uuid",
+        "data_type",
+        "data_type_id",
+        "data_type_long_name",
+        "max_length",
+        "max_value",
+        "min_value",
+        "multi_select",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "configuration_controlled_item_setting",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "configuration_controlled_item_setting_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "configuration_controlled_item_setting_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "configuration_controlled_item_enum",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "configuration_controlled_item_setting_uuid",
+        "enum_identifier"
+      ],
+      "columns": [
+        "branch_uuid",
+        "configuration_controlled_item_setting_uuid",
+        "enum_identifier",
+        "member_name",
+        "project_id",
+        "value"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "configuration_controlled_item_setting",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "configuration_controlled_item_setting_uuid"
+      ],
+      "columns": [
+        "attribute_name",
+        "branch_uuid",
+        "configuration_controlled_item_setting_uuid",
+        "created_at",
+        "created_by",
+        "display",
+        "input_rules",
+        "mold",
+        "project_id",
+        "seq",
+        "type",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "contrack_user",
+      "primary_key": [
+        "user_seq_no"
+      ],
+      "columns": [
+        "is_user_api_usage",
+        "lang",
+        "password",
+        "user_id",
+        "user_name",
+        "user_seq_no",
+        "user_status"
+      ],
+      "scope": "shared_lookup",
+      "generate": false,
+      "relations": [
+        {
+          "table": "project_member",
+          "columns": [
+            "user_seq_no"
+          ],
+          "references": [
+            "user_seq_no"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "coverage_exclusion_setting",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "domain_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "domain_uuid",
+        "element_uuid",
+        "notes",
+        "product_uuid",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "coverage_exclusion_setting_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "domain_uuid",
+        "update_status"
+      ],
+      "columns": [
+        "branch_uuid",
+        "contrack_revision",
+        "domain_uuid",
+        "element_name",
+        "element_uuid",
+        "notes",
+        "product_uuid",
+        "project_id",
+        "update_status"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "diffs_analysis_result",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "analysis_task_id",
+        "file_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "after_body",
+        "after_name",
+        "analysis_task_id",
+        "before_body",
+        "before_name",
+        "branch_uuid",
+        "depth",
+        "element_uuid",
+        "file_uuid",
+        "image_hash",
+        "index",
+        "left_end",
+        "new_depth",
+        "new_image_hash",
+        "operation",
+        "original_name",
+        "parent_element_uuid",
+        "position",
+        "project_id",
+        "right_end"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "diversion_situation",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "copy_from_branch",
+        "copy_to_branch",
+        "product_uuid",
+        "project_id",
+        "revision"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "domain_reference",
+      "primary_key": [
+        "project_id",
+        "upper_domain_uuid",
+        "lower_domain_uuid"
+      ],
+      "columns": [
+        "is_result_evidence_pair",
+        "lower_domain_uuid",
+        "project_id",
+        "upper_domain_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "project_id",
+            "upper_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "project_id",
+            "lower_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "project_id",
+            "upper_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "project_id",
+            "lower_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "upper_domain_uuid",
+            "project_id"
+          ],
+          "references": [
+            "product_domain_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "lower_domain_uuid",
+            "project_id"
+          ],
+          "references": [
+            "product_domain_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "lower_domain_uuid"
+          ],
+          "references": [
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "domain_user_role_permission",
+      "primary_key": [
+        "project_id",
+        "product_domain_uuid",
+        "user_role_seq_no"
+      ],
+      "columns": [
+        "permission",
+        "product_domain_uuid",
+        "project_id",
+        "user_role_seq_no"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "user_role",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "upper_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "lower_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "user_role",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "element",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "body",
+        "branch_uuid",
+        "depth",
+        "element_uuid",
+        "identifier",
+        "image_hash",
+        "index",
+        "is_ignore",
+        "left_end",
+        "name",
+        "originalName",
+        "parent_element_uuid",
+        "position",
+        "product_uuid",
+        "project_id",
+        "right_end"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product_status_transaction",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_destination",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace",
+          "columns": [
+            "project_id",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "upper_product_uuid",
+            "upper_element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "coverage_exclusion_setting",
+          "columns": [
+            "element_uuid",
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace",
+          "columns": [
+            "project_id",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "lower_product_uuid",
+            "lower_element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "product_uuid",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "product_uuid"
+          ],
+          "references": [
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_status_transaction",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "element_analysis_result",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "analysis_task_id",
+        "file_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "analysis_task_id",
+        "branch_uuid",
+        "depth",
+        "element_body",
+        "element_name",
+        "element_original_name",
+        "element_uuid",
+        "file_uuid",
+        "identifier",
+        "image_hash",
+        "index",
+        "is_ignore",
+        "left_end",
+        "parent_element_uuid",
+        "position",
+        "project_id",
+        "right_end"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "element_reqif",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_type_name",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "upper_element_ids"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "element_risk_level",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "risk_type_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "risk_level_uuid",
+        "risk_type_uuid",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "risk_level",
+          "columns": [
+            "risk_level_uuid"
+          ],
+          "references": [
+            "risk_level_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "risk_level",
+          "columns": [
+            "risk_level_uuid",
+            "project_id"
+          ],
+          "references": [
+            "risk_level_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "risk_type",
+          "columns": [
+            "risk_type_uuid",
+            "project_id"
+          ],
+          "references": [
+            "risk_type_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "element_risk_level_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "risk_type_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "contrack_revision",
+        "element_name",
+        "element_uuid",
+        "new_risk_level_name",
+        "new_risk_level_uuid",
+        "product_uuid",
+        "project_id",
+        "risk_level_name",
+        "risk_level_uuid",
+        "risk_type_name",
+        "risk_type_uuid",
+        "update_status",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "element_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "body",
+        "branch_uuid",
+        "contrack_revision",
+        "depth",
+        "element_uuid",
+        "image_hash",
+        "index",
+        "left_end",
+        "name",
+        "new_body",
+        "new_depth",
+        "new_element_uuid",
+        "new_image_hash",
+        "new_name",
+        "original_name",
+        "parent_element_uuid",
+        "position",
+        "product_uuid",
+        "project_id",
+        "right_end",
+        "update_status"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "file",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "file_uuid"
+      ],
+      "columns": [
+        "author",
+        "branch_uuid",
+        "changed_by_repository",
+        "created_at",
+        "file_hash",
+        "file_uuid",
+        "hash_commit",
+        "is_page",
+        "project_id",
+        "repository_path",
+        "repository_uuid",
+        "revision",
+        "third_party_file_id",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "attachment",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product",
+          "columns": [
+            "file_uuid"
+          ],
+          "references": [
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "repository_setting",
+          "columns": [
+            "repository_uuid"
+          ],
+          "references": [
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "file_flag_edit",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "file_uuid",
+        "userid",
+        "action"
+      ],
+      "columns": [
+        "action",
+        "branch_uuid",
+        "file_uuid",
+        "project_id",
+        "updated_at",
+        "userid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "file",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "file_parse_element",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "body",
+        "branch_uuid",
+        "depth",
+        "element_uuid",
+        "image_hash",
+        "index",
+        "is_ignore",
+        "left_end",
+        "name",
+        "originalName",
+        "parent_element_uuid",
+        "position",
+        "product_uuid",
+        "project_id",
+        "right_end"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "floating_forced_logout",
+      "primary_key": [
+        "user_id",
+        "ip_address",
+        "host_name"
+      ],
+      "columns": [
+        "admin_user_id",
+        "host_name",
+        "ip_address",
+        "logout_by",
+        "regist_time",
+        "user_id"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "floating_license",
+      "primary_key": [
+        "allow_disconnect_h",
+        "allow_disconnect_mi",
+        "max_continue_h",
+        "max_continue_mi"
+      ],
+      "columns": [
+        "allow_disconnect_h",
+        "allow_disconnect_mi",
+        "max_continue_h",
+        "max_continue_mi"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "floating_notification",
+      "primary_key": [
+        "id"
+      ],
+      "columns": [
+        "comment",
+        "id",
+        "regist_time",
+        "user_id",
+        "wait_user_id"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "floating_waiting_user",
+      "primary_key": [
+        "regist_date",
+        "regist_time",
+        "regist_day_of_week",
+        "user_id",
+        "connect_start_time"
+      ],
+      "columns": [
+        "connect_start_time",
+        "regist_date",
+        "regist_day_of_week",
+        "regist_time",
+        "user_id"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "fmea",
+      "primary_key": [
+        "fmea_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "fmea_type",
+        "seq"
+      ],
+      "columns": [
+        "action_token_evidence",
+        "after_ap1",
+        "after_ap2",
+        "after_ap3",
+        "after_ap4",
+        "after_ap5",
+        "after_ap_background",
+        "after_d1",
+        "after_d2",
+        "after_d3",
+        "after_d4",
+        "after_d5",
+        "after_d_background",
+        "after_diagnostic_monitoring",
+        "after_diagnostic_monitoring_background",
+        "after_f1",
+        "after_f2",
+        "after_f3",
+        "after_f4",
+        "after_f5",
+        "after_f_background",
+        "after_failure_effect",
+        "after_failure_effect_background",
+        "after_m1",
+        "after_m2",
+        "after_m3",
+        "after_m4",
+        "after_m5",
+        "after_m_background",
+        "after_o1",
+        "after_o2",
+        "after_o3",
+        "after_o4",
+        "after_o5",
+        "after_o_background",
+        "after_rpn_background",
+        "after_s1",
+        "after_s2",
+        "after_s3",
+        "after_s4",
+        "after_s5",
+        "after_s_after_msr1",
+        "after_s_after_msr2",
+        "after_s_after_msr3",
+        "after_s_after_msr4",
+        "after_s_after_msr5",
+        "after_s_after_msr_background",
+        "after_s_background",
+        "after_special_characteristics",
+        "after_special_characteristics_background",
+        "after_system_response",
+        "after_system_response_background",
+        "before_ap1",
+        "before_ap2",
+        "before_ap3",
+        "before_ap4",
+        "before_ap5",
+        "before_d1",
+        "before_d2",
+        "before_d3",
+        "before_d4",
+        "before_d5",
+        "before_diagnostic_monitoring",
+        "before_diagnostic_monitoring_uuid",
+        "before_f1",
+        "before_f2",
+        "before_f3",
+        "before_f4",
+        "before_f5",
+        "before_m1",
+        "before_m2",
+        "before_m3",
+        "before_m4",
+        "before_m5",
+        "before_msr_ap1",
+        "before_msr_ap2",
+        "before_msr_ap3",
+        "before_msr_ap4",
+        "before_msr_ap5",
+        "before_o1",
+        "before_o2",
+        "before_o3",
+        "before_o4",
+        "before_o5",
+        "before_s1",
+        "before_s2",
+        "before_s3",
+        "before_s4",
+        "before_s5",
+        "before_s_after_msr1",
+        "before_s_after_msr2",
+        "before_s_after_msr3",
+        "before_s_after_msr4",
+        "before_s_after_msr5",
+        "before_special_characteristics",
+        "before_system_response",
+        "branch_uuid",
+        "completion_date",
+        "detection_action",
+        "detection_control",
+        "detection_control_uuid",
+        "diagnostic_coverage1",
+        "diagnostic_coverage2",
+        "diagnostic_coverage3",
+        "diagnostic_coverage4",
+        "diagnostic_coverage5",
+        "failure_cause",
+        "failure_effect",
+        "failure_effect_after_msr",
+        "failure_effect_after_msr_uuid",
+        "failure_effect_uuid",
+        "failure_mode",
+        "failure_mode_distribution",
+        "failure_mode_type",
+        "failure_rate",
+        "filter_code",
+        "fmea_set_uuid",
+        "fmea_type",
+        "fmea_uuid",
+        "focus_element_function_uuid",
+        "focus_element_uuid",
+        "guideWord",
+        "higher_element_product_uuid",
+        "higher_element_uuid",
+        "higher_function_uuid",
+        "is_load_failure_rate",
+        "lower_element_product_uuid",
+        "lower_element_uuid",
+        "lower_function_uuid",
+        "prevention_action",
+        "prevention_control",
+        "prevention_control_uuid",
+        "product_uuid",
+        "project_id",
+        "rationale_frequency",
+        "rationale_frequency_uuid",
+        "remark",
+        "residual_failure_rate",
+        "responsible_persons_name",
+        "safety_related_parts",
+        "seq",
+        "status",
+        "target_completion_date",
+        "ticket",
+        "violation_of_safety_goal"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "element",
+          "columns": [
+            "higher_element_uuid",
+            "project_id",
+            "branch_uuid",
+            "higher_element_product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "focus_element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "lower_element_uuid",
+            "project_id",
+            "branch_uuid",
+            "lower_element_product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "higher_function_uuid",
+            "project_id",
+            "branch_uuid",
+            "higher_element_product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "focus_element_function_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "lower_function_uuid",
+            "project_id",
+            "branch_uuid",
+            "lower_element_product_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "fmea_action_priority",
+      "primary_key": [
+        "action_priority_uuid",
+        "vendor_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "action_priority_uuid",
+        "ap",
+        "attribute1_max",
+        "attribute1_min",
+        "attribute2_max",
+        "attribute2_min",
+        "attribute3_max",
+        "attribute3_min",
+        "branch_uuid",
+        "project_id",
+        "type",
+        "updated_at",
+        "vendor_uuid",
+        "version",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_condition",
+      "primary_key": [
+        "fmea_condition_uuid",
+        "fmea_filter_setting_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "conditions2_date",
+        "conditions2_text",
+        "filter_target_type",
+        "fmea_condition_uuid",
+        "fmea_filter_setting_uuid",
+        "is_denial",
+        "json_conditions1",
+        "json_selectable_item",
+        "no",
+        "project_id",
+        "sub_filter",
+        "sub_filter_name"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_display_column",
+      "primary_key": [
+        "fmea_display_column_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_date",
+        "description",
+        "fmea_display_column_uuid",
+        "fmea_type",
+        "is_display_all",
+        "name",
+        "project_id",
+        "updated_date",
+        "version"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_display_column_detail",
+      "primary_key": [
+        "fmea_display_column_uuid",
+        "fmea_display_column_detail_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "column_name",
+        "display_order",
+        "fmea_display_column_detail_uuid",
+        "fmea_display_column_uuid",
+        "is_fix",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_domain",
+      "primary_key": [
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "fmea_domain_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "fmea_domain_uuid",
+        "fmea_set_uuid",
+        "is_failure_analysis",
+        "project_id",
+        "updated_at",
+        "version",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_domain_higher",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "fmea_set_uuid",
+        "fmea_domain_uuid",
+        "fmea_domain_higher_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "fmea_domain_higher_uuid",
+        "fmea_domain_uuid",
+        "fmea_set_uuid",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_domain_lower",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "fmea_set_uuid",
+        "fmea_domain_uuid",
+        "fmea_domain_lower_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "fmea_domain_lower_uuid",
+        "fmea_domain_uuid",
+        "fmea_set_uuid",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_failure_mode",
+      "primary_key": [
+        "failure_mode_uuid",
+        "guide_word_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "distribution",
+        "failure_mode_uuid",
+        "guide_word_uuid",
+        "name",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_filter_setting",
+      "primary_key": [
+        "fmea_filter_setting_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "combination_type",
+        "created_date",
+        "description",
+        "difficult_disp",
+        "fmea_filter_setting_uuid",
+        "name",
+        "project_id",
+        "updated_date",
+        "version"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_guideword",
+      "primary_key": [
+        "guide_word_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_by",
+        "created_date",
+        "failure_analysis_target",
+        "guide_word_type",
+        "guide_word_uuid",
+        "project_id",
+        "updated_at",
+        "updated_by",
+        "version",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_higher",
+      "primary_key": [
+        "fmea_higher_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_level",
+        "fmea_higher_uuid",
+        "fmea_set_uuid",
+        "function_level",
+        "product_uuid",
+        "project_id",
+        "updated_at",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "fmea_higher_detail",
+          "columns": [
+            "fmea_set_uuid",
+            "fmea_higher_uuid"
+          ],
+          "references": [
+            "fmea_set_uuid",
+            "fmea_higher_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "fmea_higher_detail",
+      "primary_key": [
+        "fmea_higher_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "function_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_uuid",
+        "fmea_higher_uuid",
+        "fmea_set_uuid",
+        "function_uuid",
+        "product_uuid",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "element",
+          "columns": [
+            "element_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "function_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "fmea_lower",
+      "primary_key": [
+        "fmea_lower_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_level",
+        "fmea_lower_uuid",
+        "fmea_set_uuid",
+        "function_level",
+        "product_uuid",
+        "project_id",
+        "updated_at",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "fmea_lower_detail",
+          "columns": [
+            "fmea_set_uuid",
+            "fmea_lower_uuid"
+          ],
+          "references": [
+            "fmea_set_uuid",
+            "fmea_lower_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "fmea_lower_detail",
+      "primary_key": [
+        "fmea_lower_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "function_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_uuid",
+        "fmea_lower_uuid",
+        "fmea_set_uuid",
+        "function_uuid",
+        "product_uuid",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "element",
+          "columns": [
+            "element_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "function_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "fmea_rating",
+      "primary_key": [
+        "fmea_rating_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "fmea_rating_name",
+        "fmea_rating_uuid",
+        "project_id",
+        "stt",
+        "type",
+        "updated_at",
+        "version",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_rating_involuntary",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "fmea_rating_uuid",
+        "vendor_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "diagnosticCoverage",
+        "fmea_rating_uuid",
+        "involuntaryValue",
+        "project_id",
+        "vendor_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_selected_rating",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "fmea_set_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "fmea_set_uuid",
+        "product_uuid",
+        "project_id",
+        "selected_before_diagnostic_monitoring",
+        "selected_detection_control_dfmea",
+        "selected_detection_control_pfmea",
+        "selected_failuer_effect",
+        "selected_failure_effect_after_msr",
+        "selected_prevention_control_dfmea",
+        "selected_prevention_control_pfmea",
+        "selected_rationale_frequency"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_set",
+      "primary_key": [
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "fmea_set_uuid",
+        "name",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "fmea_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "fmea_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "fmea_type",
+        "seq"
+      ],
+      "columns": [
+        "action_token_evidence",
+        "after_ap1",
+        "after_ap2",
+        "after_ap3",
+        "after_ap4",
+        "after_ap5",
+        "after_ap_background",
+        "after_d1",
+        "after_d2",
+        "after_d3",
+        "after_d4",
+        "after_d5",
+        "after_d_background",
+        "after_diagnostic_monitoring",
+        "after_diagnostic_monitoring_background",
+        "after_f1",
+        "after_f2",
+        "after_f3",
+        "after_f4",
+        "after_f5",
+        "after_f_background",
+        "after_failure_effect",
+        "after_failure_effect_background",
+        "after_m1",
+        "after_m2",
+        "after_m3",
+        "after_m4",
+        "after_m5",
+        "after_m_background",
+        "after_o1",
+        "after_o2",
+        "after_o3",
+        "after_o4",
+        "after_o5",
+        "after_o_background",
+        "after_rpn_background",
+        "after_s1",
+        "after_s2",
+        "after_s3",
+        "after_s4",
+        "after_s5",
+        "after_s_after_msr1",
+        "after_s_after_msr2",
+        "after_s_after_msr3",
+        "after_s_after_msr4",
+        "after_s_after_msr5",
+        "after_s_after_msr_background",
+        "after_s_background",
+        "after_special_characteristics",
+        "after_special_characteristics_background",
+        "after_system_response",
+        "after_system_response_background",
+        "before_ap1",
+        "before_ap2",
+        "before_ap3",
+        "before_ap4",
+        "before_ap5",
+        "before_d1",
+        "before_d2",
+        "before_d3",
+        "before_d4",
+        "before_d5",
+        "before_diagnostic_monitoring",
+        "before_diagnostic_monitoring_uuid",
+        "before_f1",
+        "before_f2",
+        "before_f3",
+        "before_f4",
+        "before_f5",
+        "before_m1",
+        "before_m2",
+        "before_m3",
+        "before_m4",
+        "before_m5",
+        "before_msr_ap1",
+        "before_msr_ap2",
+        "before_msr_ap3",
+        "before_msr_ap4",
+        "before_msr_ap5",
+        "before_o1",
+        "before_o2",
+        "before_o3",
+        "before_o4",
+        "before_o5",
+        "before_s1",
+        "before_s2",
+        "before_s3",
+        "before_s4",
+        "before_s5",
+        "before_s_after_msr1",
+        "before_s_after_msr2",
+        "before_s_after_msr3",
+        "before_s_after_msr4",
+        "before_s_after_msr5",
+        "before_special_characteristics",
+        "before_system_response",
+        "branch_uuid",
+        "completion_date",
+        "contrack_revision",
+        "detection_action",
+        "detection_control",
+        "detection_control_uuid",
+        "diagnostic_coverage1",
+        "diagnostic_coverage2",
+        "diagnostic_coverage3",
+        "diagnostic_coverage4",
+        "diagnostic_coverage5",
+        "failure_cause",
+        "failure_effect",
+        "failure_effect_after_msr",
+        "failure_effect_after_msr_uuid",
+        "failure_effect_uuid",
+        "failure_mode",
+        "failure_mode_distribution",
+        "failure_mode_type",
+        "failure_rate",
+        "filter_code",
+        "fmea_set_uuid",
+        "fmea_type",
+        "fmea_uuid",
+        "focus_element_function_uuid",
+        "focus_element_uuid",
+        "guideWord",
+        "higher_element_product_uuid",
+        "higher_element_uuid",
+        "higher_function_uuid",
+        "is_load_failure_rate",
+        "lower_element_product_uuid",
+        "lower_element_uuid",
+        "lower_function_uuid",
+        "prevention_action",
+        "prevention_control",
+        "prevention_control_uuid",
+        "product_uuid",
+        "project_id",
+        "rationale_frequency",
+        "rationale_frequency_uuid",
+        "remark",
+        "residual_failure_rate",
+        "responsible_persons_name",
+        "safety_related_parts",
+        "seq",
+        "status",
+        "target_completion_date",
+        "ticket",
+        "update_status",
+        "violation_of_safety_goal"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "fmea_vendor",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "vendor_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "name",
+        "project_id",
+        "stt",
+        "updated_at",
+        "vendor_uuid",
+        "version",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "focus_element",
+      "primary_key": [
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "focus_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_date",
+        "element_level",
+        "failure_rate_row",
+        "fmea_set_uuid",
+        "focus_element_uuid",
+        "function_level",
+        "product_uuid",
+        "project_id",
+        "updated_at",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "focus_element_detail",
+          "columns": [
+            "fmea_set_uuid",
+            "focus_element_uuid"
+          ],
+          "references": [
+            "fmea_set_uuid",
+            "focus_element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "focus_element_detail",
+      "primary_key": [
+        "focus_element_uuid",
+        "fmea_set_uuid",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "function_uuid",
+        "type"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_uuid",
+        "fmea_set_uuid",
+        "focus_element_uuid",
+        "function_uuid",
+        "product_uuid",
+        "project_id",
+        "type"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "element",
+          "columns": [
+            "element_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "function_uuid"
+          ],
+          "references": [
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "History",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "contrack_revision"
+      ],
+      "columns": [
+        "box_stream_position",
+        "branch_uuid",
+        "changed_by_system",
+        "comment",
+        "contrack_revision",
+        "created_by",
+        "current_login_date",
+        "project_id",
+        "repository_name",
+        "revision",
+        "tag_uuid"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": [
+        {
+          "table": "history_detail",
+          "columns": [
+            "branch_uuid",
+            "project_id"
+          ],
+          "references": [
+            "branch_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "history_detail",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "contrack_revision",
+        "seq"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "contrack_revision",
+        "copy_from_branch_uuid",
+        "copy_to_branch_uuid",
+        "domain_uuid",
+        "history_type",
+        "lower_domain_uuid",
+        "lower_product_tree_path",
+        "lower_product_uuid",
+        "move_from_tree_path",
+        "move_to_tree_path",
+        "product_uuid",
+        "project_id",
+        "seq",
+        "tree_path",
+        "tree_uuid",
+        "upper_domain_uuid",
+        "upper_product_tree_path",
+        "upper_product_uuid"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": [
+        {
+          "table": "History",
+          "columns": [
+            "contrack_revision"
+          ],
+          "references": [
+            "contrack_revision"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "History",
+          "columns": [
+            "contrack_revision",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "contrack_revision",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "impact_analysis_result",
+      "primary_key": [
+        "impact_analysis_id"
+      ],
+      "columns": [
+        "analysis_task_id",
+        "branch_uuid",
+        "direction",
+        "domain_name",
+        "element_body",
+        "element_name",
+        "file_name",
+        "file_uuid",
+        "impact_analysis_id",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "individual_data_transfer",
+      "primary_key": [
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "actual_transfer_end_time",
+        "actual_transfer_start_time",
+        "branch_uuid",
+        "plan_transfer_end_time",
+        "plan_transfer_start_time",
+        "project_id",
+        "transfer_error_reason",
+        "transfer_status"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "in_process_trace",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "project_id",
+        "trace_type_uuid",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product",
+          "columns": [
+            "upper_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "lower_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "upper_element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "lower_element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "upper_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "lower_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "trace_line_type",
+          "columns": [
+            "trace_type_uuid",
+            "project_id"
+          ],
+          "references": [
+            "trace_type_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "in_process_trace_status",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "upper_product_uuid",
+            "upper_element_uuid",
+            "lower_product_uuid",
+            "lower_element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "upper_product_uuid",
+            "upper_element_uuid",
+            "lower_product_uuid",
+            "lower_element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "lower_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "upper_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "in_process_trace_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "contrack_revision",
+        "lower_element_name",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "new_trace_type_name",
+        "new_trace_type_uuid",
+        "project_id",
+        "trace_type_name",
+        "trace_type_uuid",
+        "update_status",
+        "upper_element_name",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "in_process_trace_status",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "created_at",
+        "created_by",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "project_id",
+        "status_uuid",
+        "trace_reason",
+        "updated_at",
+        "updated_by",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "trace_line_status",
+          "columns": [
+            "project_id",
+            "status_uuid"
+          ],
+          "references": [
+            "project_id",
+            "status_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "upper_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "lower_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "upper_element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "lower_element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "lower_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "upper_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "in_process_trace_status_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "contrack_revision",
+        "lower_element_name",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "new_status_name",
+        "new_status_uuid",
+        "project_id",
+        "status_name",
+        "status_uuid",
+        "trace_reason",
+        "update_status",
+        "updated_at",
+        "updated_by",
+        "upper_element_name",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "inter_process_trace",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "project_id",
+        "trace_type_uuid",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product",
+          "columns": [
+            "upper_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "lower_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "upper_element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "lower_element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "element_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "upper_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "lower_product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "trace_line_type",
+          "columns": [
+            "trace_type_uuid",
+            "project_id"
+          ],
+          "references": [
+            "trace_type_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace_status",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "upper_product_uuid",
+            "upper_element_uuid",
+            "lower_product_uuid",
+            "lower_element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "upper_product_uuid",
+            "upper_element_uuid",
+            "lower_product_uuid",
+            "lower_element_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "lower_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "upper_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "inter_process_trace_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "contrack_revision",
+        "lower_element_name",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "new_trace_type_name",
+        "new_trace_type_uuid",
+        "project_id",
+        "trace_type_name",
+        "trace_type_uuid",
+        "update_status",
+        "upper_element_name",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "inter_process_trace_status",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "created_at",
+        "created_by",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "project_id",
+        "status_uuid",
+        "trace_reason",
+        "updated_at",
+        "updated_by",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "lower_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "upper_product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "inter_process_trace_status_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "upper_product_uuid",
+        "upper_element_uuid",
+        "lower_product_uuid",
+        "lower_element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "contrack_revision",
+        "lower_element_name",
+        "lower_element_uuid",
+        "lower_product_uuid",
+        "new_status_name",
+        "new_status_uuid",
+        "project_id",
+        "status_name",
+        "status_uuid",
+        "trace_reason",
+        "update_status",
+        "updated_at",
+        "updated_by",
+        "upper_element_name",
+        "upper_element_uuid",
+        "upper_product_uuid"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "license_usage_statistic",
+      "primary_key": [
+        "period",
+        "custom_start_day",
+        "custom_end_day"
+      ],
+      "columns": [
+        "custom_end_day",
+        "custom_start_day",
+        "dayoff0",
+        "dayoff1",
+        "dayoff2",
+        "dayoff3",
+        "dayoff4",
+        "dayoff5",
+        "dayoff6",
+        "end_time",
+        "period",
+        "start_time"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "log_retention_setting",
+      "primary_key": [
+        "setting_id"
+      ],
+      "columns": [
+        "access_log_retention_period",
+        "setting_id"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "menu_item",
+      "primary_key": [
+        "menu_id"
+      ],
+      "columns": [
+        "caption_key",
+        "display_order",
+        "is_header",
+        "menu_id",
+        "parent_id",
+        "uri_path"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "oauth2_registered_client",
+      "primary_key": [
+        "id",
+        "project_id",
+        "repository_uuid"
+      ],
+      "columns": [
+        "authorization_endpoint",
+        "client_id",
+        "client_secret",
+        "created_at",
+        "id",
+        "identity_provider",
+        "project_id",
+        "repository_uuid",
+        "updated_at"
+      ],
+      "scope": "direct_project",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "parsing_rule",
+      "primary_key": [
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "project_id",
+        "version",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "product",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "author",
+        "body",
+        "branch_uuid",
+        "configuration_item_update_by",
+        "coverate_table_update_by",
+        "extended_attribute_update_by",
+        "file_hash",
+        "file_uuid",
+        "fmea_analysis_update_by",
+        "image_hash",
+        "is_editing_configuration_item",
+        "is_editing_coverate_table",
+        "is_editing_extended_attribute",
+        "is_editing_fmea_analysis",
+        "is_editing_test_result",
+        "name",
+        "product_uuid",
+        "project_id",
+        "rule_uuid",
+        "test_result_update_by",
+        "xml"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product_characteristic",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_destination",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "file",
+          "columns": [
+            "file_uuid"
+          ],
+          "references": [
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "product_uuid",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "file",
+          "columns": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "product_uuid"
+          ],
+          "references": [
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "product_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "file",
+          "columns": [
+            "file_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "file_uuid",
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "product_characteristic",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "connect_record_section_id",
+        "is_connect_record_rule",
+        "is_split_rule",
+        "my_sheet_no",
+        "product_uuid",
+        "project_id",
+        "specification_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "product_domain",
+      "primary_key": [
+        "project_id",
+        "product_domain_uuid"
+      ],
+      "columns": [
+        "display_order",
+        "element_body_match_rate_threshold",
+        "element_name_match_rate_threshold",
+        "product_domain_name",
+        "product_domain_type",
+        "product_domain_uuid",
+        "project_id"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "upper_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "lower_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_user_role_permission",
+          "columns": [
+            "product_domain_uuid"
+          ],
+          "references": [
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "product_domain_uuid"
+          ],
+          "references": [
+            "domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_destination",
+          "columns": [
+            "product_domain_uuid"
+          ],
+          "references": [
+            "destination_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_user_role_permission",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "tree",
+          "columns": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "product_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid"
+      ],
+      "columns": [
+        "author",
+        "body",
+        "branch_uuid",
+        "contrack_revision",
+        "file_hash",
+        "name",
+        "new_Name",
+        "product_uuid",
+        "project_id",
+        "rule_uuid",
+        "update_status"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "product_status",
+      "primary_key": [
+        "project_id",
+        "status_uuid"
+      ],
+      "columns": [
+        "color",
+        "display_order",
+        "project_id",
+        "status_name",
+        "status_type",
+        "status_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "product_status_transaction",
+          "columns": [
+            "project_id",
+            "status_uuid"
+          ],
+          "references": [
+            "project_id",
+            "status_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "product_status_transaction",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "created_at",
+        "created_by",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "status_uuid",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product_status",
+          "columns": [
+            "status_uuid"
+          ],
+          "references": [
+            "status_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_status",
+          "columns": [
+            "project_id",
+            "status_uuid"
+          ],
+          "references": [
+            "project_id",
+            "status_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "element_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "product_status_transaction_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "contrack_revision",
+        "element_name",
+        "element_uuid",
+        "new_status_name",
+        "new_status_uuid",
+        "product_uuid",
+        "project_id",
+        "status_name",
+        "status_uuid",
+        "update_status",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": [
+        {
+          "table": "product_status",
+          "columns": [
+            "project_id",
+            "status_uuid"
+          ],
+          "references": [
+            "project_id",
+            "status_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "project",
+      "primary_key": [
+        "project_seq_no"
+      ],
+      "columns": [
+        "ai_server_uri",
+        "enable_ai_tracker",
+        "enable_intra_trace",
+        "enable_parsing_rule_edit",
+        "project_copied_from",
+        "project_description",
+        "project_id",
+        "project_name",
+        "project_seq_no",
+        "project_status",
+        "repos_uri",
+        "ticket_tracker_project_ids",
+        "ticket_tracker_uri",
+        "ticket_tracking_software",
+        "updated_at"
+      ],
+      "scope": "project_root",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "project_ai_llm_setting",
+      "primary_key": [
+        "project_id"
+      ],
+      "columns": [
+        "ai_url",
+        "ancestor_thresh",
+        "data_block_description_prompt",
+        "last_active_provider",
+        "project_id",
+        "semantic_thresh",
+        "threshold",
+        "timeout",
+        "top_k"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "project_member",
+      "primary_key": [
+        "project_id",
+        "user_seq_no"
+      ],
+      "columns": [
+        "assigned_unix_millis",
+        "project_id",
+        "user_role_seq_no",
+        "user_seq_no"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "contrack_user",
+          "columns": [
+            "user_seq_no"
+          ],
+          "references": [
+            "user_seq_no"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "user_role",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "repository_user_role_permission",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "contrack_user",
+          "columns": [
+            "user_seq_no"
+          ],
+          "references": [
+            "user_seq_no"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "user_role",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "prompt",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "prompt_uuid"
+      ],
+      "columns": [
+        "ai_model_uuid",
+        "author",
+        "branch_uuid",
+        "content",
+        "created_date",
+        "display_order",
+        "project_id",
+        "prompt_name",
+        "prompt_uuid",
+        "type",
+        "updated_by",
+        "updated_date"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "public_api",
+      "primary_key": [
+        "api_id"
+      ],
+      "columns": [
+        "api_id",
+        "api_role",
+        "method",
+        "name",
+        "uri"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "repository_setting",
+      "primary_key": [
+        "project_id",
+        "repository_uuid"
+      ],
+      "columns": [
+        "description",
+        "display_order",
+        "project_id",
+        "removed",
+        "repo_name",
+        "repository",
+        "repository_mode",
+        "repository_uri",
+        "repository_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "branch_in_repository",
+          "columns": [
+            "repository_uuid"
+          ],
+          "references": [
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "file",
+          "columns": [
+            "repository_uuid"
+          ],
+          "references": [
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "repository_user_role_permission",
+          "columns": [
+            "repository_uuid",
+            "project_id"
+          ],
+          "references": [
+            "repository_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "branch_in_repository",
+          "columns": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "references": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "repository_user_role_permission",
+          "columns": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "references": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "oauth2_registered_client",
+          "columns": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "references": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "repository_user_role_permission",
+      "primary_key": [
+        "project_id",
+        "repository_uuid",
+        "user_role_seq_no"
+      ],
+      "columns": [
+        "permission",
+        "project_id",
+        "repository_uuid",
+        "user_role_seq_no"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "user_role",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "user_role",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "risk_level",
+      "primary_key": [
+        "project_id",
+        "risk_type_uuid",
+        "risk_level_uuid"
+      ],
+      "columns": [
+        "project_id",
+        "risk_level_icon",
+        "risk_level_name",
+        "risk_level_uuid",
+        "risk_level_value",
+        "risk_type_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        }
+      ]
+    },
+    {
+      "name": "risk_type",
+      "primary_key": [
+        "project_id",
+        "risk_type_uuid"
+      ],
+      "columns": [
+        "color",
+        "display_order",
+        "project_id",
+        "risk_type_name",
+        "risk_type_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        }
+      ]
+    },
+    {
+      "name": "session_statistic",
+      "primary_key": [
+        "regist_date",
+        "regist_time",
+        "regist_day_of_week",
+        "licensed_user_count",
+        "in_use_count",
+        "no_use_count"
+      ],
+      "columns": [
+        "in_use_count",
+        "licensed_user_count",
+        "no_use_count",
+        "regist_date",
+        "regist_day_of_week",
+        "regist_time"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "session_token",
+      "primary_key": [
+        "id"
+      ],
+      "columns": [
+        "expires_at",
+        "host_name",
+        "id",
+        "ip_address",
+        "token",
+        "user_id",
+        "user_type"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "tag",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "repository_uuid",
+        "branch_in_repository_uuid",
+        "tag_uuid"
+      ],
+      "columns": [
+        "base_revision",
+        "branch_in_repository_uuid",
+        "branch_uuid",
+        "commit_hash",
+        "contrack_revision",
+        "project_id",
+        "repository_uuid",
+        "tag_name",
+        "tag_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "tree",
+          "columns": [
+            "tag_uuid"
+          ],
+          "references": [
+            "tag_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "task_version",
+      "primary_key": [
+        "task_name"
+      ],
+      "columns": [
+        "created_at",
+        "status",
+        "task_name",
+        "version"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "test_result",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "evidence_attribute_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "created_at",
+        "created_by",
+        "element_uuid",
+        "evidence_attribute_uuid",
+        "product_uuid",
+        "project_id",
+        "result",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "ticket_field",
+      "primary_key": [
+        "project_id",
+        "ticket_field_uuid"
+      ],
+      "columns": [
+        "display_order",
+        "project_id",
+        "ticket_field_name",
+        "ticket_field_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        }
+      ]
+    },
+    {
+      "name": "ticket_trace",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "ticket"
+      ],
+      "columns": [
+        "branch_uuid",
+        "element_uuid",
+        "product_uuid",
+        "project_id",
+        "ticket",
+        "trace_reason",
+        "trace_type_uuid",
+        "updated_by"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "ticket_trace_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "element_uuid",
+        "ticket"
+      ],
+      "columns": [
+        "branch_uuid",
+        "contrack_revision",
+        "element_name",
+        "element_uuid",
+        "new_trace_type_name",
+        "new_trace_type_uuid",
+        "product_uuid",
+        "project_id",
+        "ticket",
+        "trace_reason",
+        "trace_type_name",
+        "trace_type_uuid",
+        "update_status",
+        "updated_at",
+        "updated_by"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "ticket_url_result",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "analysis_task_id",
+        "file_uuid",
+        "ticket_url"
+      ],
+      "columns": [
+        "analysis_task_id",
+        "branch_uuid",
+        "file_uuid",
+        "project_id",
+        "ticket_url"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "trace_line_status",
+      "primary_key": [
+        "project_id",
+        "status_uuid"
+      ],
+      "columns": [
+        "display_order",
+        "project_id",
+        "status_name",
+        "status_type",
+        "status_uuid",
+        "style"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        },
+        {
+          "table": "in_process_trace_status",
+          "columns": [
+            "status_uuid",
+            "project_id"
+          ],
+          "references": [
+            "status_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace_status",
+          "columns": [
+            "status_uuid",
+            "project_id"
+          ],
+          "references": [
+            "status_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "trace_line_type",
+      "primary_key": [
+        "project_id",
+        "trace_type_uuid"
+      ],
+      "columns": [
+        "color",
+        "display_order",
+        "is_ai_training",
+        "project_id",
+        "trace_type_name",
+        "trace_type_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "project",
+          "columns": [
+            "project_id"
+          ],
+          "references": [
+            "project_id"
+          ],
+          "evidence": "declared_orm"
+        }
+      ]
+    },
+    {
+      "name": "trace_line_type_llm",
+      "primary_key": [
+        "project_id",
+        "branch_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "project_id",
+        "trace_type_circle_uuid",
+        "trace_type_triangular_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "tree",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "domain_uuid",
+        "tree_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "created_at",
+        "domain_uuid",
+        "file_uuid",
+        "fmea_icon",
+        "historyType",
+        "parent_tree_uuid",
+        "product_uuid",
+        "project_id",
+        "repository_uuid",
+        "risk_level_uuid",
+        "status_uuid",
+        "tag_uuid",
+        "tree_path",
+        "tree_uuid"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": [
+        {
+          "table": "product_domain",
+          "columns": [
+            "project_id",
+            "domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "file",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_destination",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "auto_trace_element_id",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "file_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "file_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid",
+            "file_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product_domain",
+          "columns": [
+            "domain_uuid"
+          ],
+          "references": [
+            "product_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "product_uuid"
+          ],
+          "references": [
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "project_id",
+            "domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "upper_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace",
+          "columns": [
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "upper_product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "coverage_exclusion_setting",
+          "columns": [
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "project_id",
+            "domain_uuid"
+          ],
+          "references": [
+            "project_id",
+            "lower_domain_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace",
+          "columns": [
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "lower_product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace",
+          "columns": [
+            "product_uuid"
+          ],
+          "references": [
+            "upper_product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "inter_process_trace",
+          "columns": [
+            "product_uuid"
+          ],
+          "references": [
+            "lower_product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "coverage_exclusion_setting",
+          "columns": [
+            "product_uuid"
+          ],
+          "references": [
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "branch_uuid"
+          ],
+          "references": [
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "branch_uuid",
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "branch_uuid",
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "branch_uuid",
+            "project_id",
+            "product_uuid"
+          ],
+          "references": [
+            "branch_uuid",
+            "project_id",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "product",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "element_risk_level",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "product_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "domain_uuid",
+            "project_id"
+          ],
+          "references": [
+            "upper_domain_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "domain_reference",
+          "columns": [
+            "domain_uuid",
+            "project_id"
+          ],
+          "references": [
+            "lower_domain_uuid",
+            "project_id"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "repository_setting",
+          "columns": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "references": [
+            "project_id",
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "branch_in_repository",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "repository_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "repository_uuid"
+          ],
+          "evidence": "inferred_query"
+        },
+        {
+          "table": "branch_in_repository",
+          "columns": [
+            "project_id",
+            "branch_uuid",
+            "repository_uuid",
+            "tag_uuid"
+          ],
+          "references": [
+            "project_id",
+            "branch_uuid",
+            "repository_uuid",
+            "tag_uuid"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "tree_snapshot",
+      "primary_key": [
+        "contrack_revision",
+        "project_id",
+        "branch_uuid",
+        "domain_uuid",
+        "tree_uuid"
+      ],
+      "columns": [
+        "branch_uuid",
+        "comment",
+        "contrack_revision",
+        "domain_uuid",
+        "new_tree_path",
+        "new_tree_uuid",
+        "product_uuid",
+        "project_id",
+        "tree_path",
+        "tree_uuid",
+        "update_status"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "unavailable_block",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "product_uuid",
+        "seq"
+      ],
+      "columns": [
+        "artifact_path",
+        "block_name",
+        "block_type",
+        "branch_uuid",
+        "product_uuid",
+        "project_id",
+        "seq"
+      ],
+      "scope": "direct_project",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "unmanaged_file",
+      "primary_key": [
+        "project_id",
+        "branch_uuid",
+        "repository_path",
+        "tree_path"
+      ],
+      "columns": [
+        "branch_uuid",
+        "project_id",
+        "record",
+        "repository_path",
+        "split",
+        "tree_path"
+      ],
+      "scope": "attachment",
+      "generate": true,
+      "relations": []
+    },
+    {
+      "name": "usage_situation",
+      "primary_key": [
+        "user_id"
+      ],
+      "columns": [
+        "check_time",
+        "connect_start_time",
+        "host_name",
+        "ip_address",
+        "license_end_time",
+        "license_start_time",
+        "license_wait_time",
+        "message_send_time",
+        "purpose",
+        "session_uuid",
+        "status",
+        "user_id",
+        "user_name"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "user_api_usage",
+      "primary_key": [
+        "used_date"
+      ],
+      "columns": [
+        "request_time",
+        "used",
+        "used_date"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "user_role",
+      "primary_key": [
+        "user_role_seq_no"
+      ],
+      "columns": [
+        "access_folder",
+        "auto_trace",
+        "baseline",
+        "branch",
+        "configuration_item_list",
+        "copy_product",
+        "coverage_exclusion",
+        "extended_attribute",
+        "fmea",
+        "parsing_rule",
+        "product",
+        "product_status",
+        "prompt_setting",
+        "risk_level",
+        "test_result",
+        "trace_line",
+        "trace_line_status",
+        "user_role_name",
+        "user_role_seq_no",
+        "user_role_status",
+        "user_role_uuid"
+      ],
+      "scope": "shared_lookup",
+      "generate": false,
+      "relations": [
+        {
+          "table": "project_member",
+          "columns": [
+            "user_role_seq_no"
+          ],
+          "references": [
+            "user_role_seq_no"
+          ],
+          "evidence": "inferred_query"
+        }
+      ]
+    },
+    {
+      "name": "version_upgrade",
+      "primary_key": [
+        "version_up_id"
+      ],
+      "columns": [
+        "application_status",
+        "created_time",
+        "deploy_path",
+        "deploy_version",
+        "schedule_status",
+        "scheduled_date_time",
+        "updated_time",
+        "version_up_id"
+      ],
+      "scope": "unresolved",
+      "generate": false,
+      "relations": []
+    },
+    {
+      "name": "audit_log",
+      "primary_key": [
+        "audit_log_id"
+      ],
+      "columns": [
+        "after_value",
+        "audit_log_id",
+        "authentication_subject_type",
+        "before_value",
+        "client_host_name",
+        "client_ip_address",
+        "client_type",
+        "detail_info",
+        "execution_result",
+        "occurred_at",
+        "operation_type",
+        "target_id",
+        "target_name",
+        "target_type",
+        "user_id"
+      ],
+      "scope": "optional_history",
+      "generate": false,
+      "relations": []
+    }
+  ]
+}

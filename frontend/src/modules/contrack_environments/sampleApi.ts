@@ -2,7 +2,7 @@ import { http } from "../../shared/http";
 
 export type SampleStatistics = { status: "Estimated" | "Exact" | "Unavailable"; reason: string | null; is_sample: boolean; table_bytes: number; index_bytes: number; dead_tuples: number; index_scans: number };
 export type SampleTable = { schema: string; name: string; rows: number | null; existing: number; target: number; additional: number; protected: boolean; statistics?: SampleStatistics };
-export type SamplePlan = { tables: SampleTable[]; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
+export type SamplePlan = { tables: SampleTable[]; skipped_tables?: Array<{ schema: string; name: string; reason: string }>; issues: string[]; warnings: string[]; additional_rows: number; estimated_growth_bytes?: number | null; profile: { name: string; schema_version: string } };
 export type SampleJob = {
   run_id: string; action: string; status: string; created_at: string; working_database: string;
   step?: string; error?: { code: string; message: string }; log?: string;
@@ -13,8 +13,9 @@ export type SampleDataset = {
   source: { signature: string; database: string; schema_version: string; war: string; run_id: string };
   plan: { profile: { name: string; schema_version: string } }; created_at: string; published_baseline_id?: string;
 };
-export type SampleProfile = { id: string; profile: { name: string; schema_version: string; tables?: unknown[] }; imported_at: string; table_count?: number };
-export type SamplesOverview = { enabled: boolean; ready: boolean; busy?: boolean; profiles: SampleProfile[]; datasets: SampleDataset[]; jobs: SampleJob[] };
+export type CustomerCollection = { name: string; format_version: string; sha256: string; created_utc: string; table_count: number; measured_table_count: number; unavailable_table_count: number; requested_rows: number; warnings: string[]; metrics: Record<string, Array<{ metric: string; value: string | null; unit: string; status: string }>> };
+export type SampleProfile = { id: string; profile: { name: string; schema_version: string; tables?: unknown[]; source_model?: { id: string } }; imported_at: string; table_count?: number; collection?: CustomerCollection };
+export type SamplesOverview = { enabled: boolean; ready: boolean; busy?: boolean; profiles: SampleProfile[]; datasets: SampleDataset[]; jobs: SampleJob[]; switch_profile?: { run_id: string; imported?: SampleProfile; error?: string } | null };
 const base = "/contrack-environments/data-samples";
 const post = <T>(path: string, body: unknown) => http<T>(`${base}/${path}`, { method: "POST", body: JSON.stringify(body) });
 export const samplesApi = {
@@ -22,6 +23,12 @@ export const samplesApi = {
   job: (id: string) => http<SampleJob>(`${base}/jobs/${encodeURIComponent(id)}`),
   importProfile: (profile: unknown) => post<SampleProfile>("profiles", { profile }),
   importCsv: (name: string, content: string) => post<SampleProfile>("profiles/csv", { name, content }),
+  importZip: (file: File, schemaVersion?: string) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (schemaVersion) body.append("schema_version", schemaVersion);
+    return http<SampleProfile>(`${base}/profiles/zip`, { method: "POST", body });
+  },
   preview: (profile_id: string) => post<SampleJob>("preview", { profile_id }),
   build: (preview_id: string) => post<SampleJob>("build", { preview_id }),
   action: (action: "validate" | "activate" | "publish", dataset_id: string) => post<SampleJob>(action, { dataset_id }),

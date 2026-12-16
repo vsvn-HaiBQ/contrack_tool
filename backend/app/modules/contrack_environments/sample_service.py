@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from .config import EnvironmentError, contained
 from .sample_profile import ProfileError, canonical, csv_profile, fingerprint, validate_profile
+from .source_model import builtin_model
 from .state import EnvironmentLock, RuntimeStateService, now, read_yaml, write_atomic_text
 from .version_switch import SSHHostRunner, VersionSwitchService
 
@@ -49,26 +50,63 @@ class SampleService:
             raise EnvironmentError('Sample profile not found.', 'SAMPLE_PROFILE_NOT_FOUND', 404)
         return profile
 
-    def import_profile(self, value, actor):
+    def import_profile(self, value, actor, *, collection=None):
         self.enabled()
         try:
+            if isinstance(value, dict) and isinstance(value.get('source_model'), str):
+                value = {**value, 'source_model': builtin_model(value['source_model'])}
             if len(canonical(value).encode()) > 1_000_000:
                 raise ProfileError('Profile must be at most 1 MB.')
             profile = validate_profile(value)
         except (ProfileError, TypeError, ValueError) as exc:
             message = str(exc) if isinstance(exc, ProfileError) else 'Invalid profile JSON.'
             raise EnvironmentError(message, 'INVALID_SAMPLE_PROFILE') from exc
-        profile_id = 'profile-' + fingerprint(profile)[:24]
+        profile_id = 'profile-' + fingerprint(profile if collection is None else {'profile': profile, 'collection': collection})[:24]
         self.profiles.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = contained(self.profiles, profile_id + '.json')
         if not path.exists():
-            write_atomic_text(path, canonical({'id': profile_id, 'profile': profile, 'actor': actor, 'imported_at': now()}))
+            record = {'id': profile_id, 'profile': profile, 'actor': actor, 'imported_at': now()}
+            if collection is not None:
+                record['collection'] = collection
+            write_atomic_text(path, canonical(record))
         return self.profile(profile_id)
+
+    def import_zip(self, content, name, schema_version, actor):
+        from .customer_profile import collection_profile
+        self.enabled()
+        # Before Switch Version the caller supplies the selected WAR's schema. After a switch,
+        # the Data samples form uses the current schema. The export format version is never used.
+        if schema_version is None:
+            schema_version = self.ready().get('schema_version')
+        try:
+            profile, collection = collection_profile(content, name, schema_version)
+            if schema_version == '5.2.2':
+                profile['source_model'] = builtin_model('contrack-5.2.2')
+        except ProfileError as exc:
+            raise EnvironmentError(str(exc), 'INVALID_CUSTOMER_ZIP') from exc
+        return self.import_profile(profile, actor, collection=collection)
+
+    def switch_profile(self, current):
+        if not current or current.get('status') != 'RUNNING' or not JOB_ID.fullmatch(current.get('run_id', '')):
+            return None
+        request = read_yaml(contained(self.settings.path('runs'), current['run_id']) / 'request.yaml') or {}
+        profile_id = request.get('sample_profile_id')
+        if not profile_id:
+            return None
+        try:
+            imported = self.profile(profile_id)
+        except EnvironmentError:
+            return {'run_id': current['run_id'], 'error': 'The customer ZIP profile linked to this switch is missing or invalid. Import the ZIP again.'}
+        if imported['profile']['schema_version'] != current.get('schema_version'):
+            return {'run_id': current['run_id'], 'error': 'The linked customer ZIP profile does not match the active schema. Import a matching ZIP again.'}
+        return {'run_id': current['run_id'], 'imported': imported}
 
     def import_csv(self, content, name, actor):
         current = self.ready()
         try:
             profile = csv_profile(content, name, current.get('schema_version'))
+            if current.get('schema_version') == '5.2.2':
+                profile['source_model'] = builtin_model('contrack-5.2.2')
         except ProfileError as exc:
             raise EnvironmentError(str(exc), 'INVALID_SAMPLE_PROFILE') from exc
         return self.import_profile(profile, actor)
@@ -116,7 +154,7 @@ class SampleService:
                         'published_baseline_id': data.get('published_baseline_id')})
         return {'enabled': True, 'ready': bool(current and current.get('status') == 'RUNNING'),
                 'busy': EnvironmentLock.busy(self.settings.path('lock')), 'profiles': profiles,
-                'datasets': datasets, 'jobs': jobs}
+                'datasets': datasets, 'jobs': jobs, 'switch_profile': self.switch_profile(current)}
 
     def begin(self, action, payload, actor):
         self.enabled()
@@ -125,8 +163,8 @@ class SampleService:
             current = self.ready()
             # Same SSH transport and same root identity as a normal switch. No new SSH permission is needed.
             actual = VersionSwitchService(self.settings, self.runner)._check_host()
-            if actual.get('data_samples_protocol') != 3:
-                raise EnvironmentError('Update host_runner.py, sample_runner.py and sample_profile.py together on the Linux host.',
+            if actual.get('data_samples_protocol') != 5:
+                raise EnvironmentError('Update host_runner.py, sample_runner.py, sample_profile.py and source_model.py together on the target host.',
                                        'SAMPLE_HOST_UPDATE_REQUIRED', 503)
             if action == 'preview':
                 imported = self.profile(payload['profile_id'])

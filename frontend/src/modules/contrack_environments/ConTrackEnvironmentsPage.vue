@@ -2,6 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { environmentsApi } from "./api";
 import DataSamplesPanel from "./DataSamplesPanel.vue";
+import ResourceConnectionsPanel from "./ResourceConnectionsPanel.vue";
+import { samplesApi } from "./sampleApi";
+import type { SampleProfile } from "./sampleApi";
 import type { Catalog, Environment, EnvironmentRun, Recipe, Selection } from "./api";
 
 const catalog = ref<Catalog | null>(null);
@@ -24,6 +27,10 @@ const preview = ref<Recipe | null>(null);
 const offset = ref(0);
 const total = ref(0);
 const historyLoading = ref(false);
+const zipProfile = ref<SampleProfile | null>(null);
+const zipError = ref("");
+const uploadingZip = ref(false);
+let zipRevision = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
 let refreshInProgress = false;
@@ -40,8 +47,8 @@ const currentStatus = computed(() => catalog.value && !catalog.value.enabled ? "
   ? (loading.value ? "LOADING" : "CONFIGURATION UNAVAILABLE")
   : (switchMode.value ? "NO RECORDED SWITCH" : warOnly.value ? "NO RECORDED DEPLOYMENT" : "NOT PREPARED")));
 const databases = computed(() => catalog.value?.databases.filter(item => item.schema === (switchMode.value ? selectedWar.value?.schema : bundle.value?.databaseSchema)) ?? []);
-const locked = computed(() => submitting.value || validating.value || busy.value);
-const valid = computed(() => !catalogError.value && !catalog.value?.configuration_error && (switchMode.value
+const locked = computed(() => submitting.value || validating.value || busy.value || uploadingZip.value);
+const valid = computed(() => !catalogError.value && !catalog.value?.configuration_error && !(switchMode.value && zipError.value) && (switchMode.value
   ? Boolean(catalog.value?.enabled && selectedWar.value?.status === "available" && databases.value.some(item => item.id === databaseId.value))
   : warOnly.value
   ? Boolean(catalog.value?.enabled && catalog.value?.wars?.some(item => item.id === warId.value && item.status === "available"))
@@ -57,8 +64,33 @@ watch(bundleId, () => {
 watch([bundleId, databaseId, repositoryId], () => { preview.value = null; actionError.value = ""; });
 watch(warId, () => {
   warPreview.value = ""; preview.value = null; actionError.value = "";
+  clearZip();
   if (switchMode.value) databaseId.value = databases.value[0]?.id ?? "";
 });
+
+function clearZip() {
+  zipRevision++;
+  zipProfile.value = null;
+  zipError.value = "";
+  preview.value = null;
+}
+
+async function importSwitchZip(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file || locked.value || !switchMode.value || !catalog.value?.enabled || !selectedWar.value) return;
+  clearZip();
+  const revision = zipRevision;
+  const schema = selectedWar.value.schema;
+  uploadingZip.value = true;
+  try {
+    if (!/\.zip$/i.test(file.name) || file.size > 5_000_000) throw new Error("Select a customer collection ZIP of at most 5 MB.");
+    const imported = await samplesApi.importZip(file, schema);
+    if (!disposed && revision === zipRevision) zipProfile.value = imported;
+  } catch (cause) {
+    if (!disposed && revision === zipRevision) zipError.value = `Import failed (${file.name}): ${message(cause)} Import a corrected ZIP or remove it to switch without sample input.`;
+  } finally { uploadingZip.value = false; input.value = ""; }
+}
 
 function selection(): Selection {
   return { bundle_id: bundleId.value, database_profile_id: databaseId.value, repository_profile_id: repositoryId.value };
@@ -143,7 +175,9 @@ async function validate() {
     if (warOnly.value) {
       const result = await environmentsApi.validateWar(warId.value);
       warPreview.value = `Ready to copy ${result.war_id} to ${result.destination}`;
-    } else if (switchMode.value) preview.value = (await environmentsApi.validateSwitch(warId.value, databaseId.value)).recipe;
+    } else if (switchMode.value) preview.value = (await (zipProfile.value
+      ? environmentsApi.validateSwitch(warId.value, databaseId.value, zipProfile.value.id)
+      : environmentsApi.validateSwitch(warId.value, databaseId.value))).recipe;
     else preview.value = (await environmentsApi.validate(selection())).recipe;
   }
   catch (cause) { preview.value = null; warPreview.value = ""; actionError.value = message(cause); }
@@ -157,7 +191,9 @@ async function prepare() {
   actionError.value = "";
   try {
     const run = warOnly.value ? await environmentsApi.deployWar(warId.value)
-      : switchMode.value ? await environmentsApi.switchVersion(warId.value, databaseId.value)
+      : switchMode.value ? await (zipProfile.value
+        ? environmentsApi.switchVersion(warId.value, databaseId.value, zipProfile.value.id)
+        : environmentsApi.switchVersion(warId.value, databaseId.value))
       : await environmentsApi.prepare(selection());
     selectedRun.value = run;
     busy.value = true;
@@ -185,12 +221,15 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
   <main class="mx-auto w-full max-w-7xl space-y-5 p-4 sm:p-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-semibold">ConTrack Environments</h1>
-        <p class="mt-1 text-sm text-neutral-500">{{ !catalog ? 'Loading deployment configuration and version catalog.' : switchMode ? 'Switch the existing Tomcat to a catalog WAR and a fresh database restored from its baseline.' : (warOnly ? 'Deploy a catalog WAR to the existing Tomcat server.' : 'Select a version to prepare its application, database and repository on the Linux server.') }}</p>
+        <h1 class="text-2xl font-semibold">ConTrack</h1>
+        <p class="mt-1 text-sm text-neutral-500">Quản lý Server, Database và Repository theo vị trí tài nguyên.</p>
       </div>
       <button class="rounded-lg border border-neutral-200 px-4 py-2 text-sm disabled:opacity-50" :disabled="loading || submitting" @click="refresh(true)">Refresh</button>
     </div>
 
+    <ResourceConnectionsPanel />
+    <details class="border-t pt-5"><summary class="cursor-pointer text-lg font-semibold">Tác vụ phiên bản và lịch sử triển khai</summary>
+    <div class="mt-4 space-y-5">
     <p v-if="loading" role="status" class="text-sm text-neutral-500">Loading environments…</p>
     <p v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ error }}</p>
     <div v-if="catalogError" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -256,6 +295,14 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
             </select>
           </label>
         </fieldset>
+        <fieldset v-if="switchMode" :disabled="locked || !catalog.enabled || !selectedWar || Boolean(catalogError)" class="space-y-2 rounded-lg border p-3 text-sm disabled:opacity-60">
+          <label class="space-y-2"><span class="block font-medium">Customer environment collection ZIP (optional)</span><input type="file" accept=".zip,application/zip" @change="importSwitchZip" /></label>
+          <p class="text-neutral-500">Select the customer export for this WAR's schema. After a successful switch, Data samples loads it automatically for Preview → Build → Validate → Activate. The ZIP remains linked to the switch after a page reload. This step imports measurements; it does not build or activate a sample DB.</p>
+          <p v-if="uploadingZip">Importing customer collection…</p>
+          <p v-if="zipProfile" class="text-emerald-800">{{ zipProfile.collection?.name || zipProfile.profile.name }} — {{ zipProfile.collection?.table_count }} tables, {{ zipProfile.collection?.measured_table_count }} with row counts. Target schema: {{ zipProfile.profile.schema_version }}.</p>
+          <p v-if="zipError" role="alert" class="whitespace-pre-wrap text-red-800">{{ zipError }}</p>
+          <button v-if="zipProfile || zipError" type="button" class="rounded border px-3 py-1" @click="clearZip">Remove customer ZIP</button>
+        </fieldset>
         <p v-if="catalog?.enabled && !(selectWar ? catalog.wars?.length : catalog.versions.length)" class="text-sm text-neutral-500">{{ selectWar ? 'The WAR catalog is empty. Ask an administrator to add a WAR and its manifest.' : 'The catalog is empty. Ask an administrator to add a version bundle and its artifacts.' }}</p>
         <p v-if="switchMode && selectedWar && !databases.length" role="status" class="text-sm text-amber-800">No available database baseline matches schema {{ selectedWar.schema }}. Add its manifest and dump, then click Refresh.</p>
         <ul v-if="catalog?.versions.some(item => item.error)" class="space-y-1 text-sm text-amber-800">
@@ -299,5 +346,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       <details v-if="selectedRun.recipe" class="text-sm"><summary class="cursor-pointer font-medium">Resolved artifacts</summary><dl class="mt-2 grid gap-2 rounded-lg bg-neutral-50 p-3 sm:grid-cols-2"><div><dt class="text-neutral-500">WAR</dt><dd>{{ selectedRun.recipe.war }}</dd></div><template v-if="selectedRun.operation_mode !== 'deploy_war'"><div><dt class="text-neutral-500">Database baseline</dt><dd>{{ selectedRun.recipe.database_baseline }}</dd></div><div><dt class="text-neutral-500">Repository</dt><dd>{{ selectedRun.recipe.repository }}</dd></div><div><dt class="text-neutral-500">Schema</dt><dd>{{ selectedRun.recipe.schema_version }}</dd></div></template><div v-else><dt class="text-neutral-500">Destination</dt><dd>{{ selectedRun.recipe.destination }}</dd></div></dl></details>
       <h3 class="text-sm font-medium">Run log</h3><pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-neutral-900 p-4 text-xs leading-6 text-neutral-100">{{ selectedRun.log || 'Waiting for the first log entry…' }}</pre>
     </section>
+    </div>
+    </details>
   </main>
 </template>

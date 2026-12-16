@@ -1,0 +1,10 @@
+{
+  "root": "/home/vsvndev/Contrack-Recreate/contrack-env",
+  "server": "runtime/server",
+  "repository_path": "runtime/repositories",
+  "postgres": {
+    "container": "pg16",
+    "user": "postgres",
+    "database": "postgres"
+  }
+}

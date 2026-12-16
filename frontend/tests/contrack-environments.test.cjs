@@ -43,7 +43,9 @@ function mount(t, overrides = {}) {
   new Function("require", "module", "exports", code)(id => {
     if (id === "vue") return vue;
     if (id === "./api") return { environmentsApi: api };
+    if (id === "./sampleApi") return { samplesApi: overrides.samplesApi || {} };
     if (id === "./DataSamplesPanel.vue") return { default: {} };
+    if (id === "./ResourceConnectionsPanel.vue") return { default: {} };
     throw new Error(`Unexpected dependency ${id}`);
   }, module, module.exports);
   let state;
@@ -188,6 +190,55 @@ test("missing baseline or host SSH configuration blocks a host switch", async t 
   state.databaseId.value = "DB-520";
   await flush();
   assert.equal(state.valid.value, false);
+});
+
+test("a customer ZIP is uploaded for the selected WAR schema and linked to validation and switch", async t => {
+  const requests = [];
+  let finish;
+  const { state } = mount(t, { catalog: async () => switchCatalog(),
+    samplesApi: { importZip: (file, schema) => { requests.push(['zip', file.name, schema]); return new Promise(resolve => { finish = resolve; }); } },
+    validateSwitch: async (...ids) => { requests.push(['validate', ...ids]); return { recipe: {} }; },
+    switchVersion: async (...ids) => { requests.push(['switch', ...ids]); return { run_id: 'run-zip', status: 'QUEUED', steps: {} }; },
+  });
+  await flush();
+  const input = { files: [{ name: 'collection.zip', size: 100 }], value: 'collection.zip' };
+  const pending = state.importSwitchZip({ target: input });
+  await state.prepare();
+  assert.equal(state.locked.value, true);
+  assert.deepEqual(requests, [['zip', 'collection.zip', '5.2.0']]);
+  finish({ id: 'profile-zip', profile: { name: 'Collection', schema_version: '5.2.0' }, collection: { table_count: 155 } });
+  await pending;
+  assert.equal(input.value, '');
+  await state.validate(); await state.prepare();
+  assert.deepEqual(requests.slice(1), [['validate', 'WAR-520', 'DB-520', 'profile-zip'], ['switch', 'WAR-520', 'DB-520', 'profile-zip']]);
+});
+
+test("a failed customer ZIP import blocks switch and retains its error until corrected or removed", async t => {
+  const { state, calls } = mount(t, { catalog: async () => switchCatalog(),
+    samplesApi: { importZip: async () => { throw Error('ZIP CSV row 3 is invalid'); } },
+  });
+  await flush();
+  await state.importSwitchZip({ target: { files: [{ name: 'bad.zip', size: 100 }], value: 'bad.zip' } });
+  const error = state.zipError.value;
+  assert.match(error, /bad.zip.*row 3/);
+  assert.equal(state.valid.value, false);
+  await state.refresh(); await state.prepare();
+  assert.equal(state.zipError.value, error); assert.equal(calls.length, 0);
+  state.clearZip(); assert.equal(state.zipError.value, ''); assert.equal(state.valid.value, true);
+});
+
+test("changing WAR discards a ZIP upload response for the old selection", async t => {
+  let finish;
+  const data = switchCatalog();
+  data.wars.push({ id: 'WAR-OTHER', displayName: 'Other', schema: '5.2.0', status: 'available' });
+  const { state } = mount(t, { catalog: async () => data,
+    samplesApi: { importZip: () => new Promise(resolve => { finish = resolve; }) },
+  });
+  await flush();
+  const pending = state.importSwitchZip({ target: { files: [{ name: 'old.zip', size: 100 }], value: 'old.zip' } });
+  state.warId.value = 'WAR-OTHER'; await flush();
+  finish({ id: 'old-profile', profile: {} }); await pending;
+  assert.equal(state.zipProfile.value, null);
 });
 
 test("changing a host switch baseline invalidates the validation preview", async t => {

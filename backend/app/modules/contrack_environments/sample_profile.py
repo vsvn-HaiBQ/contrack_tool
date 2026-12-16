@@ -8,6 +8,11 @@ import json
 import math
 import re
 
+if __package__:
+    from .source_model import automatic_rules, effective_metadata, hint_for, validate_model
+else:
+    from source_model import automatic_rules, effective_metadata, hint_for, validate_model
+
 
 class ProfileError(ValueError):
     pass
@@ -105,7 +110,7 @@ def csv_profile(content, name, schema_version):
 
 
 def validate_profile(value):
-    fields(value, ("format_version", "name", "schema_version", "tables"), ("format_version", "name", "schema_version", "tables"))
+    fields(value, ("format_version", "name", "schema_version", "tables", "source_model", "target_mode"), ("format_version", "name", "schema_version", "tables"))
     if type(value["format_version"]) is not int or value["format_version"] != 1:
         raise ProfileError("format_version must be 1.")
     for name in ("name", "schema_version"):
@@ -115,6 +120,17 @@ def validate_profile(value):
         raise ProfileError("Supply between 1 and 500 tables.")
     seen, index_names = set(), set()
     result = {"format_version": 1, "name": value["name"], "schema_version": value["schema_version"], "tables": []}
+    if 'target_mode' in value:
+        if value['target_mode'] not in ('total', 'minimum'):
+            raise ProfileError('target_mode must be total or minimum.')
+        result['target_mode'] = value['target_mode']
+    if 'source_model' in value:
+        try:
+            result['source_model'] = validate_model(value['source_model'])
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ProfileError('Invalid source model: ' + str(exc)) from exc
+        if result['source_model']['schema_version'] != value['schema_version']:
+            raise ProfileError('Source model version must match the active schema version.')
     for table in value["tables"]:
         fields(table, ("schema", "name", "rows", "protected", "columns", "indexes", "index_count", "statistics"), ("schema", "name", "rows"))
         schema, name = identifier(table["schema"]), identifier(table["name"])
@@ -207,28 +223,92 @@ def literal(value):
     return "E'" + str(value).replace("\\", "\\\\").replace("'", "''").replace("\0", "") + "'"
 
 
+KEY_TYPES = {'int2', 'int4', 'int8', 'uuid', 'text', 'varchar', 'bpchar', 'timestamp', 'timestamptz', 'date'}
+TEMPORAL_TYPES = {'timestamp', 'timestamptz', 'date'}
+
+
+def unique_groups(table, entry):
+    groups = [table['pk'], *table['unique'],
+              *(i['columns'] for i in [*table['indexes'], *entry['indexes']] if i.get('unique'))]
+    return [list(g) for g in dict.fromkeys(tuple(g) for g in groups if g and all(isinstance(c, str) for c in g))]
+
+
+def generation_spec(table, entry):
+    """Vary a key component, preserving the remaining composite/tenant context."""
+    columns = {c['name']: c for c in table['columns']}
+    groups = [g for g in unique_groups(table, entry) if all(c in columns for c in g)]
+    existing_unique = [*table['unique'], *(i['columns'] for i in table['indexes'] if i.get('unique') and i.get('simple', True))]
+    key = table['pk'] or table.get('source_model_key') or next((g for g in existing_unique if g and all(c in columns and not columns[c]['nullable'] for c in g)), [])
+    foreign = {c for fk in table['fks'] for c in fk['columns']}
+    generated = (set(entry['columns']) | {c['name'] for c in table['columns']
+                 if c.get('identity') or (c.get('default') or '').startswith('nextval(')}) - foreign
+    problems = []
+    scope_columns = {'project_id', 'tenant_id', 'organization_id'} if len(key) > 1 else set()
+    own_keys = {table['name'] + suffix for suffix in ('_uuid', '_id', '_seq_no')}
+    for group in groups:
+        if set(group) & generated:
+            continue
+        choices = [c for c in reversed(group) if c not in foreign and c not in scope_columns and not columns[c].get('generated') and columns[c]['type'] in KEY_TYPES]
+        choices.sort(key=lambda c: (c in own_keys, c.endswith('revision'), c != 'branch_uuid'), reverse=True)
+        if choices:
+            generated.add(choices[0])
+    combinations = bool(key) and set(key).issubset(foreign)
+    strategy = ('combinations' if combinations else
+                'seed' if table['count'] and (len(key) > 1 or table.get('source_model_active')) else
+                'joined_fk' if foreign and table.get('source_model_active') else 'independent_fk')
+    if not key:
+        problems.append('no primary key or non-null unique key is available; supply a baseline with its real constraints.')
+    elif not combinations and not set(key) & generated:
+        problems.append('key has no supported component outside foreign keys; supply an explicit generation rule or dedicated generator.')
+    for group in groups:
+        if not set(group) & generated and not (combinations and set(key).issubset(group)):
+            problems.append('unique combination ' + ', '.join(group) + ' cannot be varied safely; a dedicated generator is required.')
+    if any(i.get('unique') and not i.get('simple', True) for i in table['indexes']):
+        problems.append('expression/partial unique indexes require a dedicated generator.')
+    return {'strategy': strategy, 'key': key, 'generated_columns': sorted(generated), 'problems': problems}
+
+
 def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     profile = validate_profile(profile)
+    metadata, model_issues, model_notes = effective_metadata(profile, metadata)
     if type(scale) not in (int, float) or not math.isfinite(scale) or not 0 < scale <= 1000 or type(seed) is not int or not 0 <= seed <= 2_147_483_647:
         raise ProfileError("Scale must be > 0 and <= 1000 percent; seed must be a nonnegative 32-bit integer.")
     catalog = {table_key(t): t for t in metadata}
     index_owners = {(t['schema'], i['name']): table_key(t) for t in metadata for i in t['indexes']}
-    issues, warnings, tables = [], [], []
+    issues, warnings, tables, skipped = list(model_issues), list(model_notes), [], []
     if any(t.get('statistics', {}).get('status') == 'Estimated' for t in profile['tables']):
         warnings.append('Customer row counts marked Estimated are approximate measurements, used as total generation targets after scaling.')
     if any('statistics' in t for t in profile['tables']):
         warnings.append('is_sample is source metadata, not protection or a table filter. Table/index bytes, dead tuples and index scans are observational; existing indexes are retained. Supply index definitions separately to add indexes.')
     for entry in profile["tables"]:
         key = table_key(entry)
+        model_hint = hint_for(profile.get('source_model'), entry['name'])
+        policy_protected = bool(profile.get('source_model') and (not model_hint or not model_hint['generate']))
+        if policy_protected:
+            scope = model_hint['scope'] if model_hint else 'outside_current_model'
+            warnings.append(key + ': source-model policy retains baseline rows for ' + scope + '; requested volume is not applied.')
+            if entry['columns'] or entry['indexes']:
+                issues.append(key + ': source-model policy protects this table; remove generation/index rules or use a separately reviewed profile.')
         if entry.get('statistics', {}).get('status') == 'Unavailable':
             warnings.append(key + ': customer row count is unavailable; keep baseline rows unchanged and do not generate additional rows for this table.')
         if key not in catalog:
+            if policy_protected:
+                skipped.append({'schema': entry['schema'], 'name': entry['name'], 'reason': 'Excluded by source-model policy; no table will be created.'})
+                continue
+            if entry.get('statistics', {}).get('status') == 'Unavailable' and not entry['columns'] and not entry['indexes']:
+                skipped.append({'schema': entry['schema'], 'name': entry['name'], 'reason': 'No customer row count and no table in the active schema.'})
+                warnings.append(key + ': metadata-only table is absent from the active schema; skipped, no table or records will be created.')
+                continue
             issues.append(key + ": table not found in the active schema.")
             continue
         table = catalog[key]
-        target = table["count"] if entry["protected"] else int(math.floor(entry["rows"] * scale / 100 + 0.5))
+        requested = table["count"] if entry["protected"] or policy_protected else int(math.floor(entry["rows"] * scale / 100 + 0.5))
+        target = requested
+        if requested < table['count'] and (entry.get('statistics', {}).get('status') == 'Estimated' or profile.get('target_mode') == 'minimum'):
+            target = table['count']
+            warnings.append(key + ': requested estimate/minimum is below the baseline count; retaining all baseline rows instead of deleting data.')
         additional = max(0, target - table["count"])
-        item = {**entry, "existing": table["count"], "target": target, "additional": additional}
+        item = {**entry, "protected": entry['protected'] or policy_protected, "existing": table["count"], "requested_target": requested, "target": target, "additional": additional}
         tables.append(item)
         columns = {c["name"]: c for c in table["columns"]}
         if target < table["count"]:
@@ -251,29 +331,32 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
             continue
         if table.get("kind") != "r" or table.get("partition") or table.get("rls"):
             issues.append(key + ": generation into partitions, partitioned tables or RLS tables is not supported in version 1.")
-        if len(table["pk"]) != 1:
-            issues.append(key + ": generation requires a single-column primary key in version 1.")
+        spec = generation_spec(table, entry)
+        item['generation'] = spec
+        item['auto_columns'] = automatic_rules(table, entry, spec['generated_columns']) if table.get('source_model_active') else {}
+        issues.extend(key + ': ' + problem for problem in spec['problems'])
         fk_columns = [c for fk in table["fks"] for c in fk["columns"]]
-        if len(fk_columns) != len(set(fk_columns)) or set(fk_columns) & set(entry["columns"]):
-            issues.append(key + ": overlapping foreign keys or explicit rules on FK columns need a dedicated generator.")
-        if set(table["pk"]) & set(fk_columns):
-            issues.append(key + ": shared-primary-key relationships need a dedicated generator.")
-        all_unique = table['unique'] + [i['columns'] for i in [*table['indexes'], *entry['indexes']] if i.get('unique')]
-        if any(set(u) & set(fk_columns) for u in all_unique):
-            issues.append(key + ": unique foreign-key combinations need a dedicated generator.")
-        for unique in all_unique:
-            if len(unique) > 1 and not set(unique) & (set(table['pk']) | set(entry['columns'])):
-                issues.append(key + ": composite unique values require an explicit rule on at least one member.")
+        if set(fk_columns) & set(entry['columns']):
+            issues.append(key + ': explicit rules on foreign-key columns need a dedicated generator.')
+        if spec['strategy'] == 'independent_fk' and len(fk_columns) != len(set(fk_columns)):
+            issues.append(key + ': overlapping foreign keys in an empty table need a seed row or dedicated generator.')
+        all_unique = unique_groups(table, entry)
         if table.get("triggers"):
             issues.append(key + ": user triggers require a reviewed generator; they may write outside the selected table.")
         for col in table["columns"]:
             if col["name"] in fk_columns or col.get("generated"):
                 continue
-            unique = col["name"] in table["pk"] or any(u == [col["name"]] for u in all_unique)
-            if unique and col["name"] not in entry["columns"] and col["type"] not in ("int2", "int4", "int8", "uuid", "text", "varchar", "bpchar"):
-                issues.append(key + "." + col["name"] + ": unique column needs an explicit sequence/text/uuid rule.")
-            if not table["count"] and not col.get("default") and not col.get("nullable") and col["name"] not in entry["columns"] and not unique:
-                issues.append(key + "." + col["name"] + ": empty table needs a column rule or schema default.")
+            unique = col['name'] in spec['generated_columns']
+            if not table["count"] and not col.get("default") and not col.get("nullable") and col["name"] not in entry["columns"] and col['name'] not in item['auto_columns'] and not unique and col['type'] not in TEMPORAL_TYPES:
+                issues.append(key + "." + col["name"] + ": empty table needs a baseline seed row, column rule or schema default; reference/business values are not guessed.")
+        if spec['strategy'] == 'seed':
+            warnings.append(key + ': seed expansion keeps the existing project/reference context; only selected non-FK key/unique components change.')
+        if spec['strategy'] == 'combinations':
+            warnings.append(key + ': generate unused parent-key combinations with shared FK columns matched; insufficient valid combinations will stop the build.')
+        if spec['strategy'] == 'joined_fk':
+            warnings.append(key + ': sample parent tuples are joined by shared project/key columns; new identifiers are generated only outside those reference tuples.')
+        if item['auto_columns']:
+            warnings.append(key + ': synthetic scalar rules supplied for ' + ', '.join(item['auto_columns']) + '; these are sample values, not DB defaults or verified business states.')
         warnings.append(key + ": unspecified non-key values reuse an existing seed row; business compatibility requires an application smoke test.")
     if sum(t["additional"] for t in tables) > max_rows:
         issues.append("Additional row count exceeds the host data_samples.max_rows budget.")
@@ -282,6 +365,9 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     dependencies = {}
     for key in growing:
         dependencies[key] = set()
+        entry = next(t for t in tables if table_key(t) == key)
+        if entry.get('generation', {}).get('strategy') == 'seed':
+            continue  # All FK tuples refer to retained rows, including cyclic/self relationships.
         for fk in catalog[key]["fks"]:
             parent = fk["schema"] + "." + fk["table"]
             if parent not in catalog or targets.get(parent, catalog.get(parent, {}).get("count", 0)) == 0:
@@ -299,7 +385,7 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
     sized = [t for t in tables if t['additional']]
     growth = (sum(round(t['additional'] * catalog[table_key(t)].get('bytes', 0) / max(1, t['existing'])) for t in sized)
               if all(t['existing'] and catalog[table_key(t)].get('bytes', 0) for t in sized) else None)
-    return {"tables": tables, "order": order, "issues": list(dict.fromkeys(issues)),
+    return {"tables": tables, "skipped_tables": skipped, "order": order, "issues": list(dict.fromkeys(issues)),
             "warnings": list(dict.fromkeys(warnings)), "scale": scale, "seed": seed,
             "estimated_growth_bytes": growth,
             "additional_rows": sum(t["additional"] for t in tables), "profile": profile}

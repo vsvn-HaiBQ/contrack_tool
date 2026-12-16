@@ -72,6 +72,10 @@ class EnvironmentSettings(BaseModel):
     health_url: str = "http://127.0.0.1:8080/contrack/"
     command_timeout: int = Field(default=900, ge=1, le=7200)
     health_timeout: int = Field(default=120, ge=1, le=600)
+    # An agent on the physical Tool host; never infer this from browser/container localhost.
+    resource_agent_url: str = ""
+    resource_agent_token: SecretStr = SecretStr("")
+    resource_agent_ca_file: str = ""
 
     @model_validator(mode="after")
     def validate_paths(self):
@@ -107,6 +111,9 @@ def load_settings() -> EnvironmentSettings:
             switch = dict(values.get("switch_version") or {})
             switch["ssh_password"] = os.environ["CONTRACK_ENV_SSH_PASSWORD"]
             values["switch_version"] = switch
+        for field in ("resource_agent_url", "resource_agent_token", "resource_agent_ca_file"):
+            if os.environ.get("CONTRACK_" + field.upper()):
+                values[field] = os.environ["CONTRACK_" + field.upper()]
         return EnvironmentSettings.model_validate(values)
     except Exception as exc:
         # Validation errors can contain original configuration values/secrets.

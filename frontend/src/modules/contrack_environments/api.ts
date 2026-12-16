@@ -53,10 +53,10 @@ export const environmentsApi = {
   deployWar: (warId: string) => http<EnvironmentRun>(`${base}/wars/deploy`, {
     method: "POST", body: JSON.stringify({ war_id: warId }),
   }),
-  validateSwitch: (warId: string, databaseId: string) => http<{ valid: boolean; recipe: Recipe }>(`${base}/switch/validate`, {
-    method: "POST", body: JSON.stringify({ war_id: warId, database_profile_id: databaseId }),
+  validateSwitch: (warId: string, databaseId: string, sampleProfileId?: string) => http<{ valid: boolean; recipe: Recipe }>(`${base}/switch/validate`, {
+    method: "POST", body: JSON.stringify({ war_id: warId, database_profile_id: databaseId, ...(sampleProfileId ? { sample_profile_id: sampleProfileId } : {}) }),
   }),
-  switchVersion: (warId: string, databaseId: string) => http<EnvironmentRun>(`${base}/switch`, {
-    method: "POST", body: JSON.stringify({ war_id: warId, database_profile_id: databaseId }),
+  switchVersion: (warId: string, databaseId: string, sampleProfileId?: string) => http<EnvironmentRun>(`${base}/switch`, {
+    method: "POST", body: JSON.stringify({ war_id: warId, database_profile_id: databaseId, ...(sampleProfileId ? { sample_profile_id: sampleProfileId } : {}) }),
   }),
 };

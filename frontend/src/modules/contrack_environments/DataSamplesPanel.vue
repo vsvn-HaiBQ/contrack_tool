@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Environment } from "./api";
 import { samplesApi } from "./sampleApi";
-import type { SampleJob, SamplesOverview } from "./sampleApi";
+import type { CustomerCollection, SampleJob, SamplesOverview } from "./sampleApi";
 
 const props = defineProps<{ environment: Environment | null; busy: boolean }>();
 const emit = defineEmits<{ updated: [] }>();
@@ -10,7 +10,7 @@ const overview = ref<SamplesOverview | null>(null);
 const error = ref("");
 const importError = ref("");
 const sending = ref(false);
-const importedFile = ref<{ id: string; name: string } | null>(null);
+const importedFile = ref<{ id: string; name: string; model?: string; collection?: CustomerCollection } | null>(null);
 const profileId = computed(() => importedFile.value?.id ?? "");
 const previewJob = ref<SampleJob | null>(null);
 const selectedJob = ref<SampleJob | null>(null);
@@ -20,6 +20,7 @@ let disposed = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let selectionRevision = 0;
 let lastFinishedJob = "";
+let restoredSwitchRun = "";
 const running = computed(() => Boolean(selectedJob.value && ["QUEUED", "RUNNING"].includes(selectedJob.value.status)) || (overview.value?.jobs.some(j => ["QUEUED", "RUNNING"].includes(j.status)) ?? false));
 const locked = computed(() => sending.value || props.busy || Boolean(overview.value?.busy) || running.value);
 const ready = computed(() => props.environment?.status === "RUNNING" && Boolean(overview.value?.ready));
@@ -48,6 +49,18 @@ async function refresh() {
     const result = await samplesApi.overview();
     if (disposed) return;
     overview.value = result;
+    const linked = result.switch_profile;
+    if (linked && linked.run_id === props.environment?.run_id && linked.run_id !== restoredSwitchRun && !sending.value) {
+      restoredSwitchRun = linked.run_id;
+      if (!importedFile.value && !importError.value) {
+        if (linked.error) importError.value = linked.error;
+        else if (linked.imported) {
+          const saved = linked.imported;
+          importedFile.value = { id: saved.id, name: saved.collection?.name || saved.profile.name,
+            model: saved.profile.source_model?.id, collection: saved.collection };
+        }
+      }
+    }
     if (selectedJob.value) selectedJob.value = await samplesApi.job(selectedJob.value.run_id);
     if (disposed) return;
     if (previewJob.value && ["QUEUED", "RUNNING"].includes(previewJob.value.status)) {
@@ -80,14 +93,16 @@ async function importFile(event: Event) {
   invalidatePreview();
   const revision = selectionRevision;
   try {
-    if (file.size > 1_000_000) throw new Error("Profile must be at most 1 MB.");
-    const content = await file.text();
+    const zip = /\.zip$/i.test(file.name);
+    if (file.size > (zip ? 5_000_000 : 1_000_000)) throw new Error(zip ? "Customer ZIP must be at most 5 MB." : "Profile must be at most 1 MB.");
+    const content = zip ? "" : await file.text();
     if (disposed || revision !== selectionRevision) return;
-    const imported = /\.csv$/i.test(file.name)
-      ? await samplesApi.importCsv(file.name.replace(/\.csv$/i, "").trim().slice(0, 100) || "Customer statistics", content)
-      : await samplesApi.importProfile(JSON.parse(content.replace(/^\uFEFF/, "")));
+    const imported = zip ? await samplesApi.importZip(file)
+      : /\.csv$/i.test(file.name)
+        ? await samplesApi.importCsv(file.name.replace(/\.csv$/i, "").trim().slice(0, 100) || "Customer statistics", content)
+        : await samplesApi.importProfile(JSON.parse(content.replace(/^\uFEFF/, "")));
     if (disposed || revision !== selectionRevision) return;
-    importedFile.value = { id: imported.id, name: file.name };
+    importedFile.value = { id: imported.id, name: file.name, model: imported.profile.source_model?.id, collection: imported.collection };
     importError.value = "";
     await refresh();
   } catch (e) {
@@ -155,12 +170,19 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
     <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>
     <p v-if="importError" role="alert" class="whitespace-pre-wrap rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ importError }}</p>
     <fieldset :disabled="!ready || locked" class="space-y-2 disabled:opacity-60">
-      <label class="space-y-2 text-sm"><span class="block font-medium">Import DB statistics (.csv / .json)</span><input type="file" accept=".csv,text/csv,.json,application/json" @change="importFile" /></label>
+      <label class="space-y-2 text-sm"><span class="block font-medium">Import customer collection (.zip) or DB statistics (.csv / .json)</span><input type="file" accept=".zip,application/zip,.csv,text/csv,.json,application/json" @change="importFile" /></label>
     </fieldset>
-    <p class="text-sm text-neutral-600">{{ importedFile ? `Imported file: ${importedFile.name}` : 'Import a CSV or JSON file to preview and build its data.' }}</p>
-    <p class="text-sm text-neutral-500">The latest imported file supplies the row targets and generation rules directly. Protected tables keep their current seed/configuration rows. Version 1 supports single-column primary keys and acyclic foreign keys; preview reports unsupported structures before build.</p>
+    <p class="text-sm text-neutral-600">{{ importedFile ? `Imported file: ${importedFile.name}` : 'Import a customer ZIP, CSV or JSON file to preview and build its data.' }}</p>
+    <div v-if="importedFile?.collection" class="space-y-2 rounded-lg border bg-neutral-50 p-3 text-sm">
+      <p class="font-medium">Customer collection: {{ importedFile.collection.table_count }} tables / {{ importedFile.collection.measured_table_count }} measured / {{ importedFile.collection.unavailable_table_count }} without row counts</p>
+      <p>Requested rows: {{ importedFile.collection.requested_rows.toLocaleString() }}. Target ConTrack schema: {{ environment?.schema_version }}. Export format {{ importedFile.collection.format_version }} is separate from the ConTrack version.</p>
+      <ul class="list-inside list-disc text-amber-900"><li v-for="warning in importedFile.collection.warnings" :key="warning">{{ warning }}</li></ul>
+      <details><summary>Collected environment information</summary><div v-for="(metrics, section) in importedFile.collection.metrics" :key="section" class="mt-2"><p class="font-medium">{{ section }}</p><dl class="grid gap-x-4 sm:grid-cols-2"><template v-for="(metric, index) in metrics" :key="`${metric.metric}-${index}`"><dt>{{ metric.metric }} ({{ metric.status }})</dt><dd class="break-all">{{ metric.value ?? 'Not available' }} {{ metric.value == null ? '' : metric.unit }}</dd></template></dl></div></details>
+    </div>
+    <p v-if="importedFile?.model" class="text-sm text-neutral-600">Sampling model: {{ importedFile.model }}. Source hints are checked against the selected DB catalog during Preview; source evidence is not a live-schema snapshot.</p>
+    <p class="text-sm text-neutral-500">The latest imported file supplies row targets and rules. Composite keys can expand using a valid baseline row while retaining its project/reference context. Protected tables keep their baseline rows; preview reports unsupported structures and missing seed values before build.</p>
     <details class="text-sm text-neutral-600"><summary>CSV statistics format</summary><p class="my-2">UTF-8 CSV, comma separated, up to 1 MB / 500 tables. The profile uses the current environment's schema version. estimated_rows sets the total target directly. Status accepts Estimated, Exact or Unavailable. Unavailable counts can be blank; those tables retain their baseline rows without additional generation. is_sample is source metadata; FALSE does not exclude a table. Size, dead-tuple and scan counters are kept for comparison; index definitions and generation rules can be supplied using JSON.</p><pre class="overflow-auto rounded-lg bg-neutral-50 p-3 text-xs">{{ csvTemplate }}</pre></details>
-    <details class="text-sm text-neutral-600"><summary>Profile JSON format</summary><p class="my-2">Replace the table name with the actual schema table. Optional column rules: constant, choice, sequence, text and uuid. Optional index definitions use name, columns, unique and method: btree. Unspecified non-key fields reuse a seed row.</p><pre class="max-h-64 overflow-auto rounded-lg bg-neutral-50 p-3 text-xs">{{ profileTemplate }}</pre></details>
+    <details class="text-sm text-neutral-600"><summary>Profile JSON format</summary><p class="my-2">Replace the table name with the actual schema table. Optional column rules: constant, choice, sequence, text and uuid. Optional source_model: contrack-5.2.2 uses the bundled project sampling model. target_mode: minimum preserves larger baseline counts. Optional index definitions use name, columns, unique and method: btree. Unspecified non-key fields reuse a seed row when available.</p><pre class="max-h-64 overflow-auto rounded-lg bg-neutral-50 p-3 text-xs">{{ profileTemplate }}</pre></details>
     <div class="flex gap-3"><button type="button" class="rounded-lg border px-4 py-2 text-sm disabled:opacity-50" :disabled="!ready || locked || !profileId" @click="preview">Preview generation plan</button><button type="button" class="rounded-lg bg-[#3E6AE1] px-4 py-2 text-sm text-white disabled:opacity-50" :disabled="!canBuild" @click="build">Build Data Sample</button></div>
     <div v-if="previewJob?.error" role="alert" class="text-sm text-red-800">{{ previewJob.error.message }} ({{ previewJob.error.code }})</div>
     <div v-if="plan" class="space-y-3">
@@ -168,6 +190,7 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
       <p class="text-sm text-neutral-500">Estimated table/index growth: {{ plan.estimated_growth_bytes == null ? 'unknown for empty tables' : `${(plan.estimated_growth_bytes / 1048576).toFixed(1)} MiB` }}. Staging DB, dump snapshots, WAL and index-build workspace require additional storage.</p>
       <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Table</th><th class="p-2">Imported rows</th><th class="p-2">Existing</th><th class="p-2">Target</th><th class="p-2">Additional</th></tr></thead><tbody><tr v-for="t in plan.tables" :key="`${t.schema}.${t.name}`" class="border-b"><td class="p-2">{{ t.schema }}.{{ t.name }} {{ t.protected ? '(protected)' : '' }}<details v-if="t.statistics" class="mt-1 text-xs text-neutral-500"><summary>Source statistics</summary><p>Table: {{ t.statistics.table_bytes.toLocaleString() }} bytes; indexes: {{ t.statistics.index_bytes.toLocaleString() }} bytes</p><p>Dead tuples: {{ t.statistics.dead_tuples.toLocaleString() }}; index scans: {{ t.statistics.index_scans.toLocaleString() }}; is_sample: {{ t.statistics.is_sample ? 'TRUE' : 'FALSE' }}</p><p v-if="t.statistics.reason">Reason: {{ t.statistics.reason }}</p></details></td><td class="p-2">{{ t.rows == null ? 'Not available' : t.rows.toLocaleString() }}<span v-if="t.statistics" class="block text-xs text-neutral-500">{{ t.statistics.status }}</span></td><td class="p-2">{{ t.existing.toLocaleString() }}</td><td class="p-2">{{ t.target.toLocaleString() }}</td><td class="p-2">{{ t.additional.toLocaleString() }}</td></tr></tbody></table></div>
       <ul v-if="plan.issues.length" role="alert" class="list-inside list-disc text-sm text-red-800"><li v-for="issue in plan.issues" :key="issue">{{ issue }}</li></ul>
+      <details v-if="plan.skipped_tables?.length" class="text-sm text-amber-900" open><summary>Tables excluded from this sample ({{ plan.skipped_tables.length }})</summary><ul class="mt-2 list-inside list-disc"><li v-for="table in plan.skipped_tables" :key="`${table.schema}.${table.name}`">{{ table.schema }}.{{ table.name }}: {{ table.reason }}</li></ul></details>
       <details v-if="plan.warnings.length" class="text-sm text-amber-900"><summary>Generation assumptions and index notes</summary><ul class="mt-2 list-inside list-disc"><li v-for="warning in plan.warnings" :key="warning">{{ warning }}</li></ul></details>
     </div>
     <div class="space-y-2 border-t pt-4"><h3 class="font-medium">Datasets</h3>

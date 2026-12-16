@@ -1,20 +1,25 @@
 # Data samples after Switch Version
 
+Customer collection ZIPs can be imported before switching and linked to that run, or imported after a successful switch. See [Vietnamese ZIP workflow and client prerequisites](contrack-customer-zip-samples-vi.md). The export format version is separate from the selected ConTrack schema. ZIP input converts to the existing declarative profile; Preview/Build/Validate/Activate remain explicit steps.
+
 **Switch Version READY → Import DB statistics → Preview → Build staging DB → Validate → Activate dataset.**
 
 The existing WAR deployment, baseline preparation and version switch operations retain their behavior. Build does not change the current JDBC file or WAR. Only Activate stops/starts Tomcat and changes the database name in the selected JDBC URL. The old DB remains available for rollback.
 
 ## Deployment
 
-Update the backend/frontend source and rebuild using the existing switch-version launcher. Update these three files together on the Linux host, beside the configured runner:
+Update the backend/frontend source and rebuild using the existing switch-version launcher. Update these four files together on the target host, beside the configured runner:
 
 - `backend/app/modules/contrack_environments/host_runner.py`
 - `backend/app/modules/contrack_environments/sample_runner.py`
 - `backend/app/modules/contrack_environments/sample_profile.py`
+- `backend/app/modules/contrack_environments/source_model.py`
 
-SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 3` (including unavailable row-count measurements); the backend refuses to queue sample jobs if the host helper has not been updated.
+SSH still accepts only `check` and `run <run-id>`. Password and restricted-key authentication use the existing transport. No additional SSH action, Docker socket mount, Python package or PostgreSQL extension is required. `check` advertises `data_samples_protocol: 5` (source-informed sampling and logical-reference validation); the backend refuses to queue sample jobs if the host helper has not been updated. After updating these helpers, run a new Preview before Build.
 
-The panel is shown in switch_version mode. Import/build actions require Current environment RUNNING backed by a successful READY version-switch record. It does not repair a failed WAR deployment. Existing `contrack_environments` permission protects every sample API.
+For the supplied ConTrack 5.2.2 analysis, use the ready [linked-project profile](../deploy/contrack-environments/contrack-5.2.2-sample.example.json) and [Vietnamese instructions](contrack-5.2.2-data-sample-vi.md). The source model is compiled into `backend/app/modules/contrack_environments/sample_models/contrack-5.2.2.json`; it is packaged with the backend. The normalized model is included in private job requests, so the host needs the Python helpers but not the original external analysis folder or a second copy of the JSON model.
+
+The panel is shown in switch_version mode. Preview/build actions and imports that infer the current schema require Current environment RUNNING backed by a successful READY version-switch record. ZIP imports with an explicit target schema can be staged before the first switch. They do not repair a failed deployment. Existing `contrack_environments` permission protects every sample API.
 
 The target is PostgreSQL 16 in the existing Docker container. pg_dump, pg_restore and createdb run inside it. Clone preserves source encoding/locale and object grants within the same cluster. The PostgreSQL role needs CREATE DATABASE, dump/restore and privileges to restore existing application-role grants.
 
@@ -22,7 +27,7 @@ The target is PostgreSQL 16 in the existing Docker container. pg_dump, pg_restor
 
 Use **Import DB statistics (.csv / .json)** after a successful Switch Version. CSV imports use the current RUNNING environment's schema version and the filename (without `.csv`) as the profile name. The same file can be imported again after switching versions to create a profile for that schema version. Import and preview do not insert data.
 
-The UI uses the file just imported directly. There are no Customer profile, Target scale or Random seed controls. Counts/rules come from the input without rescaling; generation uses the backend defaults (scale 100%, seed 1). The imported filename is shown for reference. Import again after reloading the page or switching environments; saved profiles and job history remain available for audit.
+The UI uses the file just imported directly. There are no Customer profile, Target scale or Random seed controls. Counts/rules come from the input without rescaling; generation uses the backend defaults (scale 100%, seed 1). The imported filename is shown for reference. Ordinary CSV/JSON imports must be imported again after reload or switching; profiles/history remain available for audit. A ZIP explicitly linked to the successful current switch is restored automatically from its persisted request instead.
 
 Example: [`data-sample-statistics.example.csv`](../deploy/contrack-environments/data-sample-statistics.example.csv), matching the supplied customer measurements:
 
@@ -58,9 +63,9 @@ Unavailable,MetadataOnly,FALSE,public,ai,,0,16384,0,0
 Unavailable,MetadataOnly,FALSE,public,ai_training_schedule_setting,,8192,16384,0,44
 ```
 
-Unavailable tables appear as **Not available / Unavailable (protected)**, with target equal to the actual baseline count and additional rows = 0. Even a numeric placeholder in an Unavailable count cell is not treated as a measured target. Internally these entries have `rows: null`, `protected: true` and `statistics.status: "Unavailable"`; retain this combination when editing an advanced JSON profile. Empty/noninteger counts on Estimated or Exact rows still reject the entire import. Missing tables and an empty parent table needed by growing FK children can still block preview; the tool cannot infer missing data volumes.
+Unavailable tables present in the active DB appear as **Not available / Unavailable (protected)**, with target equal to the actual baseline count and additional rows = 0. Even a numeric placeholder in an Unavailable count cell is not treated as a measured target. Internally these entries have `rows: null`, `protected: true` and `statistics.status: "Unavailable"`; retain this combination when editing an advanced JSON profile. Empty/noninteger counts on Estimated or Exact rows still reject the entire import. Missing measured tables and an empty parent table needed by growing FK children can still block preview; the tool cannot infer missing data volumes.
 
-If the baseline already has more rows than the imported target, preview blocks generation for that table: use a cleaner baseline or an advanced JSON profile with `protected: true` for reference/configuration tables. A CSV with volume statistics alone may need seeds/rules for empty required columns or application constraints; preview explains blockers before build.
+For an `Estimated` count below the baseline count, preview retains all baseline rows and reports the adjustment; the estimate is approximate and no rows are deleted. Exact/ordinary JSON targets below the baseline still block: use a cleaner baseline or `protected: true` for reference/configuration tables. Missing tables marked `Unavailable`, with no explicit rules/indexes, are listed separately as skipped metadata-only entries. Missing tables with measured targets remain blockers, since the source CSV may describe a different application version. A CSV with volume statistics alone may need seeds/rules for empty required columns or application constraints.
 
 Backend endpoint: `POST /api/contrack-environments/data-samples/profiles/csv` with JSON body `{ "name": "Customer DB", "content": "<CSV text>" }`. The server selects schema_version from the current environment; the caller cannot supply a DB name or override the schema version. The original JSON endpoint remains available.
 
@@ -70,7 +75,11 @@ Use `deploy/contrack-environments/data-sample-profile.example.json` as a format 
 
 Advanced JSON files are at most 1 MB, with format_version 1, name, schema_version and tables. schema_version must match the switched environment. Each table supplies schema, name and rows. Only listed tables have targets; other tables are cloned and retained. CSV imports produce the same normalized profile format internally.
 
-- `rows` is the desired total, not an append count. The UI uses this target directly. Lower targets block preview rather than deleting existing records.
+Optional `source_model: "contrack-5.2.2"` resolves the bundled model. Its version must match schema_version. CSV imports on schema 5.2.2 automatically attach this model; older schemas keep generic behavior. `target_mode: "minimum"` means each target is a floor and larger existing counts are retained; the default `total` mode keeps the existing exact-target behavior. Model-based profiles retain baseline users/roles, authentication/OAuth/license/unresolved tables and optional history. Tables outside the current-server model are also protected and reported; requested volumes for protected tables are not applied. Remove the model only when intentionally using a separately reviewed generic profile for those tables.
+
+Source-derived relationships are sampling policies, not new database FK constraints. Preview resolves them against real tables, existing unique/non-null keys and compatible PostgreSQL types. Partial/unscoped/equal-key-direction query evidence is not promoted into an association. Empty business tables can draw coherent parent tuples with matching project/branch keys. Existing seeded tables retain their context to avoid moving opaque business values between projects. Required simple scalars can receive labeled synthetic rules using actual DB types; secrets, unknown identifiers and external paths/URLs are not invented. Validate checks both real FKs and accepted sampling references. No DDL, executable export predicate or instruction from the source documents is executed.
+
+- `rows` is the desired total, not an append count. The UI uses this target directly. Lower Exact/plain JSON targets block preview rather than deleting existing records; Estimated observations use the baseline floor described above.
 - `protected: true` keeps existing rows irrespective of scale/imported count; use for configuration/reference tables.
 - PK/FK metadata comes from the real schema. Profiles cannot supply SQL, FK definitions, shell commands or a DB name.
 - `columns` contains optional generation rules. FK columns are assigned together from actual parent keys, including composite FK tuples; do not assign independent rules to these columns.
@@ -85,7 +94,11 @@ Advanced JSON files are at most 1 MB, with format_version 1, name, schema_versio
 | text | prefix, suffix | prefix + new-row ordinal + suffix; respect column length/check constraints. |
 | uuid | none | Deterministic UUID based on table, column, seed and ordinal. |
 
-Single-column numeric/UUID/text keys get values automatically when no rule is supplied. Identity/serial sequences are synchronized. Non-key columns without rules reuse a source seed row; an empty table requires explicit rules or schema defaults for required columns. Business states, tenant dependencies not expressed as constraints, password hashes, licenses and repository/file references need valid seeds/reviewed rules. SQL integrity does not guarantee customer-equivalent behavior or performance.
+Numeric/UUID/text keys and temporal key types timestamp/timestamptz/date can get values automatically. A non-null unique key can be used if no PK exists. Text columns ending in `uuid` receive UUID-format text. Identity/serial sequences are synchronized. Composite-key expansion varies supported non-FK key/unique components while retaining the baseline seed's other key components and FK tuples. For example, a branch seed keeps its `project_id` while a new `branch_uuid` is generated; attribute rows retain their existing project/branch context. This does not infer customer distribution across newly generated parents.
+
+Tables whose key is entirely composed of FK columns use unused parent-key combinations. Shared local FK columns are joined on equality, so a branch and project membership for different projects are not paired. Existing keys are excluded. The generator stops with `SAMPLE_KEY_SPACE_EXHAUSTED` if there are too few valid combinations; add valid parent seed data or reduce the requested child count. It does not weaken constraints or report a lower count as successful.
+
+Non-key columns without rules reuse a source seed row. For empty tables, schema defaults take precedence; required timestamp/timestamptz/date columns otherwise use deterministic synthetic values starting from 2000-01-01, with microsecond/day increments. Supply an explicit constant rule if a scenario requires a particular business date. Required text/reference values are not invented. Business states, tenant dependencies not expressed as constraints, password hashes, licenses and repository/file references need valid seeds/reviewed rules. SQL integrity does not guarantee customer-equivalent behavior or performance.
 
 The seed makes generated keys, FK assignment and choices reproducible for the same source snapshot/plan. Volatile schema defaults such as current timestamps can still differ; supply constant rules when exact repeatability of those fields is needed.
 
@@ -104,7 +117,19 @@ Build is a snapshot in time. Writes to the old DB after that point are not merge
 
 ## Version 1 boundaries
 
-Preview blocks generation for composite/missing PKs, shared-PK FKs, unique FK combinations, cyclic/self-referencing growing tables, overlapping FK columns, partitions/RLS and enabled user triggers. Triggers need a reviewed generator because they may write additional rows or have external effects. Protected/non-growing tables can stay in the snapshot.
+Preview blocks generation when no PK/non-null unique key is available, when a unique combination cannot be varied safely, for expression/partial unique indexes, for overlapping FKs without a supported seed/combination strategy, partitions/RLS and enabled user triggers. Composite seed expansion retains existing FK tuples, including existing self/cyclic references; generation that needs newly created parents must still have an acyclic dependency order. Triggers need a reviewed generator because they may write additional rows or have external effects. Protected/non-growing tables can stay in the snapshot.
+
+### Troubleshooting ConTrack composite schemas
+
+Many ConTrack entities use keys such as `project_id + branch_uuid + attribute_uuid`, rather than one `id` column. Protocol 4 removes the old blanket single-column restriction. Generation uses constraints from the actual DB; static JPA/source analysis is evidence for design, not a replacement for the installed schema.
+
+- An absent `*_backup`/legacy table with `Unavailable / MetadataOnly` is shown in the skipped-table list; it is not fabricated in the selected application version.
+- A missing table with an Estimated/Exact target still requires checking the source/customer version against the selected baseline.
+- A smaller Estimated `menu_item` count retains the existing baseline rows and appears as a warning.
+- Empty `audit_log.occurred_at` and timestamp keys can use deterministic temporal generation.
+- Empty required business fields such as `file.repository_uuid` or `session_token.user_id/user_type/token` still need a valid sample row or explicit rules. Start from a baseline containing a valid application scenario (project, branch, repository and representative records). Do not insert random reference IDs or fabricate authentication/session data simply to meet counts. Tables not needed for the test can be explicitly marked protected in an advanced JSON profile; unrelated profile entries must be retained when editing.
+
+If blockers remain, Preview has not inserted data and Build stays disabled. Inspect the remaining per-column messages; updating the helper does not supply missing business seeds automatically.
 
 FK selection is deterministic and approximately uniform. This release models row volumes and declared relational integrity; counts alone do not infer customer hot-key skew, cross-column correlations or bug scenarios. Complex unique/check constraints may reject values; failure affects only the staging DB. Supply application-specific rules and smoke-test activation.
 

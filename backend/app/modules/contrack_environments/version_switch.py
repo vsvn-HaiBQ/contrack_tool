@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 class SwitchVersionRequest(StrictModel):
     war_id: str = Field(min_length=1, max_length=120)
     database_profile_id: str = Field(min_length=1, max_length=120)
+    sample_profile_id: str | None = Field(default=None, pattern=r'^profile-[a-f0-9]{24}$')
 
 
 class SSHHostRunner:
@@ -219,6 +220,14 @@ class VersionSwitchService:
                   "baseline_file": baseline.relative_to(self.settings.root.resolve()).as_posix(),
                   "war_sha256": digest(source), "baseline_sha256": digest(baseline),
                   "repository_action": "unchanged"}
+        if payload.sample_profile_id:
+            # The host switch remains a baseline restore. Link an immutable sample input for
+            # the subsequent Preview/Build workflow; do not insert data into the running DB.
+            from .sample_service import SampleService
+            imported = SampleService(self.settings, self.runner).profile(payload.sample_profile_id)
+            if imported['profile']['schema_version'] != database.schema_version:
+                raise EnvironmentError("Customer ZIP profile must match the selected WAR and database schema.", "SAMPLE_SCHEMA_VERSION_MISMATCH")
+            recipe['sample_profile_id'] = payload.sample_profile_id
         current = self.runtime.get_current_environment()
         if current and current.get("status") in ("UNKNOWN", "SWITCHING"):
             raise EnvironmentError("Inspect and repair the interrupted deployment before starting another version switch.", "PREVIOUS_SWITCH_UNCERTAIN", 409)
