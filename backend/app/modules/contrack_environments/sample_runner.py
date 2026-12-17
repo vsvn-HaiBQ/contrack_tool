@@ -78,7 +78,7 @@ def safe_reference(table, fk):
     evidence = fk.get('sample_evidence')
     if isinstance(evidence, str) and evidence in {'declared_orm', 'inferred_query', 'feature_ownership_policy', 'project_scope',
                     'scoped_key_policy', 'domain_scope_policy', 'trace_endpoint_policy', 'trace_status_policy', 'file_flag_user_policy',
-                    'scoped_repository_policy'}:
+                    'scoped_repository_policy', 'tree_product_file_policy'}:
         result['evidence'] = evidence
     return result
 
@@ -96,6 +96,23 @@ class SampleKeySpaceError(RunnerError):
         self.key_space = {'table': table_key(table), 'allocation_key': spec.get('allocation_key', spec['key']),
                           'existing': entry['existing'], 'target': entry['target'], 'actual': actual,
                           'missing_rows': max(0, entry['target'] - actual), 'scope': table.get('sample_scope', {})}
+
+
+class TreeFilesError(RunnerError):
+    def __init__(self, report):
+        super().__init__('SAMPLE_TREE_FILES_INVALID')
+        self.tree_files = report
+
+
+def tree_files_diagnostic(exc):
+    if not isinstance(exc, TreeFilesError):
+        return ''
+    report = exc.tree_files
+    rows = [*report['unfiltered_duplicates'], *report['same_tag_duplicates'], *report['user_tag_duplicates'], *report['current_mapping_conflicts']]
+    keys = sorted({str(row.get('product_uuid')) for row in rows})[:10]
+    return (' tree-files: ' + report['table'] + '; destination=' + json.dumps(report['where'], sort_keys=True)
+            + '; affected product UUIDs=' + json.dumps(keys, ensure_ascii=False)
+            + '. Inspect tree-files-audit.json; tag versions were retained.')
 
 
 def key_space_diagnostic(exc):
@@ -172,6 +189,8 @@ class SampleRunner:
             raise RunnerError('SAMPLE_SCHEMA_UNSUPPORTED')
         for table in metadata:
             table['count'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)))
+            if table['name'] == 'tree' and {'project_id', 'branch_uuid', 'product_uuid', 'file_uuid'}.issubset(c['name'] for c in table['columns']):
+                table['tree_allocated_products'] = int(self.sql(database, self.tree_allocations_query(table)))
             if table['name'] == 'file' and any(c['name'] == 'repository_path' and c['type'] in ('text', 'varchar', 'bpchar') for c in table['columns']):
                 table['file_path_seed_rows'] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
                     + ' WHERE "repository_path" IS NOT NULL AND btrim("repository_path")<>\'\''))
@@ -190,7 +209,13 @@ class SampleRunner:
 
     @staticmethod
     def schema_hash(metadata):
-        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows', 'orphan_project_rows', 'retained_file_path_seed_rows')} for t in metadata])
+        return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows', 'orphan_project_rows', 'retained_file_path_seed_rows', 'tree_allocated_products')} for t in metadata])
+
+    @staticmethod
+    def tree_allocations_query(table, where=None):
+        return ('SELECT count(DISTINCT ("project_id","branch_uuid","product_uuid")) FROM ' + relation(table)
+                + ' WHERE "product_uuid" IS NOT NULL AND "product_uuid"::text NOT IN (\'\',\'0\')'
+                + (' AND (' + SampleRunner.scope_condition(table, where) + ')' if where else ''))
 
     @staticmethod
     def scope_condition(table, where=None):
@@ -201,7 +226,7 @@ class SampleRunner:
     def inspect_scopes(self, database, profile, metadata):
         if 'distribution' not in profile:
             return None
-        contexts, counts, issues = [], {}, []
+        contexts, counts, issues, tree_allocations = [], {}, [], {}
         catalog = {table_key(t): t for t in metadata}
         for table in metadata:
             if table['name'] != 'branch' or not {'project_id', 'branch_uuid'}.issubset(c['name'] for c in table['columns']):
@@ -246,18 +271,22 @@ class SampleRunner:
             if mapping['branch']:
                 where['branch_uuid'] = mapping['target_branch']
             scoped_counts = {}
+            allocated = {}
             for table in metadata:
                 columns = {c['name'] for c in table['columns']}
                 if 'project_id' in columns:
                     scoped_counts[table_key(table)] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
                                                               + ' WHERE ' + self.scope_condition(table, where)))
+                    if table['name'] == 'tree' and {'branch_uuid', 'product_uuid', 'file_uuid'}.issubset(columns):
+                        allocated[table_key(table)] = int(self.sql(database, self.tree_allocations_query(table, where)))
             counts[fingerprint(where)] = scoped_counts
+            tree_allocations[fingerprint(where)] = allocated
         for row in distribution['measurements']:
             table = catalog.get(table_key(row))
             required = {'project_id', 'branch_uuid'} if row['scope'] == 'branch' else {'project_id'}
             if table and not required.issubset(c['name'] for c in table['columns']):
                 issues.append(table_key(row) + ': collected scope is incompatible with the live table columns; correct the collector mapping.')
-        return {'contexts': contexts, 'counts': counts, 'issues': issues}
+        return {'contexts': contexts, 'counts': counts, 'issues': issues, 'tree_allocations': tree_allocations}
 
     @staticmethod
     def seed_query(table, spec, entry=None):
@@ -440,6 +469,102 @@ class SampleRunner:
                     raise RunnerError('SAMPLE_FILE_CREATED_AT_REQUIRED')
                 checked.append({'table': table_key(table), 'where': where, 'invalid_rows': 0})
         return checked
+
+    @staticmethod
+    def tree_files_audit_query(tree, file, catalog, where=None):
+        names = {c['name'] for c in tree['columns']}
+        field = lambda name: 't.' + qi(name) + '::text' if name in names else 'NULL::text'
+        scope = ' AND '.join('t.' + qi(c) + '::text=' + literal(v) for c, v in (where or {}).items()) or 'TRUE'
+        tf = ('tf AS MATERIALIZED (SELECT t."project_id"::text AS project_id,t."branch_uuid"::text AS branch_uuid,'
+              't."product_uuid"::text AS product_uuid,t."tree_uuid"::text AS tree_uuid,t."domain_uuid"::text AS domain_uuid,'
+              'f."file_uuid"::text AS file_uuid,f."repository_uuid"::text AS repository_uuid,'
+              + field('repository_uuid') + ' AS tree_repository_uuid,' + field('tag_uuid') + ' AS tag_uuid FROM '
+              + relation(tree) + ' t JOIN ' + relation(file) + ' f ON t."project_id"=f."project_id"'
+              ' AND t."branch_uuid"=f."branch_uuid" AND t."file_uuid"=f."file_uuid" WHERE (' + scope
+              + ') AND t."domain_uuid"::text<>\'unmanaged\')')
+        identity = 'project_id,branch_uuid,product_uuid,tree_uuid,domain_uuid,file_uuid,repository_uuid'
+        ctes = [tf, 'response AS (SELECT DISTINCT ' + identity + ' FROM tf)']
+        schema = tree['schema']
+        bir, ut = catalog.get(schema + '.branch_in_repository'), catalog.get(schema + '.user_tag')
+        tagged = (bir and ut and {'project_id', 'branch_uuid', 'repository_uuid'}.issubset(c['name'] for c in bir['columns'])
+                  and {'project_id', 'branch_uuid', 'repository_uuid', 'user_id', 'tag_uuid'}.issubset(c['name'] for c in ut['columns']))
+        if tagged:
+            viewer_where = ' AND '.join(qi(c) + '::text=' + literal(v) for c, v in (where or {}).items()) or 'TRUE'
+            ctes.append('viewers AS (SELECT DISTINCT "user_id"::text AS user_id FROM ' + relation(ut)
+                        + ' WHERE ' + viewer_where + ' UNION SELECT NULL::text)')
+            ctes.append('filtered_raw AS (SELECT tf.*,v.user_id FROM tf CROSS JOIN viewers v LEFT JOIN '
+                + relation(bir) + ' bir ON bir."project_id"::text=tf.project_id AND bir."branch_uuid"::text=tf.branch_uuid'
+                ' AND bir."repository_uuid"::text=tf.repository_uuid LEFT JOIN ' + relation(ut)
+                + ' ut ON ut."project_id"=bir."project_id" AND ut."branch_uuid"=bir."branch_uuid"'
+                ' AND ut."repository_uuid"=bir."repository_uuid" AND ut."user_id"::text=v.user_id'
+                ' WHERE CASE WHEN ut."tag_uuid" IS NOT NULL THEN tf.tag_uuid=ut."tag_uuid"::text ELSE tf.tag_uuid IS NULL END)')
+            ctes.append('filtered AS (SELECT DISTINCT user_id,' + identity + ' FROM filtered_raw)')
+            ut_names = {c['name'] for c in ut['columns']}
+            ut_bir = 'u."branch_in_repository_uuid"::text' if 'branch_in_repository_uuid' in ut_names else 'NULL::text'
+            selection_rows = ('SELECT DISTINCT u."user_id"::text AS user_id,u."project_id"::text AS project_id,'
+                'u."branch_uuid"::text AS branch_uuid,u."repository_uuid"::text AS repository_uuid,'
+                + ut_bir + ' AS branch_in_repository_uuid,u."tag_uuid"::text AS tag_uuid FROM ' + relation(ut)
+                + ' u WHERE EXISTS(SELECT 1 FROM tf WHERE tf.project_id=u."project_id"::text'
+                ' AND tf.branch_uuid=u."branch_uuid"::text AND tf.repository_uuid=u."repository_uuid"::text) LIMIT 301')
+        else:
+            ctes += ['filtered_raw AS (SELECT tf.*,NULL::text AS user_id FROM tf WHERE tag_uuid IS NULL)',
+                     'filtered AS (SELECT DISTINCT user_id,' + identity + ' FROM filtered_raw)']
+            selection_rows = 'SELECT NULL::text AS user_id WHERE FALSE'
+
+        def duplicates(source, keys):
+            return ('COALESCE((SELECT json_agg(x) FROM (SELECT ' + keys + ',count(*) AS response_rows FROM '
+                    + source + ' GROUP BY ' + keys + ' HAVING count(*)>1 ORDER BY ' + keys + ' LIMIT 101) x),\'[]\'::json)')
+
+        ctes.append('per_tag AS (SELECT DISTINCT tag_uuid,' + identity + ' FROM tf)')
+        product = catalog.get(schema + '.product')
+        if product and {'project_id', 'branch_uuid', 'product_uuid', 'file_uuid'}.issubset(c['name'] for c in product['columns']):
+            mismatch = ('SELECT tf.*,p."file_uuid"::text AS product_file_uuid FROM tf JOIN ' + relation(product)
+                + ' p ON p."project_id"::text=tf.project_id AND p."branch_uuid"::text=tf.branch_uuid'
+                ' AND p."product_uuid"::text=tf.product_uuid WHERE tf.tag_uuid IS NULL AND ('
+                'p."file_uuid"::text IS DISTINCT FROM tf.file_uuid OR (tf.tree_repository_uuid IS NOT NULL'
+                ' AND tf.tree_repository_uuid<>\'\' AND tf.tree_repository_uuid<>tf.repository_uuid)) LIMIT 101')
+        else:
+            mismatch = 'SELECT * FROM tf WHERE FALSE'
+        ctes.append('mapping_conflicts AS (' + mismatch + ')')
+        return ('WITH ' + ','.join(ctes) + " SELECT json_build_object('unfiltered_duplicates',"
+                + duplicates('response', 'project_id,branch_uuid,product_uuid')
+                + ",'same_tag_duplicates'," + duplicates('per_tag', 'project_id,branch_uuid,tag_uuid,product_uuid')
+                + ",'user_tag_duplicates'," + duplicates('filtered', 'user_id,project_id,branch_uuid,product_uuid')
+                + ",'current_mapping_conflicts',COALESCE((SELECT json_agg(x) FROM mapping_conflicts x),'[]'::json)"
+                + ",'user_tag_selections',COALESCE((SELECT json_agg(x) FROM (" + selection_rows + ") x),'[]'::json)"
+                + ",'selection_join_includes_branch_in_repository_uuid',false"
+                + ",'bindings',COALESCE((SELECT json_agg(x) FROM (SELECT DISTINCT * FROM tf WHERE (project_id,branch_uuid,product_uuid) IN ("
+                  'SELECT project_id,branch_uuid,product_uuid FROM response GROUP BY project_id,branch_uuid,product_uuid HAVING count(*)>1'
+                  ') LIMIT 301) x),\'[]\'::json),\'user_tag_filter_available\',' + ('true' if tagged else 'false') + ')::text')
+
+    def audit_tree_files(self, database, plan, catalog):
+        reports = []
+        query_mode = self.h.config.get('data_samples', {}).get('tree_files_query_mode', 'unknown')
+        if query_mode not in ('unknown', 'unfiltered', 'user_tag'):
+            raise RunnerError('SAMPLE_TREE_FILES_QUERY_MODE_INVALID')
+        for entry in plan['tables']:
+            tree, file = catalog[table_key(entry)], catalog.get(entry['schema'] + '.file')
+            if tree['name'] != 'tree' or not file:
+                continue
+            if not {'project_id', 'branch_uuid', 'product_uuid', 'file_uuid', 'tree_uuid', 'domain_uuid'}.issubset(c['name'] for c in tree['columns']):
+                continue
+            if not {'project_id', 'branch_uuid', 'file_uuid', 'repository_uuid'}.issubset(c['name'] for c in file['columns']):
+                continue
+            file_keys = [file['pk'], *file['unique'], *(i['columns'] for i in file['indexes'] if i.get('unique') and i.get('simple', True))]
+            if not any(set(key) == {'project_id', 'branch_uuid', 'file_uuid'} for key in file_keys):
+                raise RunnerError('SAMPLE_SOURCE_MODEL_MISMATCH')
+            for where in ([s['where'] for s in entry['scope_targets']] if 'scope_targets' in entry else [None]):
+                if where and not set(where).issubset(c['name'] for c in tree['columns']):
+                    raise RunnerError('SAMPLE_SCOPE_ROW_COUNT_MISMATCH')
+                report = json.loads(self.sql(database, self.tree_files_audit_query(tree, file, catalog, where)))
+                needs_query_check = bool(query_mode == 'unknown' and report['unfiltered_duplicates'] and not report['user_tag_duplicates'])
+                unsupported_filter = query_mode == 'user_tag' and not report['user_tag_filter_available']
+                visible_duplicates = report['unfiltered_duplicates'] if query_mode == 'unfiltered' else report['user_tag_duplicates']
+                report.update(table=table_key(tree), where=where, query_mode=query_mode,
+                    requires_query_verification=needs_query_check or unsupported_filter,
+                    blocking=bool(visible_duplicates or report['current_mapping_conflicts'] or needs_query_check or unsupported_filter))
+                reports.append(report)
+        return reports
 
     def dump(self, database, destination):
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -794,6 +919,10 @@ class SampleRunner:
             raise RunnerError('SAMPLE_SOURCE_MODEL_MISMATCH')
         catalog = {table_key(t): t for t in metadata}
         file_timestamp_checks = self.check_file_created_at(database, dataset['plan'], catalog)
+        tree_files_audit = self.audit_tree_files(database, dataset['plan'], catalog)
+        for report in tree_files_audit:
+            if report['blocking']:
+                raise TreeFilesError(report)
         for entry in dataset['plan']['tables']:
             if catalog[table_key(entry)]['count'] != entry['target']:
                 raise RunnerError('SAMPLE_ROW_COUNT_MISMATCH')
@@ -819,6 +948,7 @@ class SampleRunner:
                     raise SampleReferenceError(table, fk)
         return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
                 'file_created_at_checks': file_timestamp_checks,
+                'tree_files_audit': tree_files_audit,
                 'sampling_references_checked': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
                 'business_validation': 'Application smoke test required when activating the dataset.'}
 
@@ -942,6 +1072,16 @@ class SampleRunner:
                 plan = make_plan(payload['profile'], metadata, payload['scale'], payload['seed'],
                                  self.h.config.get('data_samples', {}).get('max_rows', 50_000_000),
                                  scope_data=self.inspect_scopes(source['database'], payload['profile'], metadata))
+                modeled, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
+                tree_audit = self.audit_tree_files(source['database'], plan, {table_key(t): t for t in modeled})
+                save_json(directory / 'tree-files-audit.json', tree_audit)
+                plan['diagnostics']['tree_files_audit'] = tree_audit
+                for report in tree_audit:
+                    if report['blocking']:
+                        plan['issues'].append(('Baseline tree-files query requires verification.' if report.get('requires_query_verification')
+                            else 'Baseline tree-files response is invalid.') + tree_files_diagnostic(TreeFilesError(report)))
+                    elif report['unfiltered_duplicates']:
+                        plan['warnings'].append(report['table'] + ': tag-filtered projections are unique, but an unfiltered tree-files query returns duplicate product UUIDs. Verify the deployed WAR query; tag versions were retained. See tree-files-audit.json.')
                 if not plan['issues']:
                     log('baseline_references', 'Checking retained source rows before generation; source DB is read-only.')
                     modeled, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
@@ -988,6 +1128,11 @@ class SampleRunner:
                     raise baseline_errors[0]
                 catalog = {table_key(t): t for t in generation_metadata}
                 entries = {table_key(t): t for t in plan['tables']}
+                tree_audit = self.audit_tree_files(database, plan, catalog)
+                save_json(directory / 'tree-files-audit.json', tree_audit)
+                for report in tree_audit:
+                    if report['blocking']:
+                        raise TreeFilesError(report)
                 timestamp_repairs = []
                 for key, entry in entries.items():
                     for repaired in self.fill_missing_file_created_at(database, catalog[key], entry):
@@ -1004,11 +1149,16 @@ class SampleRunner:
                 log('indexes', 'Checking and adding requested indexes on staging DB.')
                 self.add_indexes(database, plan, catalog)
                 self.check_file_created_at(database, plan, catalog)
+                tree_audit = self.audit_tree_files(database, plan, catalog)
+                save_json(directory / 'tree-files-audit.json', tree_audit)
+                for report in tree_audit:
+                    if report['blocking']:
+                        raise TreeFilesError(report)
                 self.sql(database, 'ANALYZE')
                 metadata = self.inspect(database)
                 dataset = {'id': directory.name, 'database': database, 'source': source, 'plan': plan,
                            'built_schema': self.schema_hash(metadata), 'status': 'BUILT', 'created_at': stamp(), 'baseline_cleanup': cleanup,
-                           'file_created_at_repairs': timestamp_repairs}
+                           'file_created_at_repairs': timestamp_repairs, 'tree_files_audit': tree_audit}
                 save_json(directory / 'dataset.json', dataset)
                 state['result'] = {'dataset_id': directory.name, 'database': database, 'status': 'BUILT'}
             elif action in ('validate', 'activate', 'publish'):
@@ -1049,13 +1199,17 @@ class SampleRunner:
                      'SAMPLE_FILE_CREATED_AT_REQUIRED': ' file.created_at is missing or outside the client date range in the selected destination. Build a new sample with explicit project/branch mappings to repair missing timestamps before Validate/Activate.',
                      'SAMPLE_FILE_CREATED_AT_UNSUPPORTED': ' file.created_at must be a writable date/timestamp column; reconcile this baseline schema.',
                      'SAMPLE_FILE_CREATED_AT_SCOPE_REQUIRED': ' Choose explicit existing project/branch destinations before repairing file.created_at.',
+                     'SAMPLE_TREE_FILES_INVALID': ' tree-files integrity is not confirmed: duplicate products, inconsistent current mapping or unverified query/tag semantics. Inspect the scoped audit; no baseline tag rows were removed.',
+                     'SAMPLE_TREE_FILES_QUERY_MODE_INVALID': ' data_samples.tree_files_query_mode must be unknown, unfiltered or user_tag and match the verified deployed WAR query.',
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,
-                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc) + reference_diagnostic(exc) + key_space_diagnostic(exc)})
+                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc) + reference_diagnostic(exc) + key_space_diagnostic(exc) + tree_files_diagnostic(exc)})
             if isinstance(exc, SampleReferenceError) and exc.reference:
                 state['error']['reference'] = exc.reference
             if isinstance(exc, SampleKeySpaceError):
                 state['error']['key_space'] = exc.key_space
-            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + reference_diagnostic(exc) + key_space_diagnostic(exc) + '; staging DB and backups retained.')
+            if isinstance(exc, TreeFilesError):
+                state['error']['tree_files'] = exc.tree_files
+            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + reference_diagnostic(exc) + key_space_diagnostic(exc) + tree_files_diagnostic(exc) + '; staging DB and backups retained.')
         return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'SAMPLE_OPERATION_FAILED')}

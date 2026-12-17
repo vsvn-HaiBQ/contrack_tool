@@ -312,9 +312,13 @@ def effective_metadata(profile, raw, scale=100):
         if table['name'].lower() == 'branch_in_repository':
             business_key = ['project_id', 'branch_uuid', 'repository_uuid']
             if set(business_key).issubset(columns):
-                table['source_model_unique_groups'] = [business_key]
-                notes.append(table['schema'] + '.' + table['name'] + ': each repository may be registered only once per project/branch; '
-                             'sampling enforces this business key without altering database constraints.')
+                if (table['schema'], 'user_tag') in catalog:
+                    table.pop('source_model_unique_groups', None)
+                    table['source_model_allocation_groups'] = [business_key]
+                else:
+                    table['source_model_unique_groups'] = [business_key]
+                notes.append(table['schema'] + '.' + table['name'] + ': new sampling rows allocate unused project/branch/repository tuples; '
+                             'when user_tag exists, retained versions are audited through the actual tag selection instead of flattened or deleted. Database constraints are unchanged.')
         if table['name'].lower() == 'file' and 'repository_path' in columns:
             if columns['repository_path']['type'] not in ('text', 'varchar', 'bpchar'):
                 issues.append(table['schema'] + '.' + table['name'] + '.repository_path: live column must be a text path; reconcile this schema.')
@@ -343,7 +347,11 @@ def effective_metadata(profile, raw, scale=100):
         if not set(key).issubset(parent['pk']) or any(not compatible(columns[c]['type'], pcols[c]['type']) for c in key):
             issues.append(table['schema'] + '.file: branch repository registration keys do not match the live schema.')
             continue
-        parent['source_model_unique_groups'] = [key]
+        if (table['schema'], 'user_tag') in catalog:
+            parent.pop('source_model_unique_groups', None)
+            parent['source_model_allocation_groups'] = [key]
+        else:
+            parent['source_model_unique_groups'] = [key]
         if not any(fk['schema'] == parent['schema'] and fk['table'] == parent['name']
                    and fk['columns'] == key and fk['references'] == key for fk in table['fks']):
             table['fks'].append({'schema': parent['schema'], 'table': parent['name'], 'columns': key,
@@ -373,6 +381,51 @@ def effective_metadata(profile, raw, scale=100):
             table['source_model_null_columns'] = sorted(set(nulls))
             notes.append(table['schema'] + '.' + table['name'] + ': optional empty-parent references use NULL for '
                          + ', '.join(sorted(set(nulls))) + '; parent tables and FK validation are retained.')
+    # Tree rows have their own PK, but a new file-bearing tree must consume an
+    # unused product, not cycle the same product across newly generated tree IDs.
+    # These joins constrain generation only: historical tag versions are retained.
+    for table in metadata:
+        if table['name'].lower() != 'tree' or not table.get('source_model_active'):
+            continue
+        columns = {c['name']: c for c in table['columns']}
+        key = ['project_id', 'branch_uuid', 'product_uuid']
+        if not {*key, 'file_uuid', 'tree_uuid', 'domain_uuid'}.issubset(columns):
+            continue
+        product = catalog.get((table['schema'], 'product'))
+        file = catalog.get((table['schema'], 'file'))
+        if not product or not file or not any(set(k) == set(key) for k in unique_keys(product)):
+            continue
+        if ('file_uuid' not in {c['name'] for c in product['columns']}
+                or not {'project_id', 'branch_uuid', 'file_uuid', 'repository_uuid'}.issubset(c['name'] for c in file['columns'])
+                or not any(set(k) == {'project_id', 'branch_uuid', 'file_uuid'} for k in unique_keys(file))):
+            issues.append(table['schema'] + '.tree: live product/file columns are insufficient for a coherent tree-files mapping.')
+            continue
+        joins = [*table.get('generation_fks', table['fks'])]
+        for parent, fields in ((product, [*key, 'file_uuid']),
+                               (file, ['project_id', 'branch_uuid', 'file_uuid', 'repository_uuid'])):
+            pcols = {c['name']: c for c in parent['columns']}
+            if not set(fields).issubset(columns) or not set(fields).issubset(pcols):
+                continue
+            if not all(compatible(columns[c]['type'], pcols[c]['type']) for c in fields):
+                issues.append(table['schema'] + '.tree: product/file/repository mapping has incompatible live types.')
+                continue
+            if not any(fk['table'] == parent['name'] and fk['schema'] == parent['schema']
+                       and fk['columns'] == fields and fk['references'] == fields for fk in joins):
+                joins.append({'schema': parent['schema'], 'table': parent['name'], 'columns': fields,
+                              'references': fields, 'match': 's', 'sample_evidence': 'tree_product_file_policy'})
+        table['generation_fks'] = joins
+        table['source_model_allocation_groups'] = [key]
+        table['source_model_tree_products'] = True
+        explicit_tag = 'tag_uuid' in entries[(table['schema'], 'tree')].get('columns', {})
+        if 'tag_uuid' in columns and not explicit_tag and (not columns['tag_uuid']['nullable']
+                or any(fk.get('match') == 'f' and 'tag_uuid' in fk['columns'] for fk in table['fks'])):
+            issues.append(table['schema'] + '.tree.tag_uuid: current-view generation requires nullable tag semantics or a reviewed explicit tag rule; physical constraints were retained.')
+        elif 'tag_uuid' in columns and columns['tag_uuid']['nullable'] and not explicit_tag:
+            # Statistics contain no tag-specific row payload. New data represents
+            # the current (untagged) view; never copy a seed tag into another repo.
+            table['source_model_null_columns'] = sorted(set([*table.get('source_model_null_columns', []), 'tag_uuid']))
+            table['generation_fks'] = [fk for fk in joins if 'tag_uuid' not in fk['columns']]
+        notes.append(table['schema'] + '.tree: new rows use unused product IDs with coherent product/file/repository tuples; existing tag versions are not deduplicated.')
     # Physical children must be cleaned first in the same project scope. An
     # unselected/protected dependent or cross-project FK blocks automated cleanup.
     for table in metadata:

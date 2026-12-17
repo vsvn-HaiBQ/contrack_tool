@@ -307,7 +307,7 @@ TEMPORAL_TYPES = {'timestamp', 'timestamptz', 'date'}
 
 
 def unique_groups(table, entry):
-    groups = [table['pk'], *table['unique'], *table.get('source_model_unique_groups', []),
+    groups = [table['pk'], *table['unique'], *table.get('source_model_unique_groups', []), *table.get('source_model_allocation_groups', []),
               *(i['columns'] for i in [*table['indexes'], *entry['indexes']] if i.get('unique'))]
     return [list(g) for g in dict.fromkeys(tuple(g) for g in groups if g and all(isinstance(c, str) for c in g))]
 
@@ -332,7 +332,7 @@ def generation_spec(table, entry):
         if choices:
             generated.add(choices[0])
     finite_keys = [g for g in groups if set(g).issubset(foreign)]
-    combinations = bool(key) and (set(key).issubset(foreign) or bool(table.get('source_model_unique_groups') and finite_keys))
+    combinations = bool(key) and (set(key).issubset(foreign) or bool((table.get('source_model_unique_groups') or table.get('source_model_allocation_groups')) and finite_keys))
     allocation_key = min(finite_keys, key=len) if combinations and finite_keys else key
     strategy = ('combinations' if combinations else
                 'seed' if table['count'] and (len(key) > 1 or table.get('source_model_active')) else
@@ -383,6 +383,8 @@ def make_scoped_plan(profile, metadata, scale, seed, max_rows, scope_data):
             table.pop('retained_file_path_seed_rows', None)
             if 'file_path_seed_rows' in table:
                 table['file_path_seed_rows'] = min(table['file_path_seed_rows'], table['count'])
+            if table['name'] == 'tree':
+                table['tree_allocated_products'] = data.get('tree_allocations', {}).get(context_id, {}).get(key, table['count'])
         measurements = [r for r in distribution['measurements'] if (r['project'], r['branch']) == (project, branch)]
         row_targets = {table_key(r): r['rows'] for r in measurements}
         subprofile = {**plain, 'tables': [{**t, 'rows': row_targets[table_key(t)]}
@@ -547,6 +549,21 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000, scope_data=No
         item = {**entry, "protected": entry['protected'] or policy_protected, "existing": table["count"], "requested_target": requested, "target": target, "additional": additional}
         if limit:
             item['relationship_limit'] = limit
+        if table.get('source_model_tree_products') and not item['protected']:
+            parent = table['schema'] + '.product'
+            products = parent_target(parent)
+            used = min(table['count'], table.get('tree_allocated_products', table['count']))
+            limited = max(table['count'], min(target, table['count'] + max(0, products - used)))
+            if limited < target:
+                item['relationship_limit'] = {'table': key, 'parent': parent, 'parent_target': products,
+                    'requested_target': target, 'target': limited, 'not_generated_rows': target - limited,
+                    'reason': 'one_new_tree_per_product', 'baseline_retained': False}
+                diagnostics['relationship_limits'].append(item['relationship_limit'])
+                warnings.append(key + ': requested ' + str(target) + ' tree rows; target is limited to '
+                    + str(limited) + ' to avoid reusing product UUIDs in tree-files. Existing tag versions and original measurements are retained.')
+                target = limited
+                additional = max(0, target - table['count'])
+                item.update(target=target, additional=additional)
         if table.get('baseline_excluded'):
             item.update(source_existing=table['source_existing'], baseline_excluded=table['baseline_excluded'])
         tables.append(item)

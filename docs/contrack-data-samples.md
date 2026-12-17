@@ -1,5 +1,7 @@
 # Data samples after Switch Version
 
+Tree samples now allocate unused product keys with coherent file/repository mappings and audit the tree-files response under scoped user/tag projections. Retained tag versions are not flattened or deleted. See [tree-files duplicate diagnosis and deployment evidence](contrack-tree-files-integrity-vi.md).
+
 File sample timestamps now preserve valid source `file.created_at`, repair missing values only in mapped clone destinations and gate Build/Validate/Activate on client-compatible dates. See [Vietnamese repair and verification steps](contrack-file-created-at-vi.md).
 
 Project/branch ZIP measurements now use explicit mappings to existing baseline destinations, scoped parent/seed selection and per-scope validation. Whole-database counts remain reference information for these inputs. See [Vietnamese scoped ZIP workflow and assessment](contrack-scoped-zip-samples-vi.md).

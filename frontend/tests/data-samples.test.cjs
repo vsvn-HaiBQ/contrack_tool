@@ -61,6 +61,17 @@ test('scoped status adjustment reports measured sixteen, planned one and fifteen
   assert.match(html,/15 requested rows not generated/);assert.match(html,/demo \/ main/);
   assert.match(html,/Original imported counts are retained/);
 });
+
+test('tree-files audit displays product UUIDs, tag context and blocks an invalid plan',async t=>{
+  const {state,props}=mount(t);await flush();await importJson(state);
+  state.previewJob.value={status:'SUCCESS',result:{plan:{tables:[],issues:['Duplicate product in tree-files'],warnings:[],additional_rows:0,
+    diagnostics:{unseeded_tables:[],missing_tables:[],tree_files_audit:[{table:'public.tree',where:{project_id:'demo',branch_uuid:'main'},blocking:true,
+      unfiltered_duplicates:[{product_uuid:'duplicated-product'}],same_tag_duplicates:[{product_uuid:'duplicated-product',tag_uuid:'tag-a'}],
+      user_tag_duplicates:[{product_uuid:'duplicated-product',user_id:'demo-user'}],current_mapping_conflicts:[]}]}}}};
+  const html=await renderPanel(state,props);
+  assert.match(html,/Tree-files \/ user-tag audit/);assert.match(html,/duplicated-product/);assert.match(html,/tag-a/);
+  assert.match(html,/demo-user/);assert.match(html,/Blocked: inspect UUIDs below/);assert.equal(state.canBuild.value,false);
+});
 const importJson = (state, rows=204) => state.importFile({target:{files:[{
   name:'input.json',size:200,text:async()=>JSON.stringify({format_version:1,name:'Input data',schema_version:'5.2.0',
     tables:[{schema:'public',name:'ai_booking_training',rows}]})}],value:'input.json'}});

@@ -281,15 +281,25 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
         <p>Sampling model: {{ plan.diagnostics.source_model_id || 'not attached' }}; database foreign keys: {{ plan.diagnostics.physical_foreign_keys }}; additional sampling references: {{ plan.diagnostics.sampling_references }}.</p>
         <div v-if="plan.diagnostics.relationship_limits?.length" role="status" class="space-y-2 rounded-lg bg-amber-50 p-3 text-amber-950">
           <p class="font-medium">Relationship limits applied</p>
-          <p>Keep the measured trace target and generate at most one status per available trace. Original imported counts are retained; baseline rows are not deleted.</p>
+          <p>Generation respects available parent keys: one status per trace and one new file-bearing tree per unused product. Original imported counts are retained; baseline rows are not deleted.</p>
           <ul class="list-inside list-disc"><li v-for="limit in plan.diagnostics.relationship_limits" :key="`${limit.table}:${JSON.stringify(limit.where)}`">
             {{ limit.table }}<span v-if="limit.where"> ({{ limit.where.project_id }} / {{ limit.where.branch_uuid || 'project scope' }})</span>:
             imported target {{ limit.requested_target.toLocaleString() }} → planned {{ limit.target.toLocaleString() }};
             {{ limit.not_generated_rows.toLocaleString() }} requested rows not generated.
-            Parent {{ limit.parent }}: {{ limit.parent_target.toLocaleString() }} planned traces.
+            Parent {{ limit.parent }}: {{ limit.parent_target.toLocaleString() }} planned parent records.
             <span v-if="limit.baseline_retained">Existing status rows exceed the parent count and are retained; invalid baseline references must be reconciled.</span>
           </li></ul>
         </div>
+        <details v-if="plan.diagnostics.tree_files_audit?.length" class="rounded-lg border p-3">
+          <summary class="font-medium">Tree-files / user-tag audit</summary>
+          <p class="my-2">Checks the tree/file join within each destination, preserves tag versions and compares unfiltered and user-tag-filtered projections. An unfiltered-only conflict requires review of the deployed WAR query.</p>
+          <div v-for="(audit, index) in plan.diagnostics.tree_files_audit" :key="index" class="space-y-2 border-t py-2">
+            <p :class="audit.blocking ? 'text-red-800' : 'text-neutral-700'">{{ audit.table }} · {{ audit.where ? JSON.stringify(audit.where) : 'all selected table scopes' }} · {{ audit.blocking ? 'Blocked: inspect UUIDs below' : 'No blocking tag-context conflicts' }}</p>
+            <p>Unfiltered duplicate groups: {{ audit.unfiltered_duplicates.length }}; same-tag groups: {{ audit.same_tag_duplicates.length }}; user/tag groups: {{ audit.user_tag_duplicates.length }}; current mapping conflicts: {{ audit.current_mapping_conflicts.length }}. Results are bounded; 101 groups means the report may be truncated.</p>
+            <p v-if="audit.requires_query_verification" class="text-red-800">Confirm the deployed WAR query before continuing. Host setting data_samples.tree_files_query_mode must match the verified query (unfiltered or user_tag). Changing this setting does not change the application query; preserve the tag versions.</p>
+            <pre class="max-h-96 overflow-auto rounded bg-neutral-50 p-2 text-xs">{{ JSON.stringify(audit, null, 2) }}</pre>
+          </div>
+        </details>
         <div v-if="scopedDistribution" class="space-y-3 rounded-lg bg-blue-50 p-3">
           <p class="font-medium">Destination project / branch</p>
           <p>Map each imported scope to an existing baseline destination. Keep users, permissions and configuration from that baseline. Scoped targets retain larger existing counts; other scopes receive no new rows.</p>

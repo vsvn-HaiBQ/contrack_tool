@@ -15,6 +15,8 @@ Bản cập nhật cho phép dùng tên file sample một cấp, theo lựa ch�
 
 ## `branch_in_repository`
 
+Cập nhật cho dữ liệu có phiên bản user/tag: quy tắc cấp tuple chưa dùng vẫn áp dụng cho dòng sample mới, nhưng không dùng bộ ba này để xóa/gộp các registration/version baseline. Với schema có `user_tag`, kiểm tra projection theo user/tag và báo ambiguity nếu nhiều tag cùng được chọn. Xem [audit tree-files và bằng chứng query](contrack-tree-files-integrity-vi.md).
+
 Quy tắc người dùng xác nhận và kiểm tra request trong `BranchInRepositoryService` yêu cầu một repository chỉ khai báo một lần trong một branch của project. Vì vậy bộ ba sau phải duy nhất:
 
 ```text
