@@ -270,8 +270,6 @@ def effective_metadata(profile, raw, scale=100):
             if rel['evidence'] == 'inferred_query' and (set(rel['columns']) == set(table.get('source_model_key', table['pk'])) or
                     'project_id' not in rel['columns'] or 'project_id' not in rel['references']):
                 continue  # Ambiguous equal-key direction and unscoped/global JOINs remain evidence only.
-            def compatible(a, b):
-                return a == b or {a, b}.issubset({'text', 'varchar', 'bpchar', 'name'}) or {a, b}.issubset({'int2', 'int4', 'int8'})
             if not all(compatible(columns[c]['type'], pcols[r]['type']) for c, r in zip(rel['columns'], rel['references'])):
                 issues.append(table['schema'] + '.' + table['name'] + ': live column types do not match a source-model sampling reference to ' + parent['name'] + '.')
                 continue
@@ -330,6 +328,27 @@ def effective_metadata(profile, raw, scale=100):
             else:
                 notes.append(table['schema'] + '.' + table['name'] + ': protected file rows retain their paths; missing paths must be corrected before activation.')
     for table in metadata:
+        if not (profile.get('distribution') or table.get('sample_scope_policy')) or table['name'].lower() != 'file' or not table.get('source_model_active'):
+            continue
+        # Scoped file generation must use a repository registered in that same branch,
+        # in addition to the project-level repository settings. This is a sampling rule,
+        # not a new database constraint or a change to the normal version-switch flow.
+        parent = catalog.get((table['schema'], 'branch_in_repository'))
+        key = ['project_id', 'branch_uuid', 'repository_uuid']
+        columns = {c['name']: c for c in table['columns']}
+        pcols = {c['name']: c for c in (parent or {}).get('columns', [])}
+        if not parent or not set(key).issubset(columns) or not set(key).issubset(pcols):
+            issues.append(table['schema'] + '.file: scoped generation requires branch repository registrations in the baseline.')
+            continue
+        if not set(key).issubset(parent['pk']) or any(not compatible(columns[c]['type'], pcols[c]['type']) for c in key):
+            issues.append(table['schema'] + '.file: branch repository registration keys do not match the live schema.')
+            continue
+        parent['source_model_unique_groups'] = [key]
+        if not any(fk['schema'] == parent['schema'] and fk['table'] == parent['name']
+                   and fk['columns'] == key and fk['references'] == key for fk in table['fks']):
+            table['fks'].append({'schema': parent['schema'], 'table': parent['name'], 'columns': key,
+                'references': key, 'match': 's', 'sample_evidence': 'scoped_repository_policy'})
+    for table in metadata:
         entry = entries.get((table['schema'], table['name'].lower()))
         if not table.get('source_model_active') or table['count'] or not entry:
             continue
@@ -370,6 +389,10 @@ def effective_metadata(profile, raw, scale=100):
                 if not aligned or (needs_cleanup and not child.get('source_model_orphan_cleanup')):
                     table['source_model_cleanup_blocked'] = True
     return metadata, issues, notes
+
+
+def compatible(a, b):
+    return a == b or {a, b}.issubset({'text', 'varchar', 'bpchar', 'name'}) or {a, b}.issubset({'int2', 'int4', 'int8'})
 
 
 def automatic_rules(table, entry, generated):

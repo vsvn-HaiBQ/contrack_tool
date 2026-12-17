@@ -77,7 +77,8 @@ def safe_reference(table, fk):
               'match': 'FULL' if fk.get('match') == 'f' else 'SIMPLE'}
     evidence = fk.get('sample_evidence')
     if isinstance(evidence, str) and evidence in {'declared_orm', 'inferred_query', 'feature_ownership_policy', 'project_scope',
-                    'scoped_key_policy', 'domain_scope_policy', 'trace_endpoint_policy', 'trace_status_policy', 'file_flag_user_policy'}:
+                    'scoped_key_policy', 'domain_scope_policy', 'trace_endpoint_policy', 'trace_status_policy', 'file_flag_user_policy',
+                    'scoped_repository_policy'}:
         result['evidence'] = evidence
     return result
 
@@ -173,8 +174,77 @@ class SampleRunner:
         return fingerprint([{k: v for k, v in t.items() if k not in ('count', 'bytes', 'file_path_seed_rows', 'orphan_project_rows', 'retained_file_path_seed_rows')} for t in metadata])
 
     @staticmethod
+    def scope_condition(table, where=None):
+        columns = {c['name'] for c in table['columns']}
+        return ' AND '.join(qi(c) + '::text=' + literal(value) for c, value in (where or table.get('sample_scope', {})).items()
+                            if c in columns) or 'TRUE'
+
+    def inspect_scopes(self, database, profile, metadata):
+        if 'distribution' not in profile:
+            return None
+        contexts, counts, issues = [], {}, []
+        catalog = {table_key(t): t for t in metadata}
+        for table in metadata:
+            if table['name'] != 'branch' or not {'project_id', 'branch_uuid'}.issubset(c['name'] for c in table['columns']):
+                continue
+            project = catalog.get(table['schema'] + '.project')
+            if not project or not any(c['name'] == 'project_id' for c in project['columns']):
+                continue
+            project_name = 'p."project_name"::text' if any(c['name'] == 'project_name' for c in project['columns']) else 'p."project_id"::text'
+            branch_name = 'b."branch_name"::text' if any(c['name'] == 'branch_name' for c in table['columns']) else 'b."branch_uuid"::text'
+            retained = ' AND b."removed" IS NOT TRUE' if any(c['name'] == 'removed' and c['type'] == 'bool' for c in table['columns']) else ''
+            query = ('SELECT COALESCE(json_agg(x),\'[]\'::json)::text FROM (SELECT '
+                + literal(table['schema']) + ' AS schema,b."project_id"::text AS project,b."branch_uuid"::text AS branch,'
+                + project_name + ' AS project_name,' + branch_name + ' AS branch_name FROM ' + relation(table)
+                + ' b JOIN ' + relation(project) + ' p ON p."project_id"=b."project_id"'
+                + ' WHERE b."project_id" IS NOT NULL AND b."branch_uuid" IS NOT NULL'
+                + retained
+                + ' ORDER BY b."project_id",b."branch_uuid" LIMIT 2001) x')
+            contexts.extend(json.loads(self.sql(database, query)))
+        if len(contexts) > 2000:
+            issues.append('More than 2000 baseline branches; use a smaller demo baseline before choosing destinations.')
+            contexts = contexts[:2000]
+        # Project-only destinations also include valid projects without branches.
+        for table in metadata:
+            if table['name'] == 'project' and any(c['name'] == 'project_id' for c in table['columns']):
+                query = ('SELECT COALESCE(json_agg(x),\'[]\'::json)::text FROM (SELECT '
+                    + literal(table['schema']) + ' AS schema,"project_id"::text AS project,\'\'::text AS branch,'
+                    + '"project_id"::text AS project_name,\'\'::text AS branch_name FROM ' + relation(table)
+                    + ' WHERE "project_id" IS NOT NULL ORDER BY "project_id" LIMIT 2001) x')
+                projects = json.loads(self.sql(database, query))
+                if len(projects) > 2000:
+                    issues.append('More than 2000 baseline projects; use a smaller demo baseline.')
+                contexts.extend(projects[:2000])
+        available = {(c['schema'], c['project'], c['branch']) for c in contexts}
+        distribution = profile['distribution']
+        for mapping in distribution['mappings']:
+            schemas = {r['schema'] for r in distribution['measurements']
+                       if (r['project'], r['branch']) == (mapping['project'], mapping['branch'])}
+            if not all((schema, mapping['target_project'], mapping['target_branch']) in available for schema in schemas):
+                issues.append('A mapped destination does not exist in every selected schema. Run Preview and choose an existing destination.')
+                continue
+            where = {'project_id': mapping['target_project']}
+            if mapping['branch']:
+                where['branch_uuid'] = mapping['target_branch']
+            scoped_counts = {}
+            for table in metadata:
+                columns = {c['name'] for c in table['columns']}
+                if 'project_id' in columns:
+                    scoped_counts[table_key(table)] = int(self.sql(database, 'SELECT count(*) FROM ' + relation(table)
+                                                              + ' WHERE ' + self.scope_condition(table, where)))
+            counts[fingerprint(where)] = scoped_counts
+        for row in distribution['measurements']:
+            table = catalog.get(table_key(row))
+            required = {'project_id', 'branch_uuid'} if row['scope'] == 'branch' else {'project_id'}
+            if table and not required.issubset(c['name'] for c in table['columns']):
+                issues.append(table_key(row) + ': collected scope is incompatible with the live table columns; correct the collector mapping.')
+        return {'contexts': contexts, 'counts': counts, 'issues': issues}
+
+    @staticmethod
     def seed_query(table, spec, entry=None):
         predicates = []
+        if table.get('sample_scope'):
+            predicates.append(SampleRunner.scope_condition(table))
         for name in table.get('source_model_required_paths', []):
             if name not in (entry or {}).get('columns', {}) and not table.get('source_model_filename_fallback'):
                 predicates.append(qi(name) + ' IS NOT NULL AND btrim(' + qi(name) + ')<>\'\'')
@@ -310,6 +380,10 @@ class SampleRunner:
 
     def column_expression(self, table, column, entry, seed, maximum, has_seed, generated=None, ordinal='g.i'):
         name, typ = column['name'], column['type']
+        if name in table.get('sample_scope', {}):
+            return literal(table['sample_scope'][name]) + '::' + column['sql_type']
+        # Stable namespace prevents generated IDs in two destinations sharing a UUID/label sequence.
+        key_seed = str(seed) + ('_' + fingerprint(table['sample_scope'])[:16] if table.get('sample_scope') else '')
         if name in table.get('source_model_null_columns', []):
             return 'NULL::' + column['sql_type']
         rule = entry['columns'].get(name) or entry.get('auto_columns', {}).get(name)
@@ -327,7 +401,7 @@ class SampleRunner:
                 text_ordinal = f'({table["count"]}+{ordinal})' if table.get('source_model_active') else ordinal
                 return '(' + literal(rule.get('prefix', '')) + f'||{text_ordinal}::text||' + literal(rule.get('suffix', '')) + ')::' + column['sql_type']
             if kind == 'uuid':
-                return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{ordinal}::text)::uuid'
+                return 'md5(' + literal(f'{key_seed}:{table_key(table)}:{name}:') + f'||{ordinal}::text)::uuid'
         if name == 'repository_path' and table.get('source_model_filename_fallback'):
             key = next(c for c in table['columns'] if c['name'] == 'file_uuid')
             value = self.column_expression(table, key, entry, seed, maximum, has_seed, generated, ordinal)
@@ -341,11 +415,13 @@ class SampleRunner:
             if typ in ('int2', 'int4', 'int8'):
                 return serial + '::' + column['sql_type']
             if typ == 'uuid':
-                return 'md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid'
+                return 'md5(' + literal(f'{key_seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid'
             if typ in ('text', 'varchar', 'bpchar'):
                 if name.lower().endswith('uuid'):
-                    return '(md5(' + literal(f'{seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid)::' + column['sql_type']
-                return '(' + literal(f'ds{seed}_') + f'||{serial}::text)::' + column['sql_type']
+                    return '(md5(' + literal(f'{key_seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::uuid)::' + column['sql_type']
+                if table.get('sample_scope'):
+                    return 'md5(' + literal(f'{key_seed}:{table_key(table)}:{name}:') + f'||{serial}::text)::' + column['sql_type']
+                return '(' + literal(f'ds{key_seed}_') + f'||{serial}::text)::' + column['sql_type']
             if typ in TEMPORAL_TYPES:
                 return self.temporal_expression(column, ordinal, maximum)
             raise RunnerError('SAMPLE_COLUMN_RULE_REQUIRED')
@@ -393,6 +469,8 @@ class SampleRunner:
             alias = 'ds_parent' + str(index)
             refs = ','.join(qi(c) for c in fk['references'])
             present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
+            if table.get('sample_scope'):
+                present += ' AND ' + self.scope_condition(parent, table['sample_scope'])
             if endpoint_limit and fk.get('sample_evidence') == 'trace_endpoint_policy':
                 rank = '__sample_endpoint_rank'
                 while rank in fk['references']:
@@ -506,12 +584,23 @@ class SampleRunner:
             sql += f' INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
             sql += ','.join(expressions) + ' FROM ds_ranked g' + seed_join
             self.sql(database, sql)
-            if int(self.sql(database, 'SELECT count(*) FROM ' + target)) != entry['existing'] + end:
+            if int(self.sql(database, 'SELECT count(*) FROM ' + target
+                            + (' WHERE ' + self.scope_condition(table) if table.get('sample_scope') else ''))) != entry['existing'] + end:
                 raise RunnerError('SAMPLE_KEY_SPACE_EXHAUSTED')
             if progress:
                 progress(table_key(table) + ': ' + str(end) + '/' + str(entry['additional']) + ' new key combinations loaded')
 
     def generate_table(self, database, table, entry, catalog, seed, progress=None):
+        if 'scope_targets' in entry:
+            for scoped in entry['scope_targets']:
+                if not scoped['additional']:
+                    continue
+                scope_table = {**table, **scoped.get('sampling_policy', {}),
+                               'count': scoped['existing'], 'sample_scope': scoped['where']}
+                if progress:
+                    progress(table_key(table) + ': destination ' + str(scoped['where']))
+                self.generate_table(database, scope_table, scoped, catalog, seed, progress)
+            return
         additional = entry['additional']
         if not additional:
             return
@@ -538,6 +627,8 @@ class SampleRunner:
         for index, fk in enumerate(table.get('generation_fks', table['fks']) if spec['strategy'] != 'seed' else []):
             parent = catalog[fk['schema'] + '.' + fk['table']]
             present = ' AND '.join(qi(c) + ' IS NOT NULL' for c in fk['references'])
+            if table.get('sample_scope'):
+                present += ' AND ' + self.scope_condition(parent, table['sample_scope'])
             parent_count = int(self.sql(database, 'SELECT count(*) FROM ' + relation(parent) + ' WHERE ' + present))
             if not parent_count:
                 raise RunnerError('SAMPLE_PARENT_EMPTY')
@@ -609,6 +700,11 @@ class SampleRunner:
         for entry in dataset['plan']['tables']:
             if catalog[table_key(entry)]['count'] != entry['target']:
                 raise RunnerError('SAMPLE_ROW_COUNT_MISMATCH')
+            for scoped in entry.get('scope_targets', []):
+                actual = int(self.sql(database, 'SELECT count(*) FROM ' + relation(entry) + ' WHERE '
+                                      + self.scope_condition(catalog[table_key(entry)], scoped['where'])))
+                if actual != scoped['target']:
+                    raise RunnerError('SAMPLE_SCOPE_ROW_COUNT_MISMATCH')
         for table in metadata:
             self.check_business_values(database, table)
             for name in table.get('source_model_required_paths', []):
@@ -746,7 +842,8 @@ class SampleRunner:
                     raise RunnerError('SAMPLE_SCHEMA_VERSION_MISMATCH')
                 metadata = self.inspect(source['database'])
                 plan = make_plan(payload['profile'], metadata, payload['scale'], payload['seed'],
-                                 self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
+                                 self.h.config.get('data_samples', {}).get('max_rows', 50_000_000),
+                                 scope_data=self.inspect_scopes(source['database'], payload['profile'], metadata))
                 if not plan['issues']:
                     log('baseline_references', 'Checking retained source rows before generation; source DB is read-only.')
                     modeled, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
@@ -774,7 +871,8 @@ class SampleRunner:
                     raise RunnerError('SAMPLE_SCHEMA_CHANGED')
                 old_plan = preview['result']['plan']
                 plan = make_plan(old_plan['profile'], metadata, old_plan['scale'], old_plan['seed'],
-                                 self.h.config.get('data_samples', {}).get('max_rows', 50_000_000))
+                                 self.h.config.get('data_samples', {}).get('max_rows', 50_000_000),
+                                 scope_data=self.inspect_scopes(database, old_plan['profile'], metadata))
                 if plan['issues']:
                     raise RunnerError('SAMPLE_PLAN_CHANGED')
                 generation_metadata, _issues, _notes = effective_metadata(plan['profile'], metadata, plan['scale'])
@@ -838,6 +936,7 @@ class SampleRunner:
                      'SAMPLE_HOST_UPDATE_REQUIRED': ' This job was queued with older sampling helpers. Update all helpers and run a new Preview/job.',
                      'SAMPLE_PREVIEW_OUTDATED': ' Run a new Preview with the current sampling policy before Build.',
                      'SAMPLE_PARENT_EMPTY': ' No coherent parent tuples are available. Seed the required parent/lookup records or include their generation targets.',
+                     'SAMPLE_SCOPE_ROW_COUNT_MISMATCH': ' Destination project/branch counts changed or generation did not match the scoped plan. Run a fresh Preview and Build.',
                      'SAMPLE_BASELINE_CLEANUP_BLOCKED': ' Baseline orphan cleanup is blocked by table dependencies or unsupported table features. Reconcile the source baseline before retrying.',
                      'SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH': ' A repository is registered more than once in the same project/branch. Rebuild from a corrected baseline; rows were not deduplicated automatically.',
                      'SAMPLE_FILE_PATH_REQUIRED': ' File repository_path is missing. Run a fresh Preview and Build to fill sample filenames, or supply paths for explicitly protected file rows. Repository files are not created by sampling.',

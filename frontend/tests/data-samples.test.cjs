@@ -119,6 +119,36 @@ test('a preview with blockers cannot build',async t=>{
   await state.build();assert.equal(calls.length,0);
 });
 
+test('scoped ZIP requires explicit destinations and a fresh preview after applying them',async t=>{
+  const {state,props,calls}=mount(t,{scopeMappings:async(...args)=>{
+    calls.push(['scopes',...args]);return {id:'profile-scoped',profile:{name:'Mapped sample',source_model:{id:'contrack-5.2.0'}}};
+  }});await flush();await importJson(state);
+  const distribution={source_contexts:[{project:'customer-p',branch:'customer-b'}],mappings:[],
+    available_contexts:[{schema:'public',project:'demo-p',branch:'demo-b',project_name:'Demo',branch_name:'Main'}]};
+  const planned={tables:[],diagnostics:{scope_distribution:distribution,unseeded_tables:[],missing_tables:[]},issues:['Choose destination'],warnings:[],additional_rows:0};
+  state.previewJob.value={run_id:'preview-scoped',status:'SUCCESS',result:{plan:planned}};await flush();
+  assert.equal(state.canBuild.value,false);assert.equal(state.canSetScopes.value,false);
+  const html=await renderPanel(state,props);assert.match(html,/Destination project \/ branch/);assert.match(html,/Choose an existing destination/);
+  state.scopeChoices.value[state.scopeKey(distribution.source_contexts[0])]=JSON.stringify(['demo-p','demo-b']);
+  assert.equal(state.canSetScopes.value,true);await state.applyScopeMappings();
+  assert.deepEqual(calls.at(-1),['scopes','preview-scoped',[{project:'customer-p',branch:'customer-b',target_project:'demo-p',target_branch:'demo-b'}]]);
+  assert.equal(state.profileId.value,'profile-scoped');assert.equal(state.plan.value,undefined);assert.equal(state.canBuild.value,false);
+  assert.match(state.scopeNotice.value,/Preview/);
+  distribution.mappings=[{project:'customer-p',branch:'customer-b',target_project:'demo-p',target_branch:'demo-b'}];
+  state.previewJob.value={run_id:'new-preview',status:'SUCCESS',result:{plan:{...planned,issues:[]}}};await flush();
+  assert.equal(state.canBuild.value,true);
+  state.scopeChoices.value[state.scopeKey(distribution.source_contexts[0])]='';assert.equal(state.canBuild.value,false);
+});
+
+test('failed destination edits retain their error and the current plan through polling',async t=>{
+  const {state}=mount(t,{scopeMappings:async()=>{throw Error('Destination unavailable');}});await flush();await importJson(state);
+  const context={project:'customer',branch:'branch'};
+  state.previewJob.value={run_id:'preview-scope',status:'SUCCESS',result:{plan:{tables:[],issues:['Choose destination'],warnings:[],additional_rows:0,
+    diagnostics:{scope_distribution:{source_contexts:[context],mappings:[],available_contexts:[{schema:'public',project:'demo',branch:'main'}]}}}}};await flush();
+  state.scopeChoices.value[state.scopeKey(context)]=JSON.stringify(['demo','main']);await state.applyScopeMappings();await state.refresh();
+  assert.match(state.scopeError.value,/Destination unavailable/);assert.ok(state.plan.value);assert.equal(state.canBuild.value,false);
+});
+
 test('parent targets create a new recipe, invalidate the old plan and require a new preview before build',async t=>{
   const {state,calls,job}=mount(t);await flush();await importJson(state);calls.length=0;
   state.previewJob.value={...job,status:'SUCCESS',result:{plan:{issues:['Missing parent'],diagnostics:{required_seed_tables:[

@@ -146,6 +146,9 @@ class SampleService:
             diagnostics = plan.get('diagnostics', {})
             required = {item['table']: item for item in [*diagnostics.get('configured_parent_targets', []), *diagnostics.get('required_seed_tables', [])]}
             value = json.loads(canonical(plan['profile']))
+            if value.get('distribution'):
+                raise EnvironmentError('Scoped recipes require parent/configuration records in the chosen destination. Prepare baseline seeds and run Preview again.',
+                                       'SAMPLE_PARENT_TARGET_NOT_ALLOWED')
             model_id = BUILTIN_MODELS.get(value['schema_version'])
             if not model_id or value.get('source_model', {}).get('id') != model_id:
                 raise EnvironmentError('Parent target editing requires the matching bundled ConTrack model.', 'SAMPLE_PARENT_TARGET_NOT_ALLOWED')
@@ -179,6 +182,47 @@ class SampleService:
             value['name'] = value['name'].removesuffix(' (parent targets)')[:82] + ' (parent targets)'
             imported = self.import_profile(value, actor, collection=original.get('collection'),
                 derivation={'profile_id': original_id, 'preview_id': preview_id, 'parent_targets': list(changes.values())})
+            return self.remember_input(imported)
+        finally:
+            lock.release()
+
+    def set_scope_mappings(self, preview_id, mappings, actor):
+        self.enabled()
+        lock = EnvironmentLock(self.settings.path('lock')).acquire()
+        try:
+            current = self.ready()
+            preview = self.get_job(preview_id, False)
+            if preview.get('action') != 'preview' or preview.get('status') != 'SUCCESS':
+                raise EnvironmentError('Complete Preview before choosing destinations.', 'SAMPLE_PREVIEW_REQUIRED', 409)
+            if preview.get('sampling_helper_fingerprint') != sampling_helper_fingerprint(Path(__file__).parent):
+                raise EnvironmentError('Run a new Preview with current helpers.', 'SAMPLE_PREVIEW_OUTDATED', 409)
+            source = preview['result']['source']
+            if any(source.get(key) != current.get(key) for key in ('database', 'war', 'run_id', 'schema_version')):
+                raise EnvironmentError('The environment changed; run Preview again.', 'SAMPLE_SOURCE_CHANGED', 409)
+            plan = preview['result']['plan']
+            value = json.loads(canonical(plan['profile']))
+            distribution = value.get('distribution')
+            if not distribution:
+                raise EnvironmentError('This input has no scoped measurements.', 'INVALID_SAMPLE_PROFILE')
+            available = {(c['schema'], c['project'], c['branch']) for c in
+                         plan.get('diagnostics', {}).get('scope_distribution', {}).get('available_contexts', [])}
+            expected = {(r['project'], r['branch']) for r in distribution['measurements']}
+            distribution['mappings'] = mappings
+            try:
+                validate_profile(value)
+            except ProfileError as exc:
+                raise EnvironmentError(str(exc), 'INVALID_SAMPLE_PROFILE') from exc
+            if {(m['project'], m['branch']) for m in mappings} != expected:
+                raise EnvironmentError('Choose a destination for every imported project/branch.', 'INVALID_SAMPLE_PROFILE')
+            for mapping in mappings:
+                schemas = {r['schema'] for r in distribution['measurements']
+                           if (r['project'], r['branch']) == (mapping['project'], mapping['branch'])}
+                if any((schema, mapping['target_project'], mapping['target_branch']) not in available for schema in schemas):
+                    raise EnvironmentError('Choose an existing destination from this Preview.', 'INVALID_SAMPLE_PROFILE')
+            original_id = (preview.get('resolved_profile') or {}).get('id') or preview.get('input_profile_id')
+            original = self.profile(original_id)
+            imported = self.import_profile(value, actor, collection=original.get('collection'),
+                derivation={'profile_id': original_id, 'preview_id': preview_id, 'scope_mappings': mappings})
             return self.remember_input(imported)
         finally:
             lock.release()

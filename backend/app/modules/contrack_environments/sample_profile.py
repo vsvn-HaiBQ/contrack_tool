@@ -112,7 +112,7 @@ def csv_profile(content, name, schema_version):
 
 
 def validate_profile(value):
-    fields(value, ("format_version", "name", "schema_version", "tables", "source_model", "target_mode"), ("format_version", "name", "schema_version", "tables"))
+    fields(value, ("format_version", "name", "schema_version", "tables", "source_model", "target_mode", "distribution"), ("format_version", "name", "schema_version", "tables"))
     if type(value["format_version"]) is not int or value["format_version"] != 1:
         raise ProfileError("format_version must be 1.")
     for name in ("name", "schema_version"):
@@ -195,7 +195,71 @@ def validate_profile(value):
                                  "protected": table.get("protected", False), "columns": clean_columns,
                                  "indexes": clean_indexes, **({"index_count": table["index_count"]} if "index_count" in table else {}),
                                  **({'statistics': statistics} if statistics is not None else {})})
+    if 'distribution' in value:
+        result['distribution'] = validate_distribution(value['distribution'], seen)
+        measured = {}
+        for row in result['distribution']['measurements']:
+            key = (row['schema'], row['name'])
+            measured[key] = measured.get(key, 0) + row['rows']
+        if any(measured.get((t['schema'], t['name'])) != t['rows'] for t in result['tables']):
+            raise ProfileError('Scoped table totals must equal their detailed measurement totals.')
     return result
+
+
+def scope_text(value):
+    if not isinstance(value, str) or not value or len(value) > 200 or any(ord(c) < 32 for c in value):
+        raise ProfileError('Project/branch identifiers must contain 1 to 200 printable characters.')
+    return value
+
+
+def validate_distribution(value, tables):
+    fields(value, ('version', 'measurements', 'mappings'), ('version', 'measurements', 'mappings'))
+    if type(value['version']) is not int or value['version'] != 1:
+        raise ProfileError('Distribution version must be 1.')
+    rows, mappings, seen, contexts, scopes = [], [], set(), set(), {}
+    if not isinstance(value['measurements'], list) or not 1 <= len(value['measurements']) <= 1000:
+        raise ProfileError('Supply 1 to 1000 scoped measurements.')
+    for row in value['measurements']:
+        fields(row, ('schema', 'name', 'scope', 'project', 'branch', 'rows'), ('schema', 'name', 'scope', 'project', 'branch', 'rows'))
+        key = (identifier(row['schema']), identifier(row['name']))
+        project, branch = scope_text(row['project']), row['branch']
+        if row['scope'] not in ('project', 'branch') or (row['scope'] == 'project' and branch != ''):
+            raise ProfileError('Scoped measurements require project or branch scope with consistent identifiers.')
+        if row['scope'] == 'branch':
+            scope_text(branch)
+        if key not in tables or type(row['rows']) is not int or not 0 <= row['rows'] <= 1_000_000_000:
+            raise ProfileError('Invalid scoped table or row count.')
+        identity = (*key, project, branch)
+        scope_set = scopes.setdefault((*key, project), set())
+        scope_set.add(row['scope'])
+        if identity in seen or len(scope_set) != 1:
+            raise ProfileError('Duplicate or overlapping project/branch table measurements.')
+        seen.add(identity); contexts.add((project, branch)); rows.append(dict(row))
+    if len(contexts) > 20 or not isinstance(value['mappings'], list) or len(value['mappings']) > 20:
+        raise ProfileError('At most 20 project/branch contexts are supported per sample recipe.')
+    sources, destinations, projects = set(), set(), {}
+    for mapping in value['mappings']:
+        fields(mapping, ('project', 'branch', 'target_project', 'target_branch'), ('project', 'branch', 'target_project', 'target_branch'))
+        src = (scope_text(mapping['project']), mapping['branch'])
+        dst = (scope_text(mapping['target_project']), mapping['target_branch'])
+        if src not in contexts or (bool(src[1]) != bool(dst[1])) or (not src[1] and dst[1] != ''):
+            raise ProfileError('Each mapping must match an imported context and its scope.')
+        if src[1]:
+            scope_text(src[1]); scope_text(dst[1])
+        if src in sources or dst in destinations or projects.get(src[0], dst[0]) != dst[0]:
+            raise ProfileError('Map each source context once to a distinct target; branches of one project must share a target project.')
+        sources.add(src); destinations.add(dst); projects[src[0]] = dst[0]; mappings.append(dict(mapping))
+    mapped = {(m['project'], m['branch']): m for m in mappings}
+    destination_scopes = {}
+    for row in rows:
+        mapping = mapped.get((row['project'], row['branch']))
+        if mapping:
+            key = (row['schema'], row['name'], mapping['target_project'])
+            branches = destination_scopes.setdefault(key, set())
+            branches.add(mapping['target_branch'])
+            if '' in branches and len(branches) > 1:
+                raise ProfileError('Destination project totals must not overlap destination branch totals for the same table.')
+    return {'version': 1, 'measurements': rows, 'mappings': mappings}
 
 
 def table_key(table):
@@ -273,11 +337,96 @@ def generation_spec(table, entry):
             'generated_columns': sorted(generated), 'problems': problems}
 
 
-def make_plan(profile, metadata, scale, seed, max_rows=50_000_000):
+def make_scoped_plan(profile, metadata, scale, seed, max_rows, scope_data):
+    metadata = json.loads(canonical(metadata))
+    for table in metadata:
+        table['sample_scope_policy'] = True
+    distribution = profile['distribution']
+    context_keys = sorted({(r['project'], r['branch']) for r in distribution['measurements']})
+    mappings = {(m['project'], m['branch']): m for m in distribution['mappings']}
+    data = scope_data or {'contexts': [], 'counts': {}, 'issues': []}
+    scoped_entries, issues, warnings = {}, list(data.get('issues', [])), []
+    diagnostics = {'source_contexts': [{'project': p, 'branch': b} for p, b in context_keys],
+                   'available_contexts': data['contexts'], 'mappings': distribution['mappings']}
+    plain = {k: v for k, v in profile.items() if k != 'distribution'}
+    for project, branch in context_keys:
+        mapping = mappings.get((project, branch))
+        if mapping is None:
+            issues.append('Choose an existing destination for source project ' + project + (' / branch ' + branch if branch else '') + '.')
+            continue
+        where = {'project_id': mapping['target_project']}
+        if branch:
+            where['branch_uuid'] = mapping['target_branch']
+        context_id = fingerprint(where)
+        counts = data.get('counts', {}).get(context_id)
+        if counts is None:
+            issues.append('Mapped destination no longer exists; choose an existing project/branch and run Preview again.')
+            continue
+        scoped_metadata = json.loads(canonical(metadata))
+        for table in scoped_metadata:
+            key = table_key(table)
+            table['count'] = counts.get(key, table['count'])
+            table['orphan_project_rows'] = 0
+            table.pop('retained_file_path_seed_rows', None)
+            if 'file_path_seed_rows' in table:
+                table['file_path_seed_rows'] = min(table['file_path_seed_rows'], table['count'])
+        measurements = [r for r in distribution['measurements'] if (r['project'], r['branch']) == (project, branch)]
+        row_targets = {table_key(r): r['rows'] for r in measurements}
+        subprofile = {**plain, 'tables': [{**t, 'rows': row_targets[table_key(t)]}
+                                        for t in plain['tables'] if table_key(t) in row_targets]}
+        subplan = make_plan(subprofile, scoped_metadata, scale, seed, max_rows)
+        submodeled, _subissues, _subnotes = effective_metadata(subprofile, scoped_metadata, scale)
+        subcatalog = {table_key(t): t for t in submodeled}
+        label = 'Destination ' + mapping['target_project'] + (' / ' + mapping['target_branch'] if branch else '')
+        issues.extend(label + ': ' + issue for issue in subplan['issues'])
+        warnings.extend(label + ': ' + warning for warning in subplan['warnings'])
+        for entry in subplan['tables']:
+            policy = subcatalog[table_key(entry)]
+            scoped_entries.setdefault(table_key(entry), []).append({**entry, 'where': where,
+                'source_project': project, 'source_branch': branch,
+                'sampling_policy': {'generation_fks': policy.get('generation_fks', policy['fks']),
+                                    'source_model_null_columns': policy.get('source_model_null_columns', [])}})
+    modeled, _issues, _notes = effective_metadata(plain, metadata, scale)
+    catalog = {table_key(t): t for t in modeled}
+    main_tables = []
+    for entry in plain['tables']:
+        table = catalog.get(table_key(entry), {})
+        count = table.get('count', 0)
+        if table.get('source_model_orphan_cleanup') and not table.get('source_model_cleanup_blocked'):
+            count -= table.get('orphan_project_rows', 0)
+        target = count + sum(t['additional'] for t in scoped_entries.get(table_key(entry), []))
+        # Main plan handles total bounds, DDL policy and ordering. Scoped subplans own the volume rules.
+        main_tables.append({**entry, 'rows': target, 'statistics': {'status': 'Exact', 'reason': 'scope_recipe',
+            'is_sample': True, **{k: None for k in STAT_COUNTERS}}})
+    # Main volume is already scaled by the subplans; do not scale it twice.
+    plan = make_plan({**plain, 'tables': main_tables}, metadata, 100, seed, max_rows)
+    originals = {table_key(t): t for t in profile['tables']}
+    for entry in plan['tables']:
+        original = originals[table_key(entry)]
+        entry['rows'] = original['rows']
+        entry.pop('statistics', None)
+        entry['scope_targets'] = scoped_entries.get(table_key(entry), [])
+        # An unresolved mapping must never fall back to unconstrained table generation.
+        if entry['additional'] != sum(t['additional'] for t in entry['scope_targets']):
+            issues.append(table_key(entry) + ': scoped counts changed; run a new Preview.')
+    plan['profile'], plan['scale'] = profile, scale
+    plan['diagnostics']['scope_distribution'] = diagnostics
+    for need in plan['diagnostics']['required_seed_tables']:
+        need['can_set_target'] = False
+    plan['issues'] = list(dict.fromkeys([*issues, *plan['issues']]))
+    plan['warnings'] = list(dict.fromkeys([*warnings, *plan['warnings'],
+        'Only mapped scopes receive new rows. Per-scope targets are minimum totals; larger existing scopes and other baseline scopes are retained.',
+        'Required parent/configuration records must exist in the destination scope. Statistics cannot recreate business configuration or repository files.']))
+    return plan
+
+
+def make_plan(profile, metadata, scale, seed, max_rows=50_000_000, scope_data=None):
     profile = validate_profile(profile)
-    physical_foreign_keys = sum(len(t['fks']) for t in metadata)
     if type(scale) not in (int, float) or not math.isfinite(scale) or not 0 < scale <= 1000 or type(seed) is not int or not 0 <= seed <= 2_147_483_647:
         raise ProfileError("Scale must be > 0 and <= 1000 percent; seed must be a nonnegative 32-bit integer.")
+    if 'distribution' in profile:
+        return make_scoped_plan(profile, metadata, scale, seed, max_rows, scope_data)
+    physical_foreign_keys = sum(len(t['fks']) for t in metadata)
     metadata, model_issues, model_notes = effective_metadata(profile, metadata, scale)
     for table in metadata:
         excluded = table.get('orphan_project_rows', 0)

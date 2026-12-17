@@ -18,6 +18,9 @@ const activationId = ref("");
 const parentTargets = ref<Record<string, number | string>>({});
 const parentError = ref("");
 const parentNotice = ref("");
+const scopeChoices = ref<Record<string, string>>({});
+const scopeError = ref("");
+const scopeNotice = ref("");
 const refreshing = ref(false);
 let disposed = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -35,7 +38,17 @@ const visibleDatasets = computed(() => [...(overview.value?.datasets ?? [])]
 const formatDate = (value?: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : "—";
 const editableParents = computed(() => [...new Map([...(plan.value?.diagnostics?.configured_parent_targets ?? []), ...(plan.value?.diagnostics?.required_seed_tables ?? [])].filter(p => p.can_set_target).map(p => [p.table, p])).values()]);
 const canSetParentTargets = computed(() => ready.value && !locked.value && Boolean(previewJob.value && editableParents.value.length) && editableParents.value.every(p => Number.isInteger(parentTargets.value[p.table]) && Number(parentTargets.value[p.table]) > 0 && Number(parentTargets.value[p.table]) <= 1_000_000_000));
-const canBuild = computed(() => ready.value && !locked.value && Boolean(profileId.value && plan.value && !plan.value.issues.length));
+const canBuild = computed(() => ready.value && !locked.value && !scopeChangesPending.value && Boolean(profileId.value && plan.value && !plan.value.issues.length));
+const scopedDistribution = computed(() => plan.value?.diagnostics?.scope_distribution);
+const scopeKey = (context: { project: string; branch: string }) => JSON.stringify([context.project, context.branch]);
+const scopeOptions = (context: { branch: string }) => [...new Map((scopedDistribution.value?.available_contexts ?? [])
+  .filter(c => Boolean(c.branch) === Boolean(context.branch)).map(c => [scopeKey(c), c])).values()];
+const canSetScopes = computed(() => ready.value && !locked.value && Boolean(scopedDistribution.value?.source_contexts.length)
+  && scopedDistribution.value!.source_contexts.every(c => scopeOptions(c).some(option => scopeKey(option) === scopeChoices.value[scopeKey(c)])));
+const scopeChangesPending = computed(() => Boolean(scopedDistribution.value?.source_contexts.some(c => {
+  const mapping = scopedDistribution.value?.mappings.find(m => m.project === c.project && m.branch === c.branch);
+  return !mapping || scopeChoices.value[scopeKey(c)] !== JSON.stringify([mapping.target_project, mapping.target_branch]);
+})));
 const activation = computed(() => overview.value?.datasets.find(d => d.id === activationId.value));
 const profileTemplate = computed(() => JSON.stringify({ format_version: 1, name: "Sample data", schema_version: props.environment?.schema_version || "5.2.0", tables: [{ schema: "public", name: "replace_with_table_name", rows: 1000, protected: false, columns: {}, indexes: [] }] }, null, 2));
 const csvTemplate = "status,reason,is_sample,schema,table,estimated_rows,table_bytes,index_bytes,dead_tuples,index_scans\nEstimated,None,FALSE,public,admin_user,2,8192,49152,6,0\nEstimated,None,FALSE,public,ai,6,8192,32768,30,0\nEstimated,None,FALSE,public,ai_booking_training,204,40960,49152,0,0";
@@ -47,7 +60,15 @@ function invalidatePreview() {
   activationId.value = "";
   parentError.value = "";
   parentNotice.value = "";
+  scopeError.value = "";
+  scopeNotice.value = "";
 }
+watch(scopedDistribution, value => {
+  scopeChoices.value = Object.fromEntries((value?.source_contexts ?? []).map(c => {
+    const mapped = value?.mappings.find(m => m.project === c.project && m.branch === c.branch);
+    return [scopeKey(c), mapped ? JSON.stringify([mapped.target_project, mapped.target_branch]) : ""];
+  }));
+});
 watch(plan, () => { parentTargets.value = Object.fromEntries(editableParents.value.map(p => [p.table, p.target > 0 ? p.target : p.suggested_rows || 1])); });
 watch(importedFile, invalidatePreview, { flush: "sync" });
 watch([() => props.environment?.database, () => props.environment?.war, () => props.environment?.schema_version, () => props.environment?.run_id], () => {
@@ -124,6 +145,25 @@ async function importFile(event: Event) {
     }
   }
   finally { sending.value = false; input.value = ""; }
+}
+
+async function applyScopeMappings() {
+  if (!canSetScopes.value || !previewJob.value || !scopedDistribution.value) return;
+  const revision = selectionRevision;
+  const mappings = scopedDistribution.value.source_contexts.map(c => {
+    const [target_project, target_branch] = JSON.parse(scopeChoices.value[scopeKey(c)]) as [string, string];
+    return { project: c.project, branch: c.branch, target_project, target_branch };
+  });
+  sending.value = true;
+  scopeError.value = "";
+  try {
+    const saved = await samplesApi.scopeMappings(previewJob.value.run_id, mappings);
+    if (disposed || revision !== selectionRevision) return;
+    importedFile.value = { id: saved.id, name: saved.profile.name, model: saved.profile.source_model?.id, collection: saved.collection };
+    scopeNotice.value = "Destinations saved. Run Preview generation plan again to review counts for each destination before Build.";
+    await refresh();
+  } catch (e) { if (!disposed && revision === selectionRevision) scopeError.value = message(e); }
+  finally { sending.value = false; }
 }
 
 async function preview() {
@@ -208,6 +248,8 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
     <p v-if="importError" role="alert" class="whitespace-pre-wrap rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ importError }}</p>
     <p v-if="parentError" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ parentError }}</p>
     <p v-if="parentNotice" role="status" class="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">{{ parentNotice }}</p>
+    <p v-if="scopeError" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ scopeError }}</p>
+    <p v-if="scopeNotice" role="status" class="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">{{ scopeNotice }}</p>
     <fieldset :disabled="!ready || locked" class="space-y-2 disabled:opacity-60">
       <label class="space-y-2 text-sm"><span class="block font-medium">Import customer ZIP (.zip)</span><input type="file" accept=".zip,application/zip" @change="importFile" /></label>
       <p class="text-sm text-neutral-500">Use the ZIP exported by the external customer collection tool. If it was selected for the successful current switch, it is already loaded here. Build inserts synthetic data into a separate DB using the imported row targets and the baseline's structure and seed values.</p>
@@ -217,6 +259,11 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
     <div v-if="importedFile?.collection" class="space-y-2 rounded-lg border bg-neutral-50 p-3 text-sm">
       <p v-if="importedFile.collection.source_database">Source database: {{ importedFile.collection.source_database }}; sample database: PostgreSQL baseline.</p>
       <p class="font-medium">Customer collection: {{ importedFile.collection.table_count }} tables / {{ importedFile.collection.measured_table_count }} measured / {{ importedFile.collection.unavailable_table_count }} without row counts</p>
+      <div v-if="importedFile.collection.distribution" class="space-y-1">
+        <p class="font-medium">Project/branch measurements: {{ importedFile.collection.distribution.contexts.length }} contexts. Global database volumes are not used for generation.</p>
+        <p v-for="context in importedFile.collection.distribution.contexts" :key="scopeKey(context)">Source: {{ context.project_name || context.project }} [{{ context.project }}] / {{ context.branch_name || context.branch || 'project scope' }} {{ context.branch ? `[${context.branch}]` : '' }}</p>
+        <p>Collector scope mode: {{ importedFile.collection.distribution.scope_mode || 'not supplied' }}; section status: {{ importedFile.collection.distribution.status }} / {{ importedFile.collection.distribution.reason }}.</p>
+      </div>
       <p>Customer row target total: {{ importedFile.collection.requested_rows.toLocaleString() }} (before model exclusions and recipe adjustments). Import and Preview do not insert data. Target database schema: {{ environment?.schema_version }}. Export format {{ importedFile.collection.format_version }} is separate from the ConTrack version.</p>
       <ul class="list-inside list-disc text-amber-900"><li v-for="warning in importedFile.collection.warnings" :key="warning">{{ warning }}</li></ul>
       <details><summary>Environment information from imported ZIP</summary><div v-for="(metrics, section) in importedFile.collection.metrics" :key="section" class="mt-2"><p class="font-medium">{{ section }}</p><dl class="grid gap-x-4 sm:grid-cols-2"><template v-for="(metric, index) in metrics" :key="`${metric.metric}-${index}`"><dt>{{ metric.metric }} ({{ metric.status }})</dt><dd class="break-all">{{ metric.value ?? 'Not available' }} {{ metric.value == null ? '' : metric.unit }}</dd></template></dl></div></details>
@@ -232,6 +279,19 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
       <div v-if="plan.diagnostics" class="space-y-2 rounded-lg border p-3 text-sm">
         <p class="font-medium">Generation diagnostics — database schema {{ JSON.stringify(plan.diagnostics.schema_version) }}</p>
         <p>Sampling model: {{ plan.diagnostics.source_model_id || 'not attached' }}; database foreign keys: {{ plan.diagnostics.physical_foreign_keys }}; additional sampling references: {{ plan.diagnostics.sampling_references }}.</p>
+        <div v-if="scopedDistribution" class="space-y-3 rounded-lg bg-blue-50 p-3">
+          <p class="font-medium">Destination project / branch</p>
+          <p>Map each imported scope to an existing baseline destination. Keep users, permissions and configuration from that baseline. Scoped targets retain larger existing counts; other scopes receive no new rows.</p>
+          <label v-for="context in scopedDistribution.source_contexts" :key="scopeKey(context)" class="block space-y-1">
+            <span class="block">Source {{ context.project }} {{ context.branch ? `/ ${context.branch}` : '(project scope)' }}</span>
+            <select v-model="scopeChoices[scopeKey(context)]" :disabled="locked" :aria-label="`Destination for ${context.project} ${context.branch}`" class="w-full rounded border bg-white p-2">
+              <option value="">Choose an existing destination</option>
+              <option v-for="option in scopeOptions(context)" :key="scopeKey(option)" :value="scopeKey(option)">{{ option.project_name || option.project }} [{{ option.project }}] {{ option.branch ? `/ ${option.branch_name || option.branch} [${option.branch}]` : '(project scope)' }}</option>
+            </select>
+          </label>
+          <button type="button" :disabled="!canSetScopes" class="rounded border border-blue-500 bg-white px-3 py-2 disabled:opacity-50" @click="applyScopeMappings">Apply destinations to a new recipe</button>
+          <p v-if="scopeChangesPending">Apply destinations and run Preview again before Build.</p>
+        </div>
         <p v-if="!plan.diagnostics.source_model_id && plan.diagnostics.unseeded_tables.length" role="alert" class="text-amber-900">Empty tables need a matching relationship model, valid seed rows or explicit rules. This input has no sampling model. {{ ['5.2.0', '5.2.1', '5.2.2'].includes(plan.diagnostics.schema_version) ? 'Run a new Preview with the updated backend. Recognizable ConTrack inputs resolve to the bundled model for this database schema; old profiles and jobs are retained. The WAR display version may differ from the baseline schema label.' : 'Bundled ConTrack models support database schemas 5.2.0, 5.2.1 and 5.2.2. Check the database baseline/schema label; it is separate from the WAR display version.' }}</p>
         <p v-if="plan.diagnostics.missing_tables.length" role="alert" class="text-red-800">Tables with measured targets missing from the selected schema: {{ plan.diagnostics.missing_tables.join(', ') }}. Check the selected version/baseline against the ZIP; these tables are not created automatically.</p>
         <details v-if="plan.diagnostics.unseeded_tables.length"><summary>Empty tables needing seed values or generation rules ({{ plan.diagnostics.unseeded_tables.length }})</summary><ul class="mt-2 list-inside list-disc text-amber-900"><li v-for="table in plan.diagnostics.unseeded_tables" :key="table.table">{{ table.table }}: {{ table.columns.join(', ') }}</li></ul></details>
@@ -250,6 +310,18 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
       <p class="text-sm font-medium">Planned total in listed tables: {{ plannedRows.toLocaleString() }} · Additional rows to generate: {{ plan.additional_rows.toLocaleString() }}</p>
       <p class="text-sm text-neutral-500">Estimated table/index growth: {{ plan.estimated_growth_bytes == null ? 'unknown for empty tables' : `${(plan.estimated_growth_bytes / 1048576).toFixed(1)} MiB` }}. Staging DB, dump snapshots, WAL and index-build workspace require additional storage.</p>
       <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Table</th><th class="p-2">Imported rows</th><th class="p-2">Existing</th><th class="p-2">Target</th><th class="p-2">Additional</th></tr></thead><tbody><tr v-for="t in plan.tables" :key="`${t.schema}.${t.name}`" class="border-b"><td class="p-2">{{ t.schema }}.{{ t.name }} {{ t.protected ? '(protected)' : '' }}<p v-if="t.baseline_excluded" class="mt-1 text-xs text-amber-900">{{ t.baseline_excluded.toLocaleString() }} baseline rows excluded from sample (missing project); source DB retained.</p><details v-if="t.statistics" class="mt-1 text-xs text-neutral-500"><summary>Source statistics</summary><p>Table: {{ (t.statistics.table_bytes?.toLocaleString() ?? 'Not available') }} bytes; indexes: {{ (t.statistics.index_bytes?.toLocaleString() ?? 'Not available') }} bytes</p><p>Dead tuples: {{ (t.statistics.dead_tuples?.toLocaleString() ?? 'Not available') }}; index scans: {{ (t.statistics.index_scans?.toLocaleString() ?? 'Not available') }}; is_sample: {{ t.statistics.is_sample ? 'TRUE' : 'FALSE' }}</p><p v-if="t.statistics.reason">Reason: {{ t.statistics.reason }}</p></details></td><td class="p-2">{{ (t.recipe_override ? t.original_rows : t.rows) == null ? 'Not available' : (t.recipe_override ? t.original_rows : t.rows)?.toLocaleString() }}<span v-if="t.recipe_override" class="block text-xs text-blue-800">Recipe target: {{ t.rows?.toLocaleString() }}</span><span v-if="t.statistics" class="block text-xs text-neutral-500">{{ t.statistics.status }}</span></td><td class="p-2">{{ t.existing.toLocaleString() }}</td><td class="p-2">{{ t.target.toLocaleString() }}</td><td class="p-2">{{ t.additional.toLocaleString() }}</td></tr></tbody></table></div>
+      <div v-if="scopedDistribution" class="overflow-x-auto">
+        <p class="my-2 text-sm font-medium">Counts by destination (other baseline scopes are included only in the total above)</p>
+        <table class="w-full text-left text-sm" aria-label="Project and branch sample targets">
+          <thead><tr class="border-b"><th class="p-2">Table</th><th class="p-2">Destination project / branch</th><th class="p-2">Imported</th><th class="p-2">Existing</th><th class="p-2">Target</th><th class="p-2">Additional</th></tr></thead>
+          <tbody><template v-for="table in plan.tables" :key="`${table.schema}.${table.name}`">
+            <tr v-for="target in table.scope_targets" :key="JSON.stringify(target.where)" class="border-b">
+              <td class="p-2">{{ table.schema }}.{{ table.name }}</td><td class="p-2">{{ target.where.project_id }} / {{ target.where.branch_uuid || 'project scope' }}</td>
+              <td class="p-2">{{ target.rows?.toLocaleString() }}</td><td class="p-2">{{ target.existing.toLocaleString() }}</td><td class="p-2">{{ target.target.toLocaleString() }}</td><td class="p-2">{{ target.additional.toLocaleString() }}</td>
+            </tr>
+          </template></tbody>
+        </table>
+      </div>
       <ul v-if="plan.issues.length" role="alert" class="list-inside list-disc text-sm text-red-800"><li v-for="issue in plan.issues" :key="issue">{{ issue }}</li></ul>
       <details v-if="plan.skipped_tables?.length" class="text-sm text-amber-900" open><summary>Tables excluded from this sample ({{ plan.skipped_tables.length }})</summary><ul class="mt-2 list-inside list-disc"><li v-for="table in plan.skipped_tables" :key="`${table.schema}.${table.name}`">{{ table.schema }}.{{ table.name }}: {{ table.reason }}</li></ul></details>
       <details v-if="plan.warnings.length" class="text-sm text-amber-900"><summary>Generation assumptions and index notes</summary><ul class="mt-2 list-inside list-disc"><li v-for="warning in plan.warnings" :key="warning">{{ warning }}</li></ul></details>

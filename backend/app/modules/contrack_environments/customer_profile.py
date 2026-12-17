@@ -108,6 +108,88 @@ def _read_members(content):
 
 H2_COLUMNS = CSV_COLUMNS[:6]
 
+SCOPE_COLUMNS = ('status', 'reason', 'is_sample', 'scope', 'project_id', 'project_name',
+                 'branch_id', 'branch_name', 'schema', 'table', 'row_count', 'count_method', 'mapping_version')
+
+
+def _distribution(members, indexed, document, profile, manifest):
+    """The detailed scope counts take precedence over whole-database estimates, never vice versa."""
+    path, section_id = 'database/project_branch_profile.csv', 'database_project_branch_profile'
+    section = indexed.get(section_id)
+    declared = section_id in manifest.get('sections', []) or 'database/scope_info.json' in members or 'database_scope_info' in indexed
+    if path not in members and section is None and not declared:
+        return None
+    if path not in members or section is None:
+        raise ProfileError('Scoped ZIP requires both project_branch_profile.csv and its profile.json section.')
+    try:
+        reader = csv.DictReader(io.StringIO(members[path].decode('utf-8-sig'), newline=''), strict=True)
+        if reader.fieldnames != list(SCOPE_COLUMNS):
+            raise ProfileError('Scoped CSV headers must be: ' + ','.join(SCOPE_COLUMNS))
+        rows = list(reader)
+    except (UnicodeError, csv.Error) as exc:
+        raise ProfileError('Scoped CSV must contain valid UTF-8 CSV.') from exc
+    if not rows or len(rows) > 1000 or any(None in r or any(v is None for v in r.values()) for r in rows):
+        raise ProfileError('Scoped CSV requires 1 to 1000 complete rows.')
+    repeated = []
+    for row in section['rows']:
+        if not isinstance(row, dict) or not isinstance(row.get('fields'), dict):
+            raise ProfileError('Invalid scoped JSON measurement.')
+        repeated.append({key: str(document['isSample']).lower() if key == 'is_sample' else
+                         str(row.get(key, '')) if key in ('status', 'reason') else str(row['fields'].get(key, ''))
+                         for key in SCOPE_COLUMNS})
+    normalize = lambda values: sorted(canonical(r) for r in values)
+    if normalize(rows) != normalize(repeated):
+        raise ProfileError('Scoped measurements disagree between profile.json and project_branch_profile.csv.')
+    measurements, contexts, versions = [], {}, set()
+    for number, row in enumerate(rows, 2):
+        if (row['status'] not in ('Collected', 'Exact') or row['reason'] not in ('', 'None')
+                or row['count_method'] != 'exact' or row['is_sample'] != str(document['isSample']).lower()
+                or not re.fullmatch(r'[0-9]{1,10}', row['row_count'])):
+            raise ProfileError(f'Scoped CSV row {number}: an exact, successfully collected count is required; unavailable is not zero.')
+        schema, name = row['schema'], row['table']
+        # H2 default identifiers follow the same folding rule as its global table profile.
+        if 'h2_table_profile' in indexed:
+            schema = schema.lower() if schema.isupper() else schema
+            name = name.lower() if name.isupper() else name
+        measurements.append({'schema': schema, 'name': name, 'scope': row['scope'],
+                             'project': row['project_id'], 'branch': row['branch_id'], 'rows': int(row['row_count'])})
+        key = (row['project_id'], row['branch_id'])
+        label = {'project': row['project_id'], 'branch': row['branch_id'],
+                 'project_name': _text(row['project_name'], 'project name'), 'branch_name': _text(row['branch_name'], 'branch name')}
+        if key in contexts and contexts[key] != label:
+            raise ProfileError('Scoped ZIP has inconsistent names for the same context.')
+        contexts[key] = label
+        versions.add(_text(row['mapping_version'], 'mapping version', 100))
+    # Global counters are deliberately not relabelled as branch counters.
+    selected = {}
+    for row in measurements:
+        key = (row['schema'], row['name'])
+        selected[key] = selected.get(key, 0) + row['rows']
+    profile['tables'] = [{'schema': key[0], 'name': key[1], 'rows': count, 'protected': False,
+                          'columns': {}, 'indexes': []} for key, count in sorted(selected.items())]
+    profile['distribution'] = {'version': 1, 'measurements': measurements, 'mappings': []}
+    # Validate duplicate/overlapping scopes, identifiers, limits and counts before accepting import.
+    validate_profile(profile)
+    info = indexed.get('database_scope_info')
+    if 'database/scope_info.json' in members:
+        external_info = _json(members['database/scope_info.json'], 'database/scope_info.json')
+        if external_info != info:
+            raise ProfileError('Scope information disagrees between profile.json and scope_info.json.')
+    metrics = {}
+    for row in (info or {}).get('rows', []):
+        if not isinstance(row, dict) or not isinstance(row.get('fields'), dict):
+            raise ProfileError('Invalid scope information row.')
+        fields = row.get('fields', {})
+        if fields.get('metric') in ('scope_mode', 'mapping_version', 'snapshot_consistency'):
+            key = fields['metric']
+            if key in metrics:
+                raise ProfileError('Duplicate scope information metric.')
+            metrics[key] = _text(fields.get('value', ''), key)
+    return {'contexts': list(contexts.values()), 'measurement_count': len(measurements),
+            'requested_rows': sum(r['rows'] for r in measurements), 'mapping_versions': sorted(versions),
+            'status': _text(section.get('status', ''), 'scope status', 40),
+            'reason': _text(section.get('reason', ''), 'scope reason', 40), **metrics}
+
 
 def _h2_profile(content, name, schema_version):
     """Adapt H2 measurements to the PostgreSQL baseline without inventing PG counters.
@@ -216,6 +298,9 @@ def collection_profile(content, name, schema_version):
     # Preserve baseline credentials, lookup data and larger baseline tables. Never delete rows to
     # imitate an estimate. Existing generator/Preview still enforce catalog and relationship checks.
     profile['target_mode'] = 'minimum'
+    global_table_count = len(profile['tables'])
+    global_requested_rows = sum(t['rows'] or 0 for t in profile['tables'])
+    distribution = _distribution(members, indexed, document, profile, manifest)
     metrics = {}
     for section_id, allowed in METRICS.items():
         values = []
@@ -243,6 +328,17 @@ def collection_profile(content, name, schema_version):
             'Uppercase H2 schema/table names are mapped to lowercase PostgreSQL names; mixed-case names are preserved and checked by Preview.',
             'H2 does not supply PostgreSQL table/index sizes, dead tuples or index scans in this export; these measurements remain unavailable, not zero.',
         ])
+    if distribution:
+        warnings.extend([
+            'Scoped counts replace global volume targets. Choose existing destination projects/branches in Preview; tables outside the scoped measurements retain baseline rows.',
+            'Scoped counts are minimum totals for each destination, not extra inserts. Larger baseline scopes are retained; customer IDs and names are not copied into baseline projects.',
+            'Collector mapping version is provenance, not the target ConTrack schema. Actual columns and relationships are checked against the selected baseline.',
+        ])
+        if distribution['status'] not in ('Collected', 'Exact'):
+            warnings.append('Collector marks the scope section ' + distribution['status'] + '/' + distribution['reason']
+                            + '; all supplied detail rows were checked as exact collected measurements. Missing contexts are not inferred.')
+        if distribution.get('scope_mode') == 'all_projects_branches':
+            warnings.append('Collector scope_mode says all_projects_branches; only contexts explicitly present in the detail CSV are used. This does not prove that every customer project/branch was exported.')
     if schema_version not in BUILTIN_MODELS:
         warnings.append('No bundled ConTrack relationship model for this schema version; generation uses actual database constraints and baseline seed rows.')
     if manifest.get('reviewedByOperator') is not True:
@@ -258,4 +354,6 @@ def collection_profile(content, name, schema_version):
         'unavailable_table_count': sum(t['rows'] is None for t in profile['tables']),
         'requested_rows': sum(t['rows'] or 0 for t in profile['tables']),
         'metrics': metrics, 'warnings': warnings,
+        **({'distribution': distribution, 'global_table_count': global_table_count,
+            'global_requested_rows': global_requested_rows} if distribution else {}),
     }

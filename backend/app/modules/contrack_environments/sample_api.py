@@ -63,6 +63,18 @@ class DatasetAction(StrictModel):
     dataset_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
 
 
+class ScopeMapping(StrictModel):
+    project: str = Field(min_length=1, max_length=200)
+    branch: str = Field(max_length=200)
+    target_project: str = Field(min_length=1, max_length=200)
+    target_branch: str = Field(max_length=200)
+
+
+class ScopeMappings(StrictModel):
+    preview_id: str = Field(pattern=r'^\d{8}T\d{6}-[a-f0-9]{12}$')
+    mappings: list[ScopeMapping] = Field(min_length=1, max_length=20)
+
+
 @router.get('')
 def overview(s: SampleService = Depends(service)):
     return call(s.overview)
@@ -92,6 +104,12 @@ def import_csv(body: ImportCSV, actor: User = Depends(require_menu_permission('c
 def set_parent_targets(body: ParentTargets, actor: User = Depends(require_menu_permission('contrack_environments')),
                        s: SampleService = Depends(service)):
     return call(lambda: s.set_parent_targets(body.preview_id, [t.model_dump(by_alias=True) for t in body.targets], actor.username))
+
+
+@router.post('/profiles/scope-mappings')
+def set_scope_mappings(body: ScopeMappings, actor: User = Depends(require_menu_permission('contrack_environments')),
+                       s: SampleService = Depends(service)):
+    return call(lambda: s.set_scope_mappings(body.preview_id, [m.model_dump() for m in body.mappings], actor.username))
 
 
 @router.post('/profiles/zip')

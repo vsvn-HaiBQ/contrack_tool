@@ -61,7 +61,9 @@ def zip_bytes(members=None, content=DATA):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for name, value in (members if members is not None else collection_members(content)).items():
-            archive.writestr(name, value)
+            entry = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(entry, value)
     return stream.getvalue()
 
 
