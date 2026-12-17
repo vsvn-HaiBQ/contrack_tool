@@ -33,6 +33,16 @@ Metadata của collector có hai điểm cần sửa ở công cụ thu thập:
 
 ## Quy tắc sinh và giới hạn
 
+### Status vượt số trace
+
+Trong ZIP đã cung cấp, `inter_process_trace=1` nhưng `inter_process_trace_status=16`. Source ConTrack dùng cùng bộ khóa sáu cột cho trace/status; `InterProcessTraceStatusService.save` chỉ lưu status khi trace tương ứng tồn tại. Theo lựa chọn giữ mục tiêu trace của người dùng, Preview giới hạn status sample theo số trace có sẵn hoặc dự kiến trong **đúng phạm vi đích**: trường hợp này là **1 status**, hiển thị **15 dòng yêu cầu không sinh** trong **Relationship limits applied**. Các số đo 1/16 của ZIP vẫn giữ nguyên trong profile và lịch sử; không tự nâng trace lên 16.
+
+Quy tắc áp dụng cho `in_process_trace_status` và `inter_process_trace_status` của recipe theo project/branch, sau khi đối chiếu model/khóa live. Parent thiếu số đo hoặc protected chỉ dùng số trace baseline của đích. Nếu baseline đã có nhiều trace hợp lệ hơn mục tiêu ZIP thì dùng số đó để tính giới hạn. Không xóa status baseline; status baseline không có trace tương ứng vẫn bị kiểm tra liên kết chặn. FK vật lý và quy tắc kiểm tra không bị nới lỏng. Dùng Preview/Build mới sau khi đồng bộ helper; dataset Build thất bại trước bản sửa không được Activate.
+
+Nếu một bảng khác vẫn hết tổ hợp khóa, thông báo job và run.log ghi thêm tên bảng, khóa phân bổ, Existing / Target / Actual / Missing và destination. Không chỉ dựa vào tổng số dòng của bảng cha: tổ hợp khóa phải tồn tại trong cùng project/branch và chưa được dùng.
+
+### Các quy tắc còn lại
+
 - Chỉ thêm dòng trong phạm vi được ánh xạ; không lấy tổng toàn DB nhân cho mỗi project/branch. Bảng không có phép đo scoped giữ baseline. Dòng ngoài phạm vi không nhận thêm dữ liệu.
 - Seed row cũng lấy trong đúng project/branch đích. Khi nhánh chưa có seed, bộ sinh chỉ dùng parent tuple hợp lệ của cùng project/branch, cùng các rule và default được cho phép. Parent ở nhánh khác không được dùng thay. Reference nullable không có parent trong scope được đánh giá riêng theo scope.
 - File sample chỉ tham chiếu repository đã đăng ký trong branch đích. Mỗi bộ `(project_id,branch_uuid,repository_uuid)` trong `branch_in_repository` phải duy nhất. Không tự đăng ký repository thật trên server ngoài.

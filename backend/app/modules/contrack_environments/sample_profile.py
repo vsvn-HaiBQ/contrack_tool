@@ -345,7 +345,7 @@ def make_scoped_plan(profile, metadata, scale, seed, max_rows, scope_data):
     context_keys = sorted({(r['project'], r['branch']) for r in distribution['measurements']})
     mappings = {(m['project'], m['branch']): m for m in distribution['mappings']}
     data = scope_data or {'contexts': [], 'counts': {}, 'issues': []}
-    scoped_entries, issues, warnings = {}, list(data.get('issues', [])), []
+    scoped_entries, issues, warnings, relationship_limits = {}, list(data.get('issues', [])), [], []
     diagnostics = {'source_contexts': [{'project': p, 'branch': b} for p, b in context_keys],
                    'available_contexts': data['contexts'], 'mappings': distribution['mappings']}
     plain = {k: v for k, v in profile.items() if k != 'distribution'}
@@ -380,6 +380,8 @@ def make_scoped_plan(profile, metadata, scale, seed, max_rows, scope_data):
         label = 'Destination ' + mapping['target_project'] + (' / ' + mapping['target_branch'] if branch else '')
         issues.extend(label + ': ' + issue for issue in subplan['issues'])
         warnings.extend(label + ': ' + warning for warning in subplan['warnings'])
+        relationship_limits.extend({**limit, 'where': where}
+                                   for limit in subplan['diagnostics'].get('relationship_limits', []))
         for entry in subplan['tables']:
             policy = subcatalog[table_key(entry)]
             scoped_entries.setdefault(table_key(entry), []).append({**entry, 'where': where,
@@ -411,6 +413,7 @@ def make_scoped_plan(profile, metadata, scale, seed, max_rows, scope_data):
             issues.append(table_key(entry) + ': scoped counts changed; run a new Preview.')
     plan['profile'], plan['scale'] = profile, scale
     plan['diagnostics']['scope_distribution'] = diagnostics
+    plan['diagnostics']['relationship_limits'] = [*relationship_limits, *plan['diagnostics'].get('relationship_limits', [])]
     for need in plan['diagnostics']['required_seed_tables']:
         need['can_set_target'] = False
     plan['issues'] = list(dict.fromkeys([*issues, *plan['issues']]))
@@ -453,7 +456,20 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000, scope_data=No
                    'source_model_id': profile.get('source_model', {}).get('id'),
                    'physical_foreign_keys': physical_foreign_keys,
                    'sampling_references': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
-                   'missing_tables': [], 'unseeded_tables': [], 'required_seed_tables': []}
+                   'missing_tables': [], 'unseeded_tables': [], 'required_seed_tables': [], 'relationship_limits': []}
+    input_tables = {table_key(t): t for t in profile['tables']}
+
+    def parent_target(key):
+        parent = catalog.get(key)
+        if not parent:
+            return 0
+        entry = input_tables.get(key)
+        hint = hint_for(profile.get('source_model'), parent['name'])
+        if not entry or entry['protected'] or (profile.get('source_model') and (not hint or not hint['generate'])):
+            return parent['count']
+        requested = int(math.floor(entry['rows'] * scale / 100 + 0.5))
+        return max(parent['count'], requested) if (profile.get('target_mode') == 'minimum'
+            or entry.get('statistics', {}).get('status') == 'Estimated') else requested
     if any(t.get('statistics', {}).get('status') == 'Estimated' for t in profile['tables']):
         warnings.append('Customer row counts marked Estimated are approximate measurements, used as total generation targets after scaling.')
     if any('statistics' in t for t in profile['tables']):
@@ -486,8 +502,38 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000, scope_data=No
         if requested < table['count'] and (entry.get('statistics', {}).get('status') == 'Estimated' or profile.get('target_mode') == 'minimum'):
             target = table['count']
             warnings.append(key + ': requested estimate/minimum is below the baseline count; retaining all baseline rows instead of deleting data.')
+        limit = None
+        # Customer statistics can retain more status rows than live traces. Under the approved
+        # scoped policy, keep the measured trace volume and generate at most one status per
+        # actual/planned trace. Never delete baseline rows or manufacture duplicate status keys.
+        if (table.get('sample_scope_policy') and table.get('source_model_active')
+                and table['name'] in ('in_process_trace_status', 'inter_process_trace_status')
+                and not entry['protected'] and not policy_protected):
+            parent_name = table['name'].removesuffix('_status')
+            child_key = table.get('source_model_key') or table['pk']
+            reference = next((fk for fk in table['fks']
+                if fk['schema'] == table['schema'] and fk['table'] == parent_name
+                and set(fk['columns']) == set(child_key)
+                and set(zip(fk['columns'], fk['references'])) == {(c, c) for c in child_key}
+                and (fk.get('sample_evidence') == 'trace_status_policy' or not fk.get('sample_evidence'))), None)
+            if reference:
+                parent = table['schema'] + '.' + parent_name
+                capacity = parent_target(parent)
+                limited = max(table['count'], min(target, capacity))
+                if target > capacity:
+                    limit = {'table': key, 'parent': parent, 'parent_target': capacity,
+                        'requested_target': target, 'target': limited, 'not_generated_rows': target - limited,
+                        'reason': 'one_status_per_trace', 'baseline_retained': table['count'] > capacity}
+                    diagnostics['relationship_limits'].append(limit)
+                    warnings.append(key + ': requested ' + str(target) + ' status rows; '
+                        + parent + ' has ' + str(capacity) + ' planned traces. Scoped target is '
+                        + str(limited) + '; ' + str(target - limited)
+                        + ' requested rows will not be generated. Original measurements and baseline rows are retained.')
+                    target = limited
         additional = max(0, target - table["count"])
         item = {**entry, "protected": entry['protected'] or policy_protected, "existing": table["count"], "requested_target": requested, "target": target, "additional": additional}
+        if limit:
+            item['relationship_limit'] = limit
         if table.get('baseline_excluded'):
             item.update(source_existing=table['source_existing'], baseline_excluded=table['baseline_excluded'])
         tables.append(item)

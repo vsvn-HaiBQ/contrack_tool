@@ -279,6 +279,17 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
       <div v-if="plan.diagnostics" class="space-y-2 rounded-lg border p-3 text-sm">
         <p class="font-medium">Generation diagnostics — database schema {{ JSON.stringify(plan.diagnostics.schema_version) }}</p>
         <p>Sampling model: {{ plan.diagnostics.source_model_id || 'not attached' }}; database foreign keys: {{ plan.diagnostics.physical_foreign_keys }}; additional sampling references: {{ plan.diagnostics.sampling_references }}.</p>
+        <div v-if="plan.diagnostics.relationship_limits?.length" role="status" class="space-y-2 rounded-lg bg-amber-50 p-3 text-amber-950">
+          <p class="font-medium">Relationship limits applied</p>
+          <p>Keep the measured trace target and generate at most one status per available trace. Original imported counts are retained; baseline rows are not deleted.</p>
+          <ul class="list-inside list-disc"><li v-for="limit in plan.diagnostics.relationship_limits" :key="`${limit.table}:${JSON.stringify(limit.where)}`">
+            {{ limit.table }}<span v-if="limit.where"> ({{ limit.where.project_id }} / {{ limit.where.branch_uuid || 'project scope' }})</span>:
+            imported target {{ limit.requested_target.toLocaleString() }} → planned {{ limit.target.toLocaleString() }};
+            {{ limit.not_generated_rows.toLocaleString() }} requested rows not generated.
+            Parent {{ limit.parent }}: {{ limit.parent_target.toLocaleString() }} planned traces.
+            <span v-if="limit.baseline_retained">Existing status rows exceed the parent count and are retained; invalid baseline references must be reconciled.</span>
+          </li></ul>
+        </div>
         <div v-if="scopedDistribution" class="space-y-3 rounded-lg bg-blue-50 p-3">
           <p class="font-medium">Destination project / branch</p>
           <p>Map each imported scope to an existing baseline destination. Keep users, permissions and configuration from that baseline. Scoped targets retain larger existing counts; other scopes receive no new rows.</p>

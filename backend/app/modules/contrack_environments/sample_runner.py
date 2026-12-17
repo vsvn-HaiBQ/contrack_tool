@@ -89,6 +89,25 @@ class SampleReferenceError(RunnerError):
         self.reference = safe_reference(table, fk)
 
 
+class SampleKeySpaceError(RunnerError):
+    def __init__(self, table, entry, actual):
+        super().__init__('SAMPLE_KEY_SPACE_EXHAUSTED')
+        spec = entry['generation']
+        self.key_space = {'table': table_key(table), 'allocation_key': spec.get('allocation_key', spec['key']),
+                          'existing': entry['existing'], 'target': entry['target'], 'actual': actual,
+                          'missing_rows': max(0, entry['target'] - actual), 'scope': table.get('sample_scope', {})}
+
+
+def key_space_diagnostic(exc):
+    if not isinstance(exc, SampleKeySpaceError):
+        return ''
+    data = exc.key_space
+    return (' Table: ' + data['table'] + '; existing=' + str(data['existing']) + '; target=' + str(data['target'])
+            + '; actual=' + str(data['actual']) + '; missing=' + str(data['missing_rows'])
+            + '; allocation_key=(' + ', '.join(data['allocation_key']) + ')'
+            + ('; destination=' + json.dumps(data['scope'], ensure_ascii=False, sort_keys=True) if data['scope'] else '') + '.')
+
+
 def reference_diagnostic(exc):
     if not isinstance(exc, SampleReferenceError) or not exc.reference:
         return ''
@@ -584,9 +603,10 @@ class SampleRunner:
             sql += f' INSERT INTO {target} ({",".join(columns)}) OVERRIDING SYSTEM VALUE SELECT '
             sql += ','.join(expressions) + ' FROM ds_ranked g' + seed_join
             self.sql(database, sql)
-            if int(self.sql(database, 'SELECT count(*) FROM ' + target
-                            + (' WHERE ' + self.scope_condition(table) if table.get('sample_scope') else ''))) != entry['existing'] + end:
-                raise RunnerError('SAMPLE_KEY_SPACE_EXHAUSTED')
+            actual = int(self.sql(database, 'SELECT count(*) FROM ' + target
+                             + (' WHERE ' + self.scope_condition(table) if table.get('sample_scope') else '')))
+            if actual != entry['existing'] + end:
+                raise SampleKeySpaceError(table, entry, actual)
             if progress:
                 progress(table_key(table) + ': ' + str(end) + '/' + str(entry['additional']) + ' new key combinations loaded')
 
@@ -943,8 +963,10 @@ class SampleRunner:
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,
-                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc) + reference_diagnostic(exc)})
+                'message': 'Sample job failed; inspect this job and host configuration.' + hints.get(code, '') + health_diagnostic(exc) + reference_diagnostic(exc) + key_space_diagnostic(exc)})
             if isinstance(exc, SampleReferenceError) and exc.reference:
                 state['error']['reference'] = exc.reference
-            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + reference_diagnostic(exc) + '; staging DB and backups retained.')
+            if isinstance(exc, SampleKeySpaceError):
+                state['error']['key_space'] = exc.key_space
+            log(state.get('step', 'sample'), 'FAILED ' + code + health_diagnostic(exc) + reference_diagnostic(exc) + key_space_diagnostic(exc) + '; staging DB and backups retained.')
         return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'SAMPLE_OPERATION_FAILED')}

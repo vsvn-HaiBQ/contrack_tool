@@ -475,6 +475,8 @@ class NativeSQLTests(unittest.TestCase):
             with self.assertRaises(RunnerError) as error:
                 runner.generate_table('ct_ds_capacity', catalog['public.branch_in_repository'], entry, catalog, 1)
             self.assertEqual(error.exception.code, 'SAMPLE_KEY_SPACE_EXHAUSTED')
+            self.assertEqual(error.exception.key_space['table'], 'public.branch_in_repository')
+            self.assertEqual((error.exception.key_space['target'], error.exception.key_space['actual']), (6, 5))
         result = self.engine('SELECT count(*) AS total,count(DISTINCT (project_id,branch_uuid,repository_uuid)) AS distinct_pairs FROM branch_in_repository', statements, REPOSITORY_SETUP)
         self.assertEqual(result, [{'total': 5, 'distinct_pairs': 5}])
 

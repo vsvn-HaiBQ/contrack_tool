@@ -49,6 +49,18 @@ test('H2 statistics render unavailable counters and preserve measured zero',asyn
   assert.match(html,/Dead tuples: Not available; index scans: 0/);
   assert.match(html,/17 baseline rows excluded from sample \(missing project\); source DB retained/);
 });
+
+test('scoped status adjustment reports measured sixteen, planned one and fifteen not generated',async t=>{
+  const {state,props}=mount(t);await flush();
+  state.previewJob.value={status:'SUCCESS',result:{plan:{tables:[],issues:[],warnings:[],additional_rows:2,
+    diagnostics:{unseeded_tables:[],missing_tables:[],relationship_limits:[{
+      table:'public.inter_process_trace_status',parent:'public.inter_process_trace',parent_target:1,
+      requested_target:16,target:1,not_generated_rows:15,baseline_retained:false,where:{project_id:'demo',branch_uuid:'main'}}]}}}};
+  const html=await renderPanel(state,props);
+  assert.match(html,/Relationship limits applied/);assert.match(html,/imported target 16 → planned 1/);
+  assert.match(html,/15 requested rows not generated/);assert.match(html,/demo \/ main/);
+  assert.match(html,/Original imported counts are retained/);
+});
 const importJson = (state, rows=204) => state.importFile({target:{files:[{
   name:'input.json',size:200,text:async()=>JSON.stringify({format_version:1,name:'Input data',schema_version:'5.2.0',
     tables:[{schema:'public',name:'ai_booking_training',rows}]})}],value:'input.json'}});
