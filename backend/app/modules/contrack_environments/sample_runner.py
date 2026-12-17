@@ -368,6 +368,79 @@ class SampleRunner:
         self.sql(database, 'UPDATE ' + relation(table) + ' SET "repository_path"='
                  + self.sample_filename('"file_uuid"') + ' WHERE "repository_path" IS NULL OR btrim("repository_path")=\'\'')
 
+    @staticmethod
+    def file_created_at_column(table):
+        if table['name'] == 'file':
+            return next((c for c in table['columns'] if c['name'] == 'created_at'), None)
+        return None
+
+    @staticmethod
+    def valid_file_created_at(column, expression):
+        if column['type'] not in TEMPORAL_TYPES or column.get('generated'):
+            raise RunnerError('SAMPLE_FILE_CREATED_AT_UNSUPPORTED')
+        typ = column['sql_type']
+        # PostgreSQL also accepts infinity and dates outside System.DateTime's range.
+        return (f'({expression}) IS NOT NULL AND isfinite(({expression}))'
+                + f" AND ({expression})>='0001-01-01'::{typ} AND ({expression})<'10000-01-01'::{typ}")
+
+    def file_created_at_expression(self, table, column, entry=None, seed=1, has_seed=False, ordinal='g.i'):
+        candidates = ['s."created_at"'] if has_seed else []
+        if entry and 'created_at' in entry['columns']:
+            raw_table = {**table, 'sample_raw_created_at': True}
+            candidates.append(self.column_expression(raw_table, column, entry, seed, table['count'], False, [], ordinal))
+        if column.get('default'):
+            candidates.append('(' + column['default'] + ')::' + column['sql_type'])
+        checked = ['CASE WHEN ' + self.valid_file_created_at(column, candidate)
+                   + ' THEN (' + candidate + ') END' for candidate in candidates]
+        checked.append('CURRENT_TIMESTAMP::' + column['sql_type'])
+        return 'COALESCE(' + ','.join(checked) + ')' if candidates else checked[0]
+
+    def fill_missing_file_created_at(self, database, table, entry):
+        column = self.file_created_at_column(table)
+        if not column or entry.get('protected'):
+            return []
+        reports = []
+        for scoped in entry.get('scope_targets', []):
+            if not scoped['existing']:
+                continue
+            where = scoped['where']
+            # Never broaden a destination repair because a scope column is missing.
+            names = {c['name'] for c in table['columns']}
+            if (not where or 'project_id' not in where or not set(where).issubset({'project_id', 'branch_uuid'})
+                    or not set(where).issubset(names)):
+                raise RunnerError('SAMPLE_FILE_CREATED_AT_SCOPE_REQUIRED')
+            if not DB_NAME.fullmatch(database) or not database.startswith('ct_ds_'):
+                raise RunnerError('INVALID_SAMPLE_DATASET')
+            if table.get('triggers') or table.get('kind') != 'r' or table.get('partition') or table.get('rls'):
+                raise RunnerError('SAMPLE_PREVIEW_REQUIRED')
+            valid = self.valid_file_created_at(column, '"created_at"')
+            query = ('WITH repaired AS (UPDATE ' + relation(table) + ' SET "created_at"='
+                     + self.file_created_at_expression(table, column, entry)
+                     + ' WHERE (' + self.scope_condition(table, where) + ') AND NOT(' + valid
+                     + ') RETURNING 1) SELECT count(*) FROM repaired')
+            count = int(self.sql(database, query))
+            reports.append({'table': table_key(table), 'where': where, 'column': 'created_at', 'repaired_rows': count})
+        return reports
+
+    def check_file_created_at(self, database, plan, catalog):
+        checked = []
+        for entry in plan['tables']:
+            table = catalog[table_key(entry)]
+            column = self.file_created_at_column(table)
+            if not column:
+                continue
+            valid = self.valid_file_created_at(column, '"created_at"')
+            scopes = [t['where'] for t in entry['scope_targets']] if 'scope_targets' in entry else [None]
+            for where in scopes:
+                if where and not set(where).issubset(c['name'] for c in table['columns']):
+                    raise RunnerError('SAMPLE_FILE_CREATED_AT_SCOPE_REQUIRED')
+                query = ('SELECT EXISTS(SELECT 1 FROM ' + relation(table) + ' WHERE ('
+                         + self.scope_condition(table, where) + ') AND NOT(' + valid + '))')
+                if self.sql(database, query) == 't':
+                    raise RunnerError('SAMPLE_FILE_CREATED_AT_REQUIRED')
+                checked.append({'table': table_key(table), 'where': where, 'invalid_rows': 0})
+        return checked
+
     def dump(self, database, destination):
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open('wb') as output:
@@ -399,6 +472,9 @@ class SampleRunner:
 
     def column_expression(self, table, column, entry, seed, maximum, has_seed, generated=None, ordinal='g.i'):
         name, typ = column['name'], column['type']
+        if name == 'created_at' and table['name'] == 'file' and not table.get('sample_raw_created_at'):
+            self.valid_file_created_at(column, '"created_at"')
+            return self.file_created_at_expression(table, column, entry, seed, has_seed, ordinal)
         if name in table.get('sample_scope', {}):
             return literal(table['sample_scope'][name]) + '::' + column['sql_type']
         # Stable namespace prevents generated IDs in two destinations sharing a UUID/label sequence.
@@ -717,6 +793,7 @@ class SampleRunner:
         if model_issues:
             raise RunnerError('SAMPLE_SOURCE_MODEL_MISMATCH')
         catalog = {table_key(t): t for t in metadata}
+        file_timestamp_checks = self.check_file_created_at(database, dataset['plan'], catalog)
         for entry in dataset['plan']['tables']:
             if catalog[table_key(entry)]['count'] != entry['target']:
                 raise RunnerError('SAMPLE_ROW_COUNT_MISMATCH')
@@ -741,6 +818,7 @@ class SampleRunner:
                 if self.sql(database, self.reference_query(table, fk)) == 't':
                     raise SampleReferenceError(table, fk)
         return {'row_counts': {table_key(t): t['count'] for t in metadata}, 'foreign_keys_valid': True,
+                'file_created_at_checks': file_timestamp_checks,
                 'sampling_references_checked': sum(bool(fk.get('sample_evidence')) for t in metadata for fk in t['fks']),
                 'business_validation': 'Application smoke test required when activating the dataset.'}
 
@@ -910,7 +988,13 @@ class SampleRunner:
                     raise baseline_errors[0]
                 catalog = {table_key(t): t for t in generation_metadata}
                 entries = {table_key(t): t for t in plan['tables']}
+                timestamp_repairs = []
                 for key, entry in entries.items():
+                    for repaired in self.fill_missing_file_created_at(database, catalog[key], entry):
+                        timestamp_repairs.append(repaired)
+                        log('file_created_at', key + ': repaired ' + str(repaired['repaired_rows'])
+                            + ' missing/invalid timestamps in destination ' + json.dumps(repaired['where'], sort_keys=True)
+                            + '; valid source timestamps retained.')
                     if catalog[key].get('source_model_filename_fallback') and catalog[key]['count']:
                         log('file_names', key + ': filling missing paths with sample filenames in staging DB; existing paths are retained.')
                         self.fill_missing_file_names(database, catalog[key])
@@ -919,10 +1003,12 @@ class SampleRunner:
                     self.generate_table(database, catalog[key], entries[key], catalog, plan['seed'], lambda msg: log('generate', msg))
                 log('indexes', 'Checking and adding requested indexes on staging DB.')
                 self.add_indexes(database, plan, catalog)
+                self.check_file_created_at(database, plan, catalog)
                 self.sql(database, 'ANALYZE')
                 metadata = self.inspect(database)
                 dataset = {'id': directory.name, 'database': database, 'source': source, 'plan': plan,
-                           'built_schema': self.schema_hash(metadata), 'status': 'BUILT', 'created_at': stamp(), 'baseline_cleanup': cleanup}
+                           'built_schema': self.schema_hash(metadata), 'status': 'BUILT', 'created_at': stamp(), 'baseline_cleanup': cleanup,
+                           'file_created_at_repairs': timestamp_repairs}
                 save_json(directory / 'dataset.json', dataset)
                 state['result'] = {'dataset_id': directory.name, 'database': database, 'status': 'BUILT'}
             elif action in ('validate', 'activate', 'publish'):
@@ -960,6 +1046,9 @@ class SampleRunner:
                      'SAMPLE_BASELINE_CLEANUP_BLOCKED': ' Baseline orphan cleanup is blocked by table dependencies or unsupported table features. Reconcile the source baseline before retrying.',
                      'SAMPLE_DUPLICATE_REPOSITORY_IN_BRANCH': ' A repository is registered more than once in the same project/branch. Rebuild from a corrected baseline; rows were not deduplicated automatically.',
                      'SAMPLE_FILE_PATH_REQUIRED': ' File repository_path is missing. Run a fresh Preview and Build to fill sample filenames, or supply paths for explicitly protected file rows. Repository files are not created by sampling.',
+                     'SAMPLE_FILE_CREATED_AT_REQUIRED': ' file.created_at is missing or outside the client date range in the selected destination. Build a new sample with explicit project/branch mappings to repair missing timestamps before Validate/Activate.',
+                     'SAMPLE_FILE_CREATED_AT_UNSUPPORTED': ' file.created_at must be a writable date/timestamp column; reconcile this baseline schema.',
+                     'SAMPLE_FILE_CREATED_AT_SCOPE_REQUIRED': ' Choose explicit existing project/branch destinations before repairing file.created_at.',
                      'SAMPLE_SOURCE_MODEL_MISMATCH': ' The selected DB no longer matches the sampling model. Run a new Preview and reconcile the schema.',
                      'SAMPLE_SAMPLING_REFERENCE_INVALID': ' A source-model sampling reference has no matching parent. Inspect the baseline and the model policy.'}
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,

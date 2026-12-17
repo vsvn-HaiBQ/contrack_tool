@@ -1,5 +1,7 @@
 # Data samples after Switch Version
 
+File sample timestamps now preserve valid source `file.created_at`, repair missing values only in mapped clone destinations and gate Build/Validate/Activate on client-compatible dates. See [Vietnamese repair and verification steps](contrack-file-created-at-vi.md).
+
 Project/branch ZIP measurements now use explicit mappings to existing baseline destinations, scoped parent/seed selection and per-scope validation. Whole-database counts remain reference information for these inputs. See [Vietnamese scoped ZIP workflow and assessment](contrack-scoped-zip-samples-vi.md).
 
 Approved cleanup for project-scoped rows with missing projects runs only on the new sample clone, retaining the source DB and dump. Physical children are processed before parents; protected/external dependencies remain blockers. Preview shows exclusions and valid replacement targets. See [baseline cleanup and optional lookup semantics](contrack-baseline-cleanup-vi.md).

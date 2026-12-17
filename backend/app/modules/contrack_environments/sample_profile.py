@@ -7,6 +7,7 @@ import io
 import json
 import math
 import re
+from datetime import datetime
 
 SAMPLE_PROTOCOL = 6
 
@@ -172,6 +173,18 @@ def validate_profile(value):
             if len(canonical(rule)) > 32_000 or any(isinstance(v, float) and not math.isfinite(v) for v in rule.values()):
                 raise ProfileError("Invalid rule value.")
             clean_columns[column] = rule
+            if name == 'file' and column == 'created_at':
+                values = [rule.get('value')] if kind == 'constant' else rule.get('values', []) if kind == 'choice' else []
+                try:
+                    if not values:
+                        raise ValueError()
+                    for value in values:
+                        if not isinstance(value, str) or not re.fullmatch(
+                                r'\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)?', value):
+                            raise ValueError()
+                        datetime.fromisoformat(value.replace('Z', '+00:00'))
+                except ValueError as exc:
+                    raise ProfileError('file.created_at requires a non-null ISO date/timestamp constant or choice; source timestamps take priority.') from exc
         indexes = table.get("indexes", [])
         if not isinstance(indexes, list) or len(indexes) > 100:
             raise ProfileError("indexes must contain at most 100 definitions.")
@@ -538,6 +551,12 @@ def make_plan(profile, metadata, scale, seed, max_rows=50_000_000, scope_data=No
             item.update(source_existing=table['source_existing'], baseline_excluded=table['baseline_excluded'])
         tables.append(item)
         columns = {c["name"]: c for c in table["columns"]}
+        if entry['name'] == 'file' and 'created_at' in columns:
+            created = columns['created_at']
+            if created['type'] not in TEMPORAL_TYPES or created.get('generated'):
+                issues.append(key + '.created_at: sampling requires a writable date/timestamp column for client compatibility.')
+            else:
+                warnings.append(key + '.created_at: preserve valid source timestamps; missing values in mapped destinations are filled only in the sample clone. New rows always receive a client-compatible timestamp.')
         if target < table["count"]:
             issues.append(key + ": target is below existing rows; rebuild from a clean baseline or mark this table protected.")
         if set(entry["columns"]) - set(columns):
