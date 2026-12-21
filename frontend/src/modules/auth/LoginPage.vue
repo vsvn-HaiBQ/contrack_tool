@@ -3,7 +3,7 @@ import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import LoginView from "./LoginView.vue";
 import { authApi } from "./api";
-import { bootstrapSession, hasRequiredRedmineKeys } from "../../shared/session";
+import { bootstrapSession } from "../../shared/session";
 import { showToast } from "../../shared/toast";
 
 const router = useRouter();
@@ -12,17 +12,13 @@ const form = reactive({ username: "", password: "" });
 const setupMode = ref(false);
 const setupForm = reactive({ username: "", password: "", confirmPassword: "" });
 
-function authenticatedHomeRouteName() {
-  return hasRequiredRedmineKeys() ? "detail" : "settings";
-}
-
 async function login() {
   try {
     loading.value = true;
     await authApi.login(form);
     await bootstrapSession();
     showToast("Logged in", "success");
-    await router.replace({ name: authenticatedHomeRouteName() });
+    await router.replace({ name: "home" });
   } catch (error) {
     showToast((error as Error).message, "error");
   } finally {
@@ -44,7 +40,7 @@ async function setupAdmin() {
     await authApi.setup({ username: setupForm.username.trim(), password: setupForm.password });
     await bootstrapSession();
     showToast("Initial admin created", "success");
-    await router.replace({ name: authenticatedHomeRouteName() });
+    await router.replace({ name: "home" });
   } catch (error) {
     showToast((error as Error).message, "error");
   } finally {

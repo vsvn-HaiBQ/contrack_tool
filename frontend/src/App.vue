@@ -1,26 +1,19 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { RouterView, useRouter } from "vue-router";
-import { bootstrapSession, hasRequiredRedmineKeys, sessionState } from "./shared/session";
+import { bootstrapSession } from "./shared/session";
 import { showToast, toastState } from "./shared/toast";
 import LoadingCircle from "./shared/LoadingCircle.vue";
 
 const router = useRouter();
 const bootstrapping = ref(true);
 
-function authenticatedHomeRouteName() {
-  return hasRequiredRedmineKeys() ? "detail" : "settings";
-}
-
 onMounted(async () => {
   try {
     await bootstrapSession();
-    if (sessionState.me && router.currentRoute.value.name === "login") {
-      await router.replace({ name: authenticatedHomeRouteName() });
-    }
-    if (!sessionState.me && router.currentRoute.value.name !== "login") {
-      await router.replace({ name: "login" });
-    }
+    await router.isReady();
+    const { path, query, hash } = router.currentRoute.value;
+    await router.replace({ path, query, hash, force: true });
   } catch (error) {
     showToast((error as Error).message, "error");
     await router.replace({ name: "login" });

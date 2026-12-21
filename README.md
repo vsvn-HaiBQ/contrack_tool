@@ -19,6 +19,17 @@ Operational web app for JP/VN ticket flow, logtime, and pull request management.
 - Logtime grid
 - Pull request creation flow; Verify PR shows an existing PR for the same source/base branches in PR Result, preferring open PRs over the latest closed/merged PR
 
+## Workspace navigation
+
+- **Work:** Ticket Detail, Sync Ticket, Logtime, Notes
+- **Development:** Create PR, Fix EOL, Build Source
+- **Documents:** Confluence Preview, Translate Docs
+- **Operations:** ConTrack, Audit Logs
+
+The header keeps the version selector and account controls separate from the tools. On smaller screens, open **Menu** to see the available groups.
+
+Administrators can grant tool access per role in **Settings → Admin Settings**. The menu and route guard use the same permission keys; empty groups are hidden. Tools that require Redmine keys or the local Node server only appear when those prerequisites are met.
+
 ## Module architecture
 
 Backend:
@@ -50,7 +61,7 @@ docker compose up --build
 
 The backend image builds the frontend and local-server release artifacts inside Docker, then copies them into the Python runtime image. A clean Linux server does not need a pre-existing `build_output` directory before running Docker Compose.
 
-The **ConTrack** page imports a customer environment ZIP produced by a separate collection tool. Select a WAR and database baseline, import the ZIP, switch versions, then preview, build, validate and activate a sample database. Server/Database/Repository collection is outside this tool's workflow. See [customer ZIP and sample database workflow](docs/contrack-customer-zip-samples-vi.md).
+The **Operations → ConTrack** page imports a customer environment ZIP produced by a separate collection tool. Select a WAR and database baseline, import the ZIP, switch versions, then preview, build, validate and activate a sample database. Server/Database/Repository collection is outside this tool's workflow. See [customer ZIP and sample database workflow](docs/contrack-customer-zip-samples-vi.md).
 
 For the Linux version-deployment actions, enable deployment once with `deploy/contrack-environments/start-version-switch.sh`. It saves the selected paths and Compose override in the project's git-ignored `.env`, so normal Compose rebuilds retain configuration and history mounts. See [persistent switch deployment](docs/contrack-version-switch.md#giữ-cấu-hình-qua-các-lần-cập-nhật-code). Explicit `-f`/`--env-file` or exported Compose variables can override that selection.
 
@@ -119,7 +130,7 @@ Node endpoints:
 - `GET /document-translation/jobs/{job_id}`
 - `POST /document-translation/jobs/{job_id}/cancel`
 
-Frontend route: `/document-translation` (`Translate Docs` tab). The UI translates all visible sheets in `.xlsx` files; there is no sheet selection flow.
+Frontend route: `/document-translation` (**Documents → Translate Docs**). The UI translates all visible sheets in `.xlsx` files; there is no sheet selection flow.
 
 Codex CLI must be installed and logged in on the machine running Node. FileHandler defaults to `http://<current-web-host>:5001` in the web UI; override this with `window.CONTRACK_CONFIG.fileHandlerBase` in `config.js`, then `VITE_FILEHANDLER_BASE` at build time. For direct Node requests without a URL, `CONTRACK_FILEHANDLER_BASE_URL` takes precedence over `http://127.0.0.1:5001`. OpenXML keeps port 5000 and its existing `openXmlBase`, `VITE_OPENXML_BASE`, and `CONTRACK_OPENXML_BASE_URL` settings.
 

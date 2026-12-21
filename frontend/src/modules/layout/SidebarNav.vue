@@ -1,124 +1,235 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { RouterLink, useRoute } from "vue-router";
 import type { User, Version } from "../../shared/types";
+import type { MenuGroup } from "./navigation";
 
 const props = defineProps<{
   me: User;
-  tabs: Array<{ key: string; label: string }>;
-  currentTab: string;
-  userMenuOpen: boolean;
+  groups: MenuGroup[];
   nodeServerWarning?: string | null;
   nodeServerUpdate?: { currentVersion?: string | null; latestVersion: string; installing: boolean } | null;
   nodeServerDownload?: { latestVersion: string; downloading: boolean } | null;
-  versions?: Version[];
-  pinnedVersionId?: number | null;
+  versions: Version[];
+  pinnedVersionId: number | null;
 }>();
 
 const emit = defineEmits<{
-  select: [value: string];
-  toggleUserMenu: [];
-  closeUserMenu: [];
-  settings: [];
   logout: [];
   installNodeUpdate: [];
   downloadNodeServer: [];
-  pinVersion: [versionId: number | null];
+  pinVersion: [versionId: number];
 }>();
 
-const userMenuRef = ref<HTMLElement | null>(null);
+const route = useRoute();
+const navRef = ref<HTMLElement | null>(null);
+const mobileTrigger = ref<HTMLButtonElement | null>(null);
+const accountRef = ref<HTMLElement | null>(null);
+const accountTrigger = ref<HTMLButtonElement | null>(null);
+const mobileMenuOpen = ref(false);
+const openGroup = ref<string | null>(null);
+const accountOpen = ref(false);
 
-function isActiveTab(currentTab: string, tabKey: string) {
-  return currentTab === tabKey || currentTab.startsWith(`${tabKey}/`);
-}
+const activeGroup = computed(() => props.groups.find((group) => group.items.some((item) => item.routeName === route.name)));
+const activeLabel = computed(() =>
+  activeGroup.value?.items.find((item) => item.routeName === route.name)?.label ??
+  (route.name === "settings" ? "Settings" : "Workspace")
+);
 
-function closeUserMenuOnClickOutside(event: PointerEvent) {
-  if (!props.userMenuOpen || !userMenuRef.value) return;
-  const target = event.target;
-  if (target instanceof Node && !userMenuRef.value.contains(target)) {
-    emit("closeUserMenu");
+function closeNavigation(restoreFocus = false) {
+  if (restoreFocus) {
+    const trigger = openGroup.value
+      ? navRef.value?.querySelector<HTMLButtonElement>(`#nav-trigger-${openGroup.value}`)
+      : mobileTrigger.value;
+    trigger?.focus();
+    if (trigger !== document.activeElement) mobileTrigger.value?.focus();
   }
+  openGroup.value = null;
+  mobileMenuOpen.value = false;
 }
 
-onMounted(() => {
-  document.addEventListener("pointerdown", closeUserMenuOnClickOutside);
+function closeAccount(restoreFocus = false) {
+  if (restoreFocus) accountTrigger.value?.focus();
+  accountOpen.value = false;
+}
+
+function closeOnOutsidePointer(event: PointerEvent) {
+  if (!(event.target instanceof Node)) return;
+  if (!navRef.value?.contains(event.target)) closeNavigation();
+  if (!accountRef.value?.contains(event.target)) closeAccount();
+}
+
+function focusLeft(event: FocusEvent) {
+  return event.currentTarget instanceof HTMLElement &&
+    !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget));
+}
+
+function closeOnEscape(event: KeyboardEvent) {
+  if (openGroup.value || mobileMenuOpen.value) {
+    closeNavigation(true);
+  } else if (accountOpen.value) {
+    closeAccount(true);
+  } else {
+    return;
+  }
+  event.stopPropagation();
+}
+
+watch(() => route.fullPath, () => {
+  closeNavigation();
+  closeAccount();
 });
 
-onBeforeUnmount(() => {
-  document.removeEventListener("pointerdown", closeUserMenuOnClickOutside);
+watch(() => props.groups, (groups) => {
+  if (openGroup.value && !groups.some((group) => group.id === openGroup.value)) {
+    openGroup.value = null;
+  }
 });
+
+onMounted(() => document.addEventListener("pointerdown", closeOnOutsidePointer));
+onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOnOutsidePointer));
 </script>
 
 <template>
-  <header class="sticky top-0 z-20 border-b border-neutral-200 bg-white/95 backdrop-blur">
-    <div class="mx-auto grid w-full max-w-none gap-2 px-4 py-2 sm:px-6">
-      <div class="flex items-center justify-between gap-3">
-        <button
-          class="shrink-0 rounded-lg px-2 py-1 text-lg font-semibold text-[#171A20] transition hover:bg-neutral-100"
-          @click="emit('select', '/tickets/detail')"
-        >
-          ConTrack
-        </button>
-        <div class="flex min-w-0 flex-1 items-center justify-end gap-3">
-          <div v-if="(versions ?? []).length" class="flex items-center gap-2">
-            <label class="whitespace-nowrap text-xs font-medium text-[#5C5E62]">Version</label>
-            <select
-              class="rounded-lg border border-neutral-200 bg-white px-2 py-1.5 text-sm text-[#171A20] outline-none transition focus:border-[#3E6AE1]"
-              :value="pinnedVersionId ?? (versions && versions[0] ? versions[0].id : '')"
-              @change="emit('pinVersion', Number(($event.target as HTMLSelectElement).value))"
-            >
-              <option v-for="version in versions" :key="version.id" :value="version.id">{{ version.name }}</option>
-            </select>
-          </div>
-          <div ref="userMenuRef" class="relative shrink-0">
-            <button class="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-left" @click="emit('toggleUserMenu')">
-              <p class="text-sm font-medium text-[#171A20]">{{ me.username }}</p>
-            </button>
-            <div v-if="userMenuOpen" class="absolute right-0 z-30 mt-2 w-40 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg">
-              <button class="block w-full px-4 py-2 text-left text-sm text-[#171A20] transition hover:bg-neutral-50" @click="emit('settings')">Settings</button>
-              <button class="block w-full px-4 py-2 text-left text-sm text-[#171A20] transition hover:bg-neutral-50" @click="emit('logout')">Logout</button>
+  <header class="sticky top-0 z-20 border-b border-slate-200 bg-white shadow-sm" @keydown.esc="closeOnEscape">
+    <div class="mx-auto flex min-h-16 w-full max-w-7xl items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
+      <RouterLink :to="{ name: 'home' }" class="flex shrink-0 items-center gap-2 rounded-md text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-600">
+        <span class="grid size-8 place-items-center rounded-lg bg-indigo-600 text-white shadow-sm sm:size-9" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="size-5">
+            <path d="M5 6h14M5 12h8M5 18h6m4-1 2 2 4-5" />
+          </svg>
+        </span>
+        <span class="text-base font-semibold tracking-tight sm:text-lg">ConTrack</span>
+      </RouterLink>
+
+      <div class="flex min-w-0 items-center justify-end gap-2 sm:gap-3">
+        <div v-if="versions.length" class="flex min-w-0 items-center gap-2">
+          <label for="workspace-version" class="sr-only text-xs font-medium text-slate-600 sm:not-sr-only">Version</label>
+          <select
+            id="workspace-version"
+            class="min-w-0 max-w-24 truncate rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-indigo-600 sm:max-w-56"
+            :value="pinnedVersionId ?? versions[0]?.id"
+            @change="emit('pinVersion', Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="version in versions" :key="version.id" :value="version.id">{{ version.name }}</option>
+          </select>
+        </div>
+        <div ref="accountRef" class="relative shrink-0" @focusout="focusLeft($event) && closeAccount()">
+          <button
+            ref="accountTrigger"
+            type="button"
+            class="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-1.5 text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-indigo-600 sm:pr-2.5"
+            :aria-label="`Account: ${me.username}`"
+            :aria-expanded="accountOpen"
+            aria-controls="workspace-account"
+            @click="accountOpen = !accountOpen; closeNavigation()"
+          >
+            <span class="grid size-7 shrink-0 place-items-center rounded-md bg-indigo-50 text-xs font-bold text-indigo-700" aria-hidden="true">{{ me.username.slice(0, 1).toUpperCase() }}</span>
+            <span class="hidden max-w-32 truncate text-sm font-medium sm:block">{{ me.username }}</span>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" class="size-4 text-slate-500" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
+          </button>
+          <div v-show="accountOpen" id="workspace-account" class="absolute right-0 top-full z-30 mt-2 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+            <div class="mb-1 border-b border-slate-100 px-3 py-2">
+              <p class="truncate text-sm font-semibold text-slate-900">{{ me.username }}</p>
+              <p class="truncate text-xs text-slate-500">{{ me.role }}</p>
             </div>
+            <RouterLink :to="{ name: 'settings' }" class="block rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-600" @click="closeAccount(true)">
+              Settings
+            </RouterLink>
+            <button type="button" class="block w-full rounded-md px-3 py-2 text-left text-sm font-medium text-red-700 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-indigo-600" @click="closeAccount(true); emit('logout')">
+              Logout
+            </button>
           </div>
         </div>
       </div>
-      <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <nav aria-label="Main navigation" class="flex min-w-0 basis-full flex-wrap gap-2 pb-1">
-          <button
-            v-for="tab in tabs"
-            :key="tab.key"
-            class="shrink-0 rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-200"
-            :class="isActiveTab(currentTab, tab.key) ? 'bg-[#3E6AE1] text-white' : 'bg-neutral-100 text-[#393C41] hover:bg-neutral-200'"
-            @click="emit('select', tab.key)"
-          >
-            {{ tab.label }}
-          </button>
-        </nav>
-        <div v-if="nodeServerWarning" class="shrink-0 whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
-          {{ nodeServerWarning }}
-        </div>
-        <div v-if="nodeServerDownload" class="flex shrink-0 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900">
-          <span class="whitespace-nowrap">Local server {{ nodeServerDownload.latestVersion }}</span>
-          <button
-            type="button"
-            class="rounded bg-amber-700 px-2 py-1 text-white transition hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60"
-            :disabled="nodeServerDownload.downloading"
-            @click="emit('downloadNodeServer')"
-          >
-            {{ nodeServerDownload.downloading ? "Preparing" : "Download" }}
-          </button>
-        </div>
-        <div v-if="nodeServerUpdate" class="flex shrink-0 items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-900">
-          <span class="whitespace-nowrap">
-            Node {{ nodeServerUpdate.currentVersion || "unknown" }} -> {{ nodeServerUpdate.latestVersion }}
-          </span>
-          <button
-            type="button"
-            class="rounded bg-sky-700 px-2 py-1 text-white transition hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60"
-            :disabled="nodeServerUpdate.installing"
-            @click="emit('installNodeUpdate')"
-          >
-            {{ nodeServerUpdate.installing ? "Updating" : "Update" }}
-          </button>
-        </div>
+    </div>
+
+    <div class="border-t border-slate-100 bg-slate-50">
+      <nav ref="navRef" aria-label="Main navigation" class="relative mx-auto grid min-h-12 max-w-7xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 px-4 sm:px-6 md:flex lg:px-8" @focusout="focusLeft($event) && closeNavigation()">
+        <button
+          ref="mobileTrigger"
+          type="button"
+          class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-slate-700 hover:bg-white focus-visible:outline-2 focus-visible:outline-indigo-600 md:hidden"
+          :aria-expanded="mobileMenuOpen"
+          aria-controls="workspace-navigation"
+          @click="mobileMenuOpen = !mobileMenuOpen; openGroup = null; closeAccount()"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="size-4" aria-hidden="true">
+            <path :d="mobileMenuOpen ? 'm6 6 12 12M18 6 6 18' : 'M4 6h16M4 12h16M4 18h16'" />
+          </svg>
+          Menu
+        </button>
+
+        <ul
+          id="workspace-navigation"
+          class="col-span-2 row-start-2 max-h-[55dvh] gap-3 overflow-y-auto py-3 md:flex md:max-h-none md:items-center md:gap-1 md:overflow-visible md:py-1"
+          :class="mobileMenuOpen ? 'grid' : 'hidden'"
+        >
+          <li v-for="group in groups" :key="group.id" class="relative min-w-0">
+            <div class="flex items-center gap-2 px-2 py-1 text-xs font-semibold tracking-wide text-slate-600 uppercase md:hidden">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path :d="group.icon" /></svg>
+              {{ group.label }}
+            </div>
+            <button
+              :id="`nav-trigger-${group.id}`"
+              type="button"
+              class="hidden items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-600 md:flex"
+              :class="activeGroup?.id === group.id || openGroup === group.id ? 'bg-indigo-100 text-indigo-800' : 'text-slate-600 hover:bg-white hover:text-slate-900'"
+              :aria-expanded="openGroup === group.id"
+              :aria-controls="`nav-panel-${group.id}`"
+              @click="openGroup = openGroup === group.id ? null : group.id; closeAccount()"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="size-4 shrink-0" aria-hidden="true"><path :d="group.icon" /></svg>
+              {{ group.label }}
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-180': openGroup === group.id }" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
+            </button>
+            <ul
+              :id="`nav-panel-${group.id}`"
+              :aria-label="group.label"
+              class="space-y-0.5 rounded-xl border border-slate-200 bg-white p-1.5 md:absolute md:left-0 md:top-full md:mt-1 md:w-56 md:shadow-lg"
+              :class="openGroup === group.id ? 'md:block' : 'md:hidden'"
+            >
+              <li v-for="item in group.items" :key="item.routeName">
+                <RouterLink :to="{ name: item.routeName }" custom v-slot="{ href, navigate }">
+                  <a
+                    :href="href"
+                    :aria-current="route.name === item.routeName ? 'page' : undefined"
+                    class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-indigo-600"
+                    :class="route.name === item.routeName ? 'bg-indigo-50 font-semibold text-indigo-800' : 'font-medium text-slate-700 hover:bg-slate-100'"
+                    @click="navigate($event); closeNavigation(true)"
+                  >
+                    <span class="size-1.5 shrink-0 rounded-full" :class="route.name === item.routeName ? 'bg-indigo-600' : 'bg-slate-300'" aria-hidden="true"></span>
+                    {{ item.label }}
+                  </a>
+                </RouterLink>
+              </li>
+            </ul>
+          </li>
+          <li v-if="!groups.length" class="px-2 text-sm text-slate-600">No tools available. Check Settings or ask your administrator.</li>
+        </ul>
+
+        <p class="col-start-2 row-start-1 ml-auto min-w-0 truncate text-right text-xs font-medium text-slate-600" :title="activeLabel">
+          <span v-if="activeGroup" class="hidden lg:inline">{{ activeGroup.label }} <span class="mx-1 text-slate-400" aria-hidden="true">/</span></span>
+          <span class="text-slate-800">{{ activeLabel }}</span>
+        </p>
+      </nav>
+    </div>
+
+    <div v-if="nodeServerWarning || nodeServerDownload || nodeServerUpdate" class="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-2 sm:px-6 lg:px-8">
+      <p v-if="nodeServerWarning" role="status" class="min-w-0 rounded-md bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 [overflow-wrap:anywhere]">
+        {{ nodeServerWarning }}
+      </p>
+      <div v-if="nodeServerDownload" class="flex items-center gap-2 rounded-md bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900">
+        <span>Local server {{ nodeServerDownload.latestVersion }}</span>
+        <button type="button" class="rounded bg-amber-700 px-2 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60" :disabled="nodeServerDownload.downloading" @click="emit('downloadNodeServer')">
+          {{ nodeServerDownload.downloading ? "Preparing" : "Download" }}
+        </button>
+      </div>
+      <div v-if="nodeServerUpdate" class="flex items-center gap-2 rounded-md bg-sky-50 px-3 py-1 text-xs font-medium text-sky-900">
+        <span>Node {{ nodeServerUpdate.currentVersion || "unknown" }} &rarr; {{ nodeServerUpdate.latestVersion }}</span>
+        <button type="button" class="rounded bg-sky-700 px-2 py-1 text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60" :disabled="nodeServerUpdate.installing" @click="emit('installNodeUpdate')">
+          {{ nodeServerUpdate.installing ? "Updating" : "Update" }}
+        </button>
       </div>
     </div>
   </header>

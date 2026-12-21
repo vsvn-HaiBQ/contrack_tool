@@ -8,9 +8,9 @@ import { localServerApi, localServerBase } from "../../shared/localServer";
 import { absoluteBackendUrl, localServerReleaseApi } from "../../shared/localServerRelease";
 import { showToast } from "../../shared/toast";
 import type { LocalServerReleaseManifest } from "../../shared/types";
+import { getMenuItem, homeRouteName, visibleMenuGroups } from "./navigation";
 
 const router = useRouter();
-const userMenuOpen = ref(false);
 const nodeServerOnline = ref(false);
 const nodeServerChecked = ref(false);
 const nodeServerVersion = ref<string | null>(null);
@@ -22,32 +22,8 @@ const downloadingNodeServer = ref(false);
 let nodeHealthTimer: number | null = null;
 let lastReleaseCheckAt = 0;
 
-const tabs = [
-  { key: "/tickets/detail", label: "Ticket Detail", permission: "ticket_detail" },
-  { key: "/tickets/sync", label: "Sync Ticket", permission: "ticket_sync" },
-  { key: "/pull-requests", label: "Create PR", permission: "pull_requests" },
-  { key: "/git-eol", label: "Fix EOL", requiresNode: true, permission: "git_eol" },
-  { key: "/build-source", label: "Build Source", requiresNode: true, permission: "build_source" },
-  { key: "/confluence-preview", label: "Confluence Preview", permission: "confluence_preview" },
-  { key: "/document-translation", label: "Translate Docs", requiresNode: true, permission: "document_translation" },
-  { key: "/logtime", label: "Logtime", permission: "logtime" },
-  { key: "/notes", label: "Notes", permission: "notes" },
-  { key: "/audit", label: "Audit Logs", permission: "audit" },
-  { key: "/contrack-environments", label: "ConTrack", permission: "contrack_environments" },
-];
-
-const nodeOnlyRoutes = new Set(["/git-eol", "/build-source", "/document-translation"]);
-function hasPermission(permission?: string) {
-  if (!permission || sessionState.me?.role === "admin") return true;
-  return sessionState.me?.permissions?.includes(permission) ?? false;
-}
-
-const visibleTabs = computed(() =>
-  tabs.filter(
-    (tab) =>
-      (!tab.requiresNode || nodeServerOnline.value) &&
-      hasPermission(tab.permission)
-  )
+const navigationGroups = computed(() =>
+  visibleMenuGroups(sessionState.me, hasRequiredRedmineKeys(), nodeServerOnline.value)
 );
 const nodeServerWarning = computed(() => {
   if (nodeServerChecked.value && !nodeServerOnline.value) {
@@ -76,10 +52,6 @@ const nodeServerDownload = computed(() =>
     : null
 );
 
-function fallbackRoute() {
-  return hasRequiredRedmineKeys() ? { name: "detail" } : { name: "settings" };
-}
-
 async function refreshNodeServerStatus() {
   try {
     const health = await localServerApi.health();
@@ -96,8 +68,8 @@ async function refreshNodeServerStatus() {
 
   await refreshLocalServerRelease();
 
-  if (!nodeServerOnline.value && nodeOnlyRoutes.has(router.currentRoute.value.path)) {
-    await router.replace(fallbackRoute());
+  if (!nodeServerOnline.value && getMenuItem(router.currentRoute.value.name)?.requiresNode) {
+    await router.replace({ name: homeRouteName(sessionState.me, hasRequiredRedmineKeys(), false) });
   }
 }
 
@@ -170,11 +142,6 @@ async function logout() {
   await router.replace({ name: "login" });
 }
 
-function goSettings() {
-  userMenuOpen.value = false;
-  router.push({ name: "settings" });
-}
-
 async function handlePinVersion(versionId: number | null) {
   try {
     await pinVersion(versionId);
@@ -199,18 +166,12 @@ onBeforeUnmount(() => {
   <div v-if="sessionState.me" class="min-h-screen bg-neutral-50">
     <SidebarNav
       :me="sessionState.me"
-      :tabs="visibleTabs"
-      :current-tab="$route.path"
-      :user-menu-open="userMenuOpen"
+      :groups="navigationGroups"
       :node-server-warning="nodeServerWarning"
       :node-server-update="nodeServerUpdate"
       :node-server-download="nodeServerDownload"
       :versions="sessionState.versions"
       :pinned-version-id="sessionState.pinnedVersionId"
-      @select="$router.push($event)"
-      @toggle-user-menu="userMenuOpen = !userMenuOpen"
-      @close-user-menu="userMenuOpen = false"
-      @settings="goSettings"
       @logout="logout"
       @install-node-update="installNodeUpdate"
       @download-node-server="downloadNodeServerPackage"

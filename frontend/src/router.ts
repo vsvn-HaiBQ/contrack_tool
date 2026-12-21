@@ -14,27 +14,7 @@ import NotesPage from "./modules/notes/NotesPage.vue";
 import AuditPage from "./modules/audit/AuditPage.vue";
 import { hasRequiredRedmineKeys, sessionReady, sessionState } from "./shared/session";
 import { localServerApi } from "./shared/localServer";
-
-const defaultMenuRoutes: Array<[string, string]> = [
-  ["detail", "ticket_detail"],
-  ["sync", "ticket_sync"],
-  ["pull-requests", "pull_requests"],
-  ["confluence-preview", "confluence_preview"],
-  ["logtime", "logtime"],
-  ["notes", "notes"],
-  ["audit", "audit"],
-  ["git-eol", "git_eol"],
-  ["build-source", "build_source"],
-  ["document-translation", "document_translation"],
-];
-
-function defaultRouteName() {
-  if (!sessionState.me) {
-    return "login";
-  }
-  if (!hasRequiredRedmineKeys()) return "settings";
-  return defaultMenuRoutes.find(([, permission]) => hasPermission(permission))?.[0] ?? "settings";
-}
+import { getMenuItem, hasMenuPermission, homeRouteName } from "./modules/layout/navigation";
 
 const router = createRouter({
   history: createWebHistory(),
@@ -46,30 +26,25 @@ const router = createRouter({
       children: [
         {
           path: "",
-          redirect: () => ({ name: defaultRouteName() })
+          name: "home",
+          redirect: () => ({ name: homeRouteName(sessionState.me, hasRequiredRedmineKeys()) })
         },
         { path: "settings", name: "settings", component: SettingsPage },
-        { path: "tickets/sync", name: "sync", component: SyncTicketPage, meta: { permission: "ticket_sync" } },
-        { path: "tickets/detail/:jpIssueId?", name: "detail", component: TicketDetailPage, meta: { permission: "ticket_detail" } },
-        { path: "logtime", name: "logtime", component: LogtimePage, meta: { permission: "logtime" } },
-        { path: "pull-requests", name: "pull-requests", component: PullRequestPage, meta: { permission: "pull_requests" } },
-        { path: "git-eol", name: "git-eol", component: GitEolPage, meta: { keepAlive: true, permission: "git_eol" } },
-        { path: "build-source", name: "build-source", component: BuildSourcePage, meta: { keepAlive: true, permission: "build_source" } },
-        { path: "confluence-preview", name: "confluence-preview", component: ConfluencePreviewPage, meta: { keepAlive: true, permission: "confluence_preview" } },
-        { path: "document-translation", name: "document-translation", component: DocumentTranslationPage, meta: { keepAlive: true, permission: "document_translation" } },
-        { path: "notes", name: "notes", component: NotesPage, meta: { permission: "notes" } },
-        { path: "audit", name: "audit", component: AuditPage, meta: { permission: "audit" } },
-        { path: "contrack-environments", name: "contrack-environments", component: () => import("./modules/contrack_environments/ConTrackEnvironmentsPage.vue"), meta: { permission: "contrack_environments" } },
+        { path: "tickets/sync", name: "sync", component: SyncTicketPage },
+        { path: "tickets/detail/:jpIssueId?", name: "detail", component: TicketDetailPage },
+        { path: "logtime", name: "logtime", component: LogtimePage },
+        { path: "pull-requests", name: "pull-requests", component: PullRequestPage },
+        { path: "git-eol", name: "git-eol", component: GitEolPage, meta: { keepAlive: true } },
+        { path: "build-source", name: "build-source", component: BuildSourcePage, meta: { keepAlive: true } },
+        { path: "confluence-preview", name: "confluence-preview", component: ConfluencePreviewPage, meta: { keepAlive: true } },
+        { path: "document-translation", name: "document-translation", component: DocumentTranslationPage, meta: { keepAlive: true } },
+        { path: "notes", name: "notes", component: NotesPage },
+        { path: "audit", name: "audit", component: AuditPage },
+        { path: "contrack-environments", name: "contrack-environments", component: () => import("./modules/contrack_environments/ConTrackEnvironmentsPage.vue") },
       ]
     }
   ]
 });
-
-const nodeOnlyRouteNames = new Set(["git-eol", "build-source", "document-translation"]);
-function hasPermission(permission: unknown) {
-  if (!permission || sessionState.me?.role === "admin") return true;
-  return sessionState.me?.permissions?.includes(String(permission)) ?? false;
-}
 
 async function isNodeServerAvailable() {
   try {
@@ -84,28 +59,20 @@ router.beforeEach(async (to) => {
   if (!sessionReady.value) {
     return true;
   }
-  const authenticated = Boolean(sessionState.me);
-  if (sessionState.needsSetup && to.name !== "login") {
-    return { name: "login" };
+  const user = sessionState.me;
+  if (!user || sessionState.needsSetup) {
+    return to.name === "login" || { name: "login" };
   }
-  if (!authenticated && to.name !== "login") {
-    return { name: "login" };
+  const hasRedmineKeys = hasRequiredRedmineKeys();
+  const item = getMenuItem(to.name);
+  if (to.name === "login" || (item && !hasMenuPermission(user, item))) {
+    return { name: homeRouteName(user, hasRedmineKeys) };
   }
-  if (
-    authenticated &&
-    !hasRequiredRedmineKeys() &&
-    !["settings", "git-eol", "build-source", "confluence-preview", "document-translation", "contrack-environments", "login"].includes(String(to.name))
-  ) {
+  if (!hasRedmineKeys && to.name !== "settings" && !item?.worksWithoutRedmine) {
     return { name: "settings" };
   }
-  if (authenticated && to.name === "login") {
-    return { name: defaultRouteName() };
-  }
-  if (authenticated && !hasPermission(to.meta.permission)) {
-    return { name: defaultRouteName() };
-  }
-  if (authenticated && nodeOnlyRouteNames.has(String(to.name)) && !(await isNodeServerAvailable())) {
-    return { name: defaultRouteName() };
+  if (item?.requiresNode && !(await isNodeServerAvailable())) {
+    return { name: homeRouteName(user, hasRedmineKeys, false) };
   }
   return true;
 });

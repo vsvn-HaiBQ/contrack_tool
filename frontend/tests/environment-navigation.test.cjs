@@ -2,43 +2,93 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
-const { parse, compileScript } = require("@vue/compiler-sfc");
 const ts = require("typescript");
-const vue = require("vue");
+const { computed, reactive } = require("vue");
+const vueRouter = require("vue-router");
 
-function loadShell(me, online) {
-  const filename = path.join(__dirname, "../src/modules/layout/AppShell.vue");
-  const parsed = parse(fs.readFileSync(filename, "utf8"), { filename });
-  assert.deepEqual(parsed.errors, []);
-  const script = compileScript(parsed.descriptor, { id: "navigation-regression" });
-  const code = ts.transpileModule(script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 } }).outputText;
+function loadTypeScript(file, resolve) {
+  const source = fs.readFileSync(path.join(__dirname, "../src", file), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 }
+  });
   const module = { exports: {} };
-  const sessionState = vue.reactive({ me });
-  const mocks = {
-    "vue": { ...vue, onMounted() {}, onBeforeUnmount() {} },
-    "vue-router": { useRouter: () => ({ currentRoute: { value: { path: "/settings" } } }) },
-    "../../shared/session": { sessionState },
-  };
-  new Function("require", "module", "exports", code)(id => mocks[id] ?? {}, module, module.exports);
-  const shell = module.exports.default.setup({}, { expose() {} });
-  shell.nodeServerOnline.value = online;
-  return { shell, sessionState };
+  new Function("require", "module", "exports", outputText)(resolve, module, module.exports);
+  return module.exports;
 }
 
-test("admin sees the environment menu even when the local Node server is offline", () => {
-  const { shell } = loadShell({ role: "admin", permissions: [] }, false);
-  assert.ok(shell.visibleTabs.value.some(tab => tab.key === "/contrack-environments"));
-  assert.ok(!shell.visibleTabs.value.some(tab => tab.key === "/build-source"));
+const navigation = loadTypeScript("modules/layout/navigation.ts");
+
+function createTestRouter(user, { hasRedmineKeys = true, nodeOnline = false, ready = true } = {}) {
+  const sessionReady = { value: ready };
+  const mocks = {
+    "vue-router": { ...vueRouter, createWebHistory: vueRouter.createMemoryHistory },
+    "./shared/session": {
+      hasRequiredRedmineKeys: () => hasRedmineKeys,
+      sessionReady,
+      sessionState: { me: user, needsSetup: false }
+    },
+    "./shared/localServer": { localServerApi: { health: async () => ({ ok: nodeOnline }) } },
+    "./modules/layout/navigation": navigation
+  };
+  const { default: router } = loadTypeScript("router.ts", (id) => {
+    if (id.endsWith(".vue")) return { default: { name: "TestPage" } };
+    assert.ok(Object.hasOwn(mocks, id), `Unexpected import: ${id}`);
+    return mocks[id];
+  });
+  return { router, sessionReady };
+}
+
+function groupRoutes(groups) {
+  return groups.map((group) => [group.id, group.items.map((item) => item.routeName)]);
+}
+
+test("admin gets the environment tool even when local tools are offline", () => {
+  const admin = { role: "admin", permissions: [] };
+  const offline = groupRoutes(navigation.visibleMenuGroups(admin, true, false));
+  assert.deepEqual(offline, [
+    ["work", ["detail", "sync", "logtime", "notes"]],
+    ["development", ["pull-requests"]],
+    ["documents", ["confluence-preview"]],
+    ["operations", ["contrack-environments", "audit"]]
+  ]);
+  const online = navigation.visibleMenuGroups(admin, true, true).flatMap((group) => group.items);
+  assert.ok(online.some((item) => item.routeName === "build-source"));
 });
 
-test("a user granted the environment permission sees its menu without other menu permissions", () => {
-  const { shell } = loadShell({ role: "dev", permissions: ["contrack_environments"] }, false);
-  assert.deepEqual(shell.visibleTabs.value.map(tab => tab.key), ["/contrack-environments"]);
+test("custom roles get only non-empty groups and menu visibility reacts to permission changes", () => {
+  const user = reactive({ role: "release-coordinator", permissions: ["contrack_environments", "build_source"] });
+  const groups = computed(() => groupRoutes(navigation.visibleMenuGroups(user, true, false)));
+  assert.deepEqual(groups.value, [["operations", ["contrack-environments"]]]);
+  user.permissions.splice(0, 1, "ticket_detail");
+  assert.deepEqual(groups.value, [["work", ["detail"]]]);
 });
 
-test("environment navigation still respects role grants and reacts when session permissions change", () => {
-  const { shell, sessionState } = loadShell({ role: "qa", permissions: ["ticket_detail"] }, true);
-  assert.ok(!shell.visibleTabs.value.some(tab => tab.key === "/contrack-environments"));
-  sessionState.me.permissions.push("contrack_environments");
-  assert.ok(shell.visibleTabs.value.some(tab => tab.key === "/contrack-environments"));
+test("without Redmine keys, only tools that work without them are shown or routable", async () => {
+  const user = { role: "qa", permissions: ["ticket_detail", "confluence_preview"] };
+  assert.deepEqual(groupRoutes(navigation.visibleMenuGroups(user, false, false)), [["documents", ["confluence-preview"]]]);
+  const { router } = createTestRouter(user, { hasRedmineKeys: false });
+  await router.push("/tickets/detail/42");
+  assert.equal(router.currentRoute.value.name, "settings");
+  await router.push("/confluence-preview");
+  assert.equal(router.currentRoute.value.name, "confluence-preview");
+});
+
+test("after session bootstrap a denied deep link goes to the first granted tool", async () => {
+  const { router, sessionReady } = createTestRouter(
+    { role: "release-coordinator", permissions: ["contrack_environments"] }, { ready: false }
+  );
+  await router.push("/tickets/detail/42");
+  sessionReady.value = true;
+  await router.replace({ path: router.currentRoute.value.path, force: true });
+  assert.equal(router.currentRoute.value.name, "contrack-environments");
+  await router.push({ name: "home" });
+  assert.equal(router.currentRoute.value.name, "contrack-environments");
+});
+
+test("a local-only role lands on Settings while the local server is down", async () => {
+  const { router } = createTestRouter({ role: "builder", permissions: ["build_source"] });
+  await router.push({ name: "home" });
+  assert.equal(router.currentRoute.value.name, "settings");
+  await router.push("/build-source");
+  assert.equal(router.currentRoute.value.name, "settings");
 });
