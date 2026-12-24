@@ -1,9 +1,13 @@
 import { http } from "../../shared/http";
 
 export type MaskedScope = { project_id: string; branch_uuid: string; project_name?: string; branch_name?: string };
+export type MaskedError = {
+  code: string; message: string; exception_type?: string; os_error?: string; timeout_seconds?: number;
+  restore?: { category: string; private_log: string; table?: string; column?: string; constraint?: string; extension?: string; role?: string };
+};
 export type MaskedJob = {
   run_id: string; environment_id: string; action: string; status: string; step?: string;
-  created_at: string; completed_at?: string; log?: string; error?: { code: string; message: string };
+  created_at: string; completed_at?: string; log?: string; error?: MaskedError;
 };
 export type MaskedPlan = {
   scopes: MaskedScope[]; issues: string[]; warnings: string[];
@@ -19,7 +23,7 @@ export type MaskedEnvironment = {
   inventory?: { scopes: MaskedScope[]; repositories: Array<{ repository: string; repo_name: string }> };
   summary?: { projects: number; branches: number; repositories: number; files: number };
   plan_job_id?: string; plan?: MaskedPlan; last_job_id?: string; job?: MaskedJob;
-  last_error?: { code: string; message: string }; build_started?: boolean;
+  last_error?: MaskedError; build_started?: boolean;
   war?: { id: string; schema: string }; latest_validation?: { status: string; checked_at: string; client_test?: string; parse_jump?: string };
   application_url?: string;
 };

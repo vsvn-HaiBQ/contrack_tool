@@ -366,9 +366,10 @@ class HostRunner:
         except (KeyError, TypeError, ValueError, OSError) as exc:
             raise RunnerError("HOST_CONFIGURATION_INVALID", field=field) from exc
 
-    def command(self, argv, *, source=None, timeout=None, capture=False):
+    def command(self, argv, *, source=None, timeout=None, capture=False, stderr_file=None):
         result = subprocess.run(argv, cwd=self.cwd, stdin=source, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=timeout or self.config.get("command_timeout", 900), check=False)
+                                stderr=stderr_file if stderr_file is not None else subprocess.DEVNULL,
+                                timeout=timeout or self.config.get("command_timeout", 900), check=False)
         if result.returncode:
             raise RunnerError("HOST_COMMAND_FAILED")
         return (result.stdout or b"").decode("utf-8").strip() if capture else None

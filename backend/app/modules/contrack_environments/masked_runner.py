@@ -16,13 +16,13 @@ import subprocess
 
 if __package__:
     from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
-    from .masked_database import ADMIN, APP_USER, MaskedDatabase
+    from .masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
     from .masked_repository import SVNRepositories, digest, make_repository_plan, public_base, scope_key
     from .sample_profile import literal, qi
     from .sample_runner import SampleRunner
 else:
     from host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
-    from masked_database import ADMIN, APP_USER, MaskedDatabase
+    from masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
     from masked_repository import SVNRepositories, digest, make_repository_plan, public_base, scope_key
     from sample_profile import literal, qi
     from sample_runner import SampleRunner
@@ -47,6 +47,22 @@ ERRORS = {
     'MASKED_STORAGE_READ_ONLY': 'A required host filesystem is read-only. Check the managed root and temporary storage mounts.',
     'MASKED_FILE_NOT_FOUND': 'A required host file or executable is missing. Check this job step and the host helper/dependency installation.',
     'MASKED_OUTPUT_ENCODING_INVALID': 'A host command returned non-UTF-8 output. Check the dump encoding and SSH host locale.',
+    'MASKED_DATABASE_RESTORE_FAILED': 'pg_restore or its container failed. The administrator can inspect this job\'s private restore.stderr.log; the staging database remains unactivated.',
+    'MASKED_RESTORE_EXTENSION_MISSING': 'The PostgreSQL image is missing an extension/library required by the dump. Use an image with the required compatible extension installed.',
+    'MASKED_RESTORE_COLLATION_MISSING': 'The dump requires a collation/locale unavailable in this Linux PostgreSQL image. Review source/target collation compatibility.',
+    'MASKED_RESTORE_ROLE_MISSING': 'A database policy or other dump object references a PostgreSQL role absent in the isolated instance. Review role dependencies before restore.',
+    'MASKED_RESTORE_FOREIGN_KEY_INVALID': 'The masked dump contains rows that violate a foreign key. Correct the masking so parent/child keys remain consistent; constraints were not disabled.',
+    'MASKED_RESTORE_DUPLICATE_KEY': 'The masked dump contains duplicate values for a primary/unique key. Correct the masking or export; rows were not silently dropped.',
+    'MASKED_RESTORE_NOT_NULL_INVALID': 'The masked dump contains NULL in a required column. Correct the masking/export for this schema.',
+    'MASKED_RESTORE_CHECK_INVALID': 'A masked value violates a database CHECK constraint. Correct the source data or masking rules.',
+    'MASKED_RESTORE_VALUE_INVALID': 'A masked value cannot be converted to the required PostgreSQL type/enum. Inspect the private restore diagnostic.',
+    'MASKED_RESTORE_VERSION_INCOMPATIBLE': 'The dump contains settings or archive features unsupported by the target PostgreSQL/pg_restore version.',
+    'MASKED_RESTORE_SCHEMA_MISSING': 'The dump refers to a missing table/schema. Verify that the export includes its required schema and dependencies.',
+    'MASKED_RESTORE_OBJECT_EXISTS': 'A schema object already exists in the fresh database. Inspect the dump creation options and target template before retrying.',
+    'MASKED_RESTORE_PERMISSION_DENIED': 'PostgreSQL rejected an operation for insufficient privileges. Inspect the private restore diagnostic and the required object permissions.',
+    'MASKED_RESTORE_ARCHIVE_DAMAGED': 'pg_restore could not read/decompress the archive completely. Verify file size/checksum and export/copy it again if damaged.',
+    'MASKED_RESTORE_CONNECTION_LOST': 'The connection to the isolated PostgreSQL instance was lost during restore. Inspect its container status, memory limits and PostgreSQL logs.',
+    'MASKED_RESTORE_STORAGE_FULL': 'PostgreSQL ran out of disk space/quota during restore. Check Docker volume and temporary/shared-memory storage.',
     'MASKED_FULL_DUMP_REQUIRED': 'Supply a PostgreSQL custom dump containing both schema and table data.',
     'MASKED_CONTRACK_SCHEMA_UNSUPPORTED': 'The restored DB does not contain the required ConTrack public schema.',
     'MASKED_PLAN_BLOCKED': 'Resolve the mapping/template issues shown in the plan before creating the environment.',
@@ -73,6 +89,8 @@ def failure_details(exc):
     """Fixed diagnostics only: exception text/argv/stderr may contain credentials or row values."""
     code = exc.code if isinstance(exc, RunnerError) else 'MASKED_OPERATION_FAILED'
     detail = {'exception_type': type(exc).__name__}
+    if isinstance(exc, MaskedRestoreError):
+        detail['restore'] = exc.restore_diagnostic
     if isinstance(exc, subprocess.TimeoutExpired):
         code = 'MASKED_COMMAND_TIMEOUT'
         if type(exc.timeout) in (int, float) and 0 < exc.timeout <= 86400:

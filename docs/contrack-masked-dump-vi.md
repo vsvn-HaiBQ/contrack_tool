@@ -118,3 +118,23 @@ docker ps -a --filter name=ct-md- --format '{{.Names}} | {{.Status}}'
 Thay `postgres:16` nếu cấu hình dùng image khác. Container cũ `pg16` đang chạy không đồng nghĩa image mang đúng tag `postgres:16` còn tồn tại. Nếu thiếu image, quản trị viên pull/load image đã chọn; không đổi version tùy tiện để bỏ qua kiểm tra tương thích.
 
 Log mới ghi loại exception, mã hệ điều hành hoặc timeout khi có, không ghi raw stderr, SQL, mật khẩu hay toàn bộ command arguments. Giữ job cũ để đối chiếu; sau khi sửa nguyên nhân và cập nhật source, nhập lại dump thành môi trường mới. Các bước trước Activate không chuyển JDBC/WAR của ứng dụng đang chạy.
+
+### Đã tới `restore` nhưng gặp `HOST_COMMAND_FAILED`
+
+Nếu log đã qua `database_wait`, `database_create` và tới `restore`, PostgreSQL đã khởi động và nhận lệnh. Khi đó cần lỗi PostgreSQL/pg_restore cụ thể; không kết luận đây là lỗi startup, WAR hoặc TLS.
+
+Bản mới lưu stderr tại `runs/masked-dumps/<environment-id>/restore.stderr.log` (quyền 600), và lưu chẩn đoán đã lọc trong `restore-diagnostic.json`. API/run.log chỉ trả loại lỗi và một số tên bảng/cột/ràng buộc/extension/role hợp lệ. Raw stderr có thể chứa câu SQL hoặc giá trị record nên không trả qua API hoặc yêu cầu người dùng gửi toàn bộ.
+
+| Mã lỗi | Hướng xử lý |
+| --- | --- |
+| `MASKED_RESTORE_EXTENSION_MISSING` | Image PostgreSQL phải có extension/library tương thích mà dump yêu cầu |
+| `MASKED_RESTORE_ROLE_MISSING` | Kiểm tra policy/đối tượng còn tham chiếu role từ cluster nguồn; `--no-owner`/`--no-privileges` không tự thay mọi tham chiếu role |
+| `MASKED_RESTORE_COLLATION_MISSING` | Đối chiếu collation/locale nguồn với Linux image, nhất là dump từ Windows |
+| `MASKED_RESTORE_FOREIGN_KEY_INVALID` | Sửa masking để PK/FK vẫn nhất quán; không bỏ FK để ép restore |
+| `MASKED_RESTORE_DUPLICATE_KEY` | Masking cần giữ tính duy nhất của PK/unique; không tự loại dòng trùng |
+| `MASKED_RESTORE_NOT_NULL_INVALID`, `MASKED_RESTORE_CHECK_INVALID`, `MASKED_RESTORE_VALUE_INVALID` | Sửa giá trị masking theo kiểu dữ liệu và constraint của schema |
+| `MASKED_RESTORE_ARCHIVE_DAMAGED` | Đối chiếu checksum/kích thước file, export/copy lại nếu thiếu/hỏng |
+| `MASKED_RESTORE_CONNECTION_LOST`, `MASKED_RESTORE_STORAGE_FULL` | Kiểm tra container, bộ nhớ, disk/quota và PostgreSQL logs |
+| `MASKED_DATABASE_RESTORE_FAILED` | Quản trị viên đọc log riêng để tìm lỗi chưa phân loại; không kích hoạt DB staging này |
+
+Đối với job cũ chưa có file stderr, có thể lấy dòng lỗi server từ container đúng job bằng `docker logs --since ... --until ... TEN_CONTAINER` rồi chỉ lọc dòng `ERROR:`/`FATAL:`. Không gửi `DETAIL`, `CONTEXT`, `STATEMENT` hoặc mật khẩu. Nếu lỗi chỉ nằm ở client pg_restore, log server có thể không có lỗi; cần chạy job mới với bản có chẩn đoán stderr.

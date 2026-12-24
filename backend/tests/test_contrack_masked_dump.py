@@ -22,7 +22,7 @@ from test_contrack_environments import EnvironmentTestCase
 from test_contrack_version_switch import LocalBridge
 from app.modules.contrack_environments.config import EnvironmentError
 from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, save_json, sha256
-from app.modules.contrack_environments.masked_database import MaskedDatabase, archive_versions
+from app.modules.contrack_environments.masked_database import MaskedDatabase, MaskedRestoreError, archive_versions, restore_failure
 from app.modules.contrack_environments.masked_fixtures import SUPPORTED, document, relative_path
 from app.modules.contrack_environments.masked_repository import SVNRepositories, make_repository_plan
 from app.modules.contrack_environments.masked_runner import MASKED_PROTOCOL, MaskedRunner, demo_jdbc, failure_details, masked_fingerprint
@@ -34,6 +34,36 @@ SCOPE = {'project_id': 'p1', 'branch_uuid': 'b1'}
 
 
 class ArchiveDiagnosticTests(unittest.TestCase):
+    def test_restore_errors_distinguish_copy_constraints_dependencies_and_corrupt_archives(self):
+        cases = [
+            ('pg_restore: error: could not execute query: ERROR:  extension "postgis" is not available\n', 'EXTENSION_MISSING'),
+            ('pg_restore: error: could not execute query: ERROR:  role "customer_role" does not exist\n', 'ROLE_MISSING'),
+            ('pg_restore: error: could not execute query: ERROR:  collation "Japanese_Japan.932" for encoding "UTF8" does not exist\n', 'COLLATION_MISSING'),
+            ('pg_restore: error: could not execute query: ERROR:  insert or update on table "file" violates foreign key constraint "fk_file_branch"\n', 'FOREIGN_KEY_INVALID'),
+            ('pg_restore: error: COPY failed for table "file": ERROR:  duplicate key value violates unique constraint "file_pkey"\n', 'DUPLICATE_KEY'),
+            ('pg_restore: error: could not execute query: ERROR:  could not create unique index "file_pkey"\n', 'DUPLICATE_KEY'),
+            ('pg_restore: error: COPY failed for table "file": ERROR:  null value in column "created_at" of relation "file" violates not-null constraint\n', 'NOT_NULL_INVALID'),
+            ('pg_restore: error: COPY failed for table "file": ERROR:  invalid input syntax for type uuid: "secret-value"\n', 'VALUE_INVALID'),
+            ('pg_restore: error: could not execute query: ERROR:  unrecognized configuration parameter "transaction_timeout"\n', 'VERSION_INCOMPATIBLE'),
+            ('pg_restore: error: could not read from input file: end of file\n', 'ARCHIVE_DAMAGED'),
+            ('pg_restore: error: could not execute query: server closed the connection unexpectedly\n', 'CONNECTION_LOST')]
+        for stderr, category in cases:
+            with self.subTest(category=category):
+                code, diagnostic = restore_failure(stderr + 'DETAIL: secret-password\nCommand was: CREATE ROLE x PASSWORD \'secret-password\';\n')
+                self.assertEqual(code, 'MASKED_RESTORE_' + category)
+                self.assertEqual(diagnostic['category'], category)
+                self.assertNotIn('secret-', json.dumps(diagnostic))
+        code, diagnostic = restore_failure('pg_restore: error: COPY failed for table "file": ERROR:  null value in column "created_at" of relation "file" violates not-null constraint\n')
+        self.assertEqual(diagnostic['table'], 'file')
+        self.assertEqual(diagnostic['column'], 'created_at')
+
+    def test_restore_diagnostic_ignores_sql_rows_detail_context_and_unrecognized_messages(self):
+        code, details = restore_failure('pg_restore: error: unknown failure\nDETAIL: extension "secret" is not available\nCommand was: SELECT 1;\n')
+        self.assertEqual(code, 'MASKED_DATABASE_RESTORE_FAILED')
+        self.assertEqual(details, {'category': 'FAILED', 'private_log': 'restore.stderr.log'})
+        code, details = restore_failure('pg_restore: error: COPY failed for table "file": ERROR:  invalid input syntax for type uuid: \'extension "secret" is not available\'\n')
+        self.assertEqual(code, 'MASKED_RESTORE_VALUE_INVALID')
+        self.assertNotIn('extension', details)
     def test_standalone_ssh_entrypoint_and_helpers_share_the_same_runner_error(self):
         helpers = Path(__file__).parents[1] / 'app/modules/contrack_environments'
         script = r'''
@@ -428,6 +458,36 @@ class MaskedServiceCase(EnvironmentTestCase):
         self.assertEqual(job['error']['os_error'], 'EACCES')
         self.assertIn('PermissionError', job['log'])
         self.assertNotIn(secret, json.dumps(job))
+
+    def test_restore_stderr_is_private_and_only_safe_metadata_reaches_job_error(self):
+        folder, environment = self.add_environment()
+        archive = folder / 'input.dump'
+        archive.write_bytes(b'PGDMPsynthetic')
+        secret = 'do-not-expose-row-values'
+        def command(argv, **kwargs):
+            kwargs['stderr_file'].write(('pg_restore: error: could not execute query: ERROR:  insert or update on table "file" violates foreign key constraint "fk_file_branch"\nDETAIL: Key (id)=(' + secret + ') is not present.\n').encode())
+            raise RunnerError('HOST_COMMAND_FAILED')
+        self.host.command = command
+        with self.assertRaises(MaskedRestoreError) as caught:
+            MaskedDatabase(self.host, folder, environment).restore_archive(archive)
+        self.assertEqual(caught.exception.code, 'MASKED_RESTORE_FOREIGN_KEY_INVALID')
+        code, detail = failure_details(caught.exception)
+        self.assertEqual(detail['restore']['constraint'], 'fk_file_branch')
+        self.assertNotIn(secret, json.dumps(detail))
+        self.assertIn(secret, (folder / 'restore.stderr.log').read_text())
+        self.assertNotIn(secret, (folder / 'restore-diagnostic.json').read_text())
+        if os.name == 'posix':
+            self.assertEqual((folder / 'restore.stderr.log').stat().st_mode & 0o777, 0o600)
+
+    def test_host_command_writes_stderr_only_to_the_explicit_private_file(self):
+        folder, _environment = self.add_environment()
+        host = HostRunner(self.config)
+        with (folder / 'private.log').open('wb') as private:
+            with self.assertRaises(RunnerError) as caught:
+                host.command([sys.executable, '-c', 'import sys; sys.stderr.write("private-restore-detail"); sys.exit(1)'], stderr_file=private)
+        self.assertEqual(caught.exception.code, 'HOST_COMMAND_FAILED')
+        self.assertEqual((folder / 'private.log').read_text(), 'private-restore-detail')
+        self.assertNotIn('private-restore-detail', str(caught.exception))
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ('svn', 'svnadmin', 'svnlook')), 'Subversion CLI is required')

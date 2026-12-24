@@ -18,7 +18,7 @@ from unittest.mock import patch
 import test_contrack_masked_dump as unit
 from test_contrack_version_switch import LocalBridge
 from app.modules.contrack_environments.host_runner import RunnerError, save_json
-from app.modules.contrack_environments.masked_database import ADMIN
+from app.modules.contrack_environments.masked_database import ADMIN, MaskedDatabase, MaskedRestoreError
 from app.modules.contrack_environments.masked_repository import SVNRepositories
 from app.modules.contrack_environments.masked_runner import MaskedRunner
 from app.modules.contrack_environments.masked_service import MaskedDumpService
@@ -40,7 +40,7 @@ class NativeMaskedTests(unittest.TestCase):
             directory = Path(temporary).resolve()
             data = directory / 'pgdata'
             flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            def run(tool, args, source=None, capture=True):
+            def run(tool, args, source=None, capture=True, stderr_file=None):
                 if tool == 'pg_ctl':
                     # Windows postmaster can inherit pipe handles from pg_ctl. A real file
                     # avoids communicate() waiting for the lifetime of the background server.
@@ -52,8 +52,11 @@ class NativeMaskedTests(unittest.TestCase):
                         self.fail('pg_ctl: ' + output_path.read_text(errors='replace'))
                     return ''
                 result = subprocess.run([str(Path(PG_BIN) / tool), *args], stdin=source,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, creationflags=flags)
+                    stdout=subprocess.PIPE, stderr=stderr_file if stderr_file is not None else subprocess.PIPE,
+                    timeout=120, creationflags=flags)
                 if result.returncode:
+                    if stderr_file is not None:
+                        raise RunnerError('HOST_COMMAND_FAILED')
                     self.fail(tool + ': ' + result.stderr.decode('utf-8', errors='replace'))
                 return result.stdout.decode('utf-8').strip() if capture else None
             run('initdb', ['-D', str(data), '-U', ADMIN, '-A', 'trust', '--encoding=UTF8', '--locale=C'])
@@ -91,7 +94,7 @@ class NativeMaskedTests(unittest.TestCase):
                     if argv[1] == 'exec':
                         self.assertTrue(argv[3].startswith('ct-md-'))
                         tool, args = argv[4], argv[5:]
-                        return run(tool, [*connection[:4], *args], kwargs.get('source'), kwargs.get('capture', False))
+                        return run(tool, [*connection[:4], *args], kwargs.get('source'), kwargs.get('capture', False), kwargs.get('stderr_file'))
                     raise AssertionError(argv)
                 host.command = command
                 self.s = MaskedDumpService(self.settings, LocalBridge(host))
@@ -173,5 +176,22 @@ class NativeMaskedTests(unittest.TestCase):
                     self.assertEqual(len(self.s.overview()['items']), 1)
                     self.assertTrue(any('--internal' in args for args in docker_calls))
                     self.assertFalse(any('existing-pg' in args for args in docker_calls))
+                    # Reproduce a masking export with broken FK values, using actual pg_restore.
+                    sql('ALTER TABLE file ADD CONSTRAINT fk_file_branch FOREIGN KEY(project_id,branch_uuid) REFERENCES branch(project_id,branch_uuid)', database='synthetic_source')
+                    sql("ALTER TABLE file DISABLE TRIGGER ALL; INSERT INTO file(project_id,branch_uuid,file_uuid,repository_uuid,repository_path) VALUES ('p1','MASKED_PRIVATE_BRANCH','bad-file','r1','bad.txt'); ALTER TABLE file ENABLE TRIGGER ALL", database='synthetic_source')
+                    bad_archive = directory / 'invalid-masking.dump'
+                    run('pg_dump', [*connection, '-Fc', '-f', str(bad_archive), 'synthetic_source'])
+                    run('createdb', [*connection, '--template=template0', 'ct_md_failed_restore'])
+                    bad_dir = directory / 'failed-job'
+                    bad_dir.mkdir()
+                    bad_db = MaskedDatabase(host, bad_dir, {'id': env_id, 'database': 'ct_md_failed_restore'})
+                    with self.assertRaises(MaskedRestoreError) as caught:
+                        bad_db.restore_archive(bad_archive)
+                    self.assertEqual(caught.exception.code, 'MASKED_RESTORE_FOREIGN_KEY_INVALID')
+                    self.assertEqual(caught.exception.restore_diagnostic['table'], 'file')
+                    self.assertEqual(caught.exception.restore_diagnostic['constraint'], 'fk_file_branch')
+                    self.assertNotIn('MASKED_PRIVATE_BRANCH', json.dumps(caught.exception.restore_diagnostic))
+                    self.assertIn('MASKED_PRIVATE_BRANCH', (bad_dir / 'restore.stderr.log').read_text())
+                    self.assertEqual(sql("SELECT to_regclass('public.file') IS NULL", database='ct_md_failed_restore'), 't')
             finally:
                 run('pg_ctl', ['-D', str(data), '-m', 'immediate', '-w', 'stop'])

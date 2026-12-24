@@ -9,19 +9,75 @@ import socket
 import time
 import tempfile
 import subprocess
+import os
 
 if __package__:
-    from .host_runner import RunnerError, atomic, save_json
+    from .host_runner import RunnerError, atomic, inside, save_json
     from .sample_profile import literal, qi
     from .sample_runner import SCHEMA_SQL
 else:
-    from host_runner import RunnerError, atomic, save_json
+    from host_runner import RunnerError, atomic, inside, save_json
     from sample_profile import literal, qi
     from sample_runner import SCHEMA_SQL
 
 ADMIN = 'ct_masked_admin'
 APP_USER = 'contrack_demo'
 LABEL = 'contrack.masked.environment'
+
+
+class MaskedRestoreError(RunnerError):
+    def __init__(self, code, diagnostic):
+        super().__init__(code)
+        self.restore_diagnostic = diagnostic
+
+
+def restore_failure(stderr):
+    """Classify without exposing SQL, DETAIL/CONTEXT, connection strings or row values."""
+    # Restrict matching to ERROR/FATAL lines: a data value or Command was: body must
+    # not masquerade as a different PostgreSQL failure category.
+    error_lines = [line[:4096] for line in stderr.splitlines()
+        if re.match(r'^(?:pg_restore: (?:error: )?(?:could not execute query: |COPY failed for table "[^"\r\n]{1,128}": )?)?(?:ERROR|FATAL|PANIC):', line.lstrip())]
+    errors = error_lines[0] if error_lines else ''
+    candidates = [
+        ('VALUE_INVALID', r'^invalid input syntax for type|^invalid input value for enum'),
+        ('STORAGE_FULL', r'no space left on device|disk quota exceeded'),
+        ('EXTENSION_MISSING', r'extension ".*?" is not available|could not open extension control file|could not access file "\$libdir/'),
+        ('COLLATION_MISSING', r'collation ".*?".*does not exist|invalid locale name|could not create locale|locale .*not supported'),
+        ('ROLE_MISSING', r'role ".*?" does not exist'),
+        ('FOREIGN_KEY_INVALID', r'violates foreign key constraint'),
+        ('DUPLICATE_KEY', r'duplicate key value violates unique constraint|could not create unique index'),
+        ('NOT_NULL_INVALID', r'null value in column .*violates not-null constraint'),
+        ('CHECK_INVALID', r'violates check constraint'),
+        ('VERSION_INCOMPATIBLE', r'unrecognized configuration parameter|unsupported version .*file header'),
+        ('SCHEMA_MISSING', r'(?:relation|schema) ".*?" does not exist'),
+        ('OBJECT_EXISTS', r'(?:relation|schema|type|function|extension) ".*?" already exists'),
+        ('PERMISSION_DENIED', r'permission denied|must be (?:owner|superuser)')]
+    message = re.sub(r'^.*?\b(?:ERROR|FATAL|PANIC):\s*(?:[A-Z0-9]{5}:\s*)?', '', errors)
+    category = next((name for name, pattern in candidates if re.search(pattern, message, re.I)), 'FAILED')
+    # Client-side archive/connection failures often have no server ERROR prefix.
+    client_errors = '\n'.join(line[:4096] for line in stderr.splitlines() if line.startswith('pg_restore: error:'))
+    if category == 'FAILED':
+        if re.search(r'unexpected end of file|input file is too short|could not (?:uncompress|decompress|read from input file)', client_errors, re.I):
+            category = 'ARCHIVE_DAMAGED'
+        elif re.search(r'server closed the connection unexpectedly|connection to server .*failed|could not connect to server|connection .*lost', client_errors, re.I):
+            category = 'CONNECTION_LOST'
+    diagnostic = {'category': category, 'private_log': 'restore.stderr.log'}
+    # Only conventional metadata identifiers can cross into the API; never copy an error line.
+    for label, pattern in (
+        ('table', r'(?:table|relation) "([A-Za-z_][A-Za-z0-9_$]{0,62})"'),
+        ('constraint', r'constraint "([A-Za-z_][A-Za-z0-9_$]{0,62})"'),
+        ('column', r'column "([A-Za-z_][A-Za-z0-9_$]{0,62})"'),
+        ('extension', r'extension "([A-Za-z_][A-Za-z0-9_$]{0,62})"'),
+        ('role', r'role "([A-Za-z_][A-Za-z0-9_$]{0,62})"')):
+        relevant = ((label == 'extension' and category == 'EXTENSION_MISSING')
+                    or (label == 'role' and category == 'ROLE_MISSING')
+                    or (label == 'column' and category == 'NOT_NULL_INVALID')
+                    or (label in ('table', 'constraint') and category in ('FOREIGN_KEY_INVALID', 'DUPLICATE_KEY', 'NOT_NULL_INVALID', 'CHECK_INVALID')))
+        found = re.search(pattern, errors) if relevant else None
+        if found:
+            diagnostic[label] = found[1]
+    code = 'MASKED_RESTORE_' + category if category != 'FAILED' else 'MASKED_DATABASE_RESTORE_FAILED'
+    return code, diagnostic
 
 
 def archive_versions(toc, target_major):
@@ -68,6 +124,26 @@ class MaskedDatabase:
             return self.pg_command('psql', ['-X', '-qAt', '--no-password', '-U', ADMIN,
                 '--set=ON_ERROR_STOP=1', '--dbname=' + (database or self.database), '--file=-'],
                 source=source, capture=True, timeout=self.h.config.get('command_timeout', 1800))
+
+    def restore_archive(self, archive):
+        error_path = inside(self.directory, 'restore.stderr.log')
+        with error_path.open('wb') as error_file:
+            os.chmod(error_path, 0o600)
+            with archive.open('rb') as source:
+                try:
+                    self.pg_command('pg_restore', ['--no-password', '-U', ADMIN, '--exit-on-error', '--single-transaction',
+                        '--no-owner', '--no-privileges', '--no-tablespaces', '--dbname=' + self.database], source=source,
+                        timeout=self.h.config.get('command_timeout', 1800), stderr_file=error_file)
+                except RunnerError as exc:
+                    error_file.flush()
+                    # Bound memory even if PostgreSQL prints a large rejected INSERT statement.
+                    with error_path.open('rb') as incoming:
+                        first = incoming.read(65536)
+                        incoming.seek(max(65536, error_path.stat().st_size - 65536))
+                        tail = incoming.read(65536)
+                    code, diagnostic = restore_failure((first + b'\n' + tail).decode('utf-8', errors='replace'))
+                    save_json(self.directory / 'restore-diagnostic.json', {'code': code, **diagnostic})
+                    raise MaskedRestoreError(code, diagnostic) from exc
 
     def require_identity(self):
         label = self.docker(['inspect', '--format', '{{index .Config.Labels "' + LABEL + '"}}', self.container], capture=True)
@@ -139,10 +215,7 @@ class MaskedDatabase:
         log('database_create', 'Creating the empty staging database.')
         self.pg_command('createdb', ['--no-password', '-U', ADMIN, '--template=template0', '--', self.database])
         log('restore', 'Restoring into a dedicated PostgreSQL container on an internal network.')
-        with archive.open('rb') as source:
-            self.pg_command('pg_restore', ['--no-password', '-U', ADMIN, '--exit-on-error', '--single-transaction',
-                '--no-owner', '--no-privileges', '--no-tablespaces', '--dbname=' + self.database], source=source,
-                timeout=self.h.config.get('command_timeout', 1800))
+        self.restore_archive(archive)
         # Customer roles/credentials are not imported. The application gets a dedicated non-superuser role.
         password = literal(credentials['application_password'])
         self.sql('CREATE ROLE ' + qi(APP_USER) + ' LOGIN PASSWORD ' + password + '; GRANT CONNECT ON DATABASE '
