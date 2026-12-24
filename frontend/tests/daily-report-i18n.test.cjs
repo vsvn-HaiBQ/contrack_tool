@@ -23,6 +23,7 @@ test("Daily Report has VI/JP labels for preparation, review and presentation con
   assert.equal(translate("jp", "Ưu tiên confirm"), "優先確認");
   assert.equal(translate("jp", "Bỏ ưu tiên confirm"), "優先確認を解除");
   assert.equal(translate("jp", "Đang tiến hành"), "進行中");
+  assert.equal(translate("jp", "Chưa tiến hành"), "未着手");
   assert.equal(translate("jp", "Pending"), "保留");
   assert.equal(translate("jp", "Đã xong"), "完了");
   assert.match(translate("jp", "Chưa thấy thay đổi"), /確認/);

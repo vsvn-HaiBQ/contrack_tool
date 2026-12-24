@@ -2,7 +2,7 @@
 
 > Tài liệu của luồng thu thập trước đây, giữ để tham khảo mã cũ. Giao diện và API thu thập không còn được đăng ký trong tool này. Thu thập thực hiện ở tool riêng, xuất ZIP; tool ConTrack nhận ZIP để switch version và sinh DB sample. Dùng [hướng dẫn nhập ZIP và tạo DB sample](contrack-customer-zip-samples-vi.md) cho luồng hiện tại. Không cần cài resource agent để sử dụng luồng nhập ZIP.
 
-Menu **Operations → ConTrack** mở màn hình quản lý môi trường. Route và quyền `contrack_environments` được giữ để các quyền đã cấp và bookmark tiếp tục hoạt động.
+Menu **ConTrack Rebuild** mở màn hình quản lý môi trường. Route và quyền `contrack_environments` được giữ để các quyền đã cấp và bookmark tiếp tục hoạt động.
 
 Màn hình chính có ba mục: **Server ConTrack**, **Database**, **Repository**. Mỗi mục có hai lựa chọn:
 
@@ -13,7 +13,7 @@ Không có lựa chọn Windows/Linux. Bộ thu thập chạy trên máy đích 
 
 ## Người sử dụng
 
-1. Mở **Operations → ConTrack**.
+1. Mở **ConTrack Rebuild**.
 2. Quản trị viên chọn vị trí cho từng mục. Với máy khác, nhập địa chỉ bộ kết nối và mã kết nối do quản trị viên máy đó cấp. Với Database, có thể điền tên DB cần đọc; để trống dùng mặc định của bộ kết nối.
 3. **Lưu kết nối**. Lưu chỉ thay đổi lựa chọn thu thập, không restart Tomcat, đổi JDBC, restore DB hay sửa repo.
 4. **Thu thập thông tin**. Người có quyền ConTrack có thể đọc từ các kết nối đã lưu; chỉ admin được thay đổi kết nối dùng chung.

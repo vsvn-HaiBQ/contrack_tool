@@ -9,7 +9,7 @@ def status_kind(value):
         return "done"
     if value in {"pending", "blocked", "保留", "chờ"}:
         return "pending"
-    if value in {"new", "open", "not started", "未着手", "chưa bắt đầu"}:
+    if value in {"new", "open", "not started", "未着手", "chưa bắt đầu", "chưa tiến hành"}:
         return "new"
     return "active"
 
@@ -83,20 +83,19 @@ def compare(snapshot, baseline, report_date, remain_is_effort=True):
     return data
 
 
-GROUPS = ["confirm", "active", "pending", "done"]
+GROUPS = ["confirm", "active", "pending", "new", "done"]
 
 
 def report_group(ticket, edit):
     if edit.get("pinned"):
         return "confirm"
-    kind = status_kind(ticket.get("status"))
-    return kind if kind in {"pending", "done"} else "active"
+    return status_kind(ticket.get("status"))
 
 
 def report_sort_key(ticket, editorials):
     edit = editorials.get(ticket["key"], {})
     group = report_group(ticket, edit)
-    section_rank = int(not ticket.get("newly_done")) if group == "done" else int(status_kind(ticket.get("status")) == "new") if group == "active" else 0
+    section_rank = int(not ticket.get("newly_done")) if group == "done" else 0
     return GROUPS.index(group), section_rank, edit.get("position", 0)
 
 

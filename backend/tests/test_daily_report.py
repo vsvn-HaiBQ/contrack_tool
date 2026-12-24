@@ -15,7 +15,7 @@ from app.core.config import settings
 from app.modules.daily_report.schemas import SourceConfig, default_config
 from app.modules.daily_report.sample import sample_bytes
 from app.modules.daily_report.workbook import identifiers, read_workbook
-from app.modules.daily_report.comparison import presentation
+from app.modules.daily_report.comparison import presentation, report_group
 
 
 def workbook_with(changes, dev=0.68):
@@ -72,7 +72,7 @@ class DailyReportWebTests(unittest.TestCase):
         created = self.client.post(f"{self.root}/2026-12-23/followups", json=follow)
         self.assertEqual(created.status_code, 201, created.text)
         published = self.publish("2026-12-23")
-        self.assertEqual(list(published["groups"]), ["confirm", "active", "pending", "done"])
+        self.assertEqual(list(published["groups"]), ["confirm", "active", "pending", "new", "done"])
         self.assertEqual(published["groups"]["confirm"][0]["status"], "Pending")
         all_tickets = [t for group in published["groups"].values() for t in group]
         self.assertEqual(sum(t["key"] == key for t in all_tickets), 1)
@@ -325,6 +325,14 @@ class DailyReportWebTests(unittest.TestCase):
 
 
 class ReportGroupingTests(unittest.TestCase):
+    def test_open_and_equivalent_statuses_are_not_started_regardless_of_progress(self):
+        for status in ["Open", " OPEN ", "open", "New", "Not started", "未着手", "Chưa bắt đầu", "Chưa tiến hành"]:
+            with self.subTest(status=status):
+                ticket = {"status": status, "percent": 85}
+                self.assertEqual(report_group(ticket, {}), "new")
+                self.assertEqual(report_group(ticket, {"pinned": True}), "confirm")
+                self.assertEqual(report_group(ticket, {"pinned": False}), "new")
+
     def test_group_order_priority_override_and_stable_in_group_order(self):
         statuses = ["Done", "New", "保留", "Testing", "Pending", "Closed", "In Progress", "Done"]
         tickets = [{"key": str(i), "aliases": [f"JP:{i}"], "status": status, "stages": [], "newly_done": i == 7}
@@ -332,10 +340,11 @@ class ReportGroupingTests(unittest.TestCase):
         edits = {"0": {"pinned": True, "position": 2}, "4": {"pinned": True, "position": 1}}
         draft = {"report_date": "2026-12-24", "tickets": tickets, "editorials": edits}
         groups = presentation(draft)["groups"]
-        self.assertEqual(list(groups), ["confirm", "active", "pending", "done"])
+        self.assertEqual(list(groups), ["confirm", "active", "pending", "new", "done"])
         self.assertEqual([t["key"] for t in groups["confirm"]], ["4", "0"])
-        self.assertEqual([t["key"] for t in groups["active"]], ["3", "6", "1"])
+        self.assertEqual([t["key"] for t in groups["active"]], ["3", "6"])
         self.assertEqual([t["key"] for t in groups["pending"]], ["2"])
+        self.assertEqual([t["key"] for t in groups["new"]], ["1"])
         self.assertEqual([t["key"] for t in groups["done"]], ["7", "5"])
         self.assertEqual(sum(map(len, groups.values())), len(tickets))
         # Source status and source order are never changed by priority selection.

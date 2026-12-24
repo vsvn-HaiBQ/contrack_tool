@@ -37,7 +37,6 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Login", exact: true }).click();
     await page.waitForURL(url => !url.pathname.includes("login"));
     // Go through the real permission-aware menu after login.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.getByRole("link", { name: "Daily Report", exact: true }).click();
     await expectVisible(page.getByTestId("daily-prepare"));
     const initialMutations = mutations.length;
@@ -52,6 +51,20 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     console.log("PASS VI/JP preparation controls and language persistence without data mutations");
     await setDay("2026-12-23");
     await upload("2026-12-23", "before");
+    const notStarted = page.locator("tbody.ticket-record").filter({ hasText: "#12003" });
+    await expect(notStarted).toHaveAttribute("data-report-group", "new");
+    await expect(notStarted.locator(".group-toggle")).toContainText("Chưa tiến hành");
+    await expect(page.getByTestId("ticket-report-table").getByRole("columnheader", { name: "Thay đổi", exact: true })).toHaveCount(0);
+    await expect(notStarted.locator('[data-phase="Dev"] .progress-values')).toHaveText("— → Chưa tiến hành");
+    await notStarted.locator(".ticket-toggle").click();
+    await expect(notStarted.locator(".progress-table tbody tr").first().locator("td").nth(1)).toHaveText("— → Chưa tiến hành");
+    await notStarted.locator(".ticket-toggle").click();
+    await notStarted.locator(".ticket-star").click();
+    await expect(notStarted).toHaveAttribute("data-report-group", "confirm");
+    await notStarted.locator(".ticket-star").click();
+    await expect(notStarted).toHaveAttribute("data-report-group", "new");
+    await expect(notStarted.locator(".status-label")).toHaveText("New");
+    console.log("PASS New has its own Not started group; star/unstar restores the correct group");
     const pending = page.locator("tbody.ticket-record").filter({ hasText: "#8568" });
     await expect(pending).toHaveAttribute("data-report-group", "pending");
     await expect(pending.locator(".ticket-summary > td").first().locator(".ticket-star")).toHaveAttribute("aria-pressed", "false");
@@ -83,13 +96,21 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Trình bày ↗" }).click();
     const present = page.getByTestId("daily-presentation");
     await expectVisible(present);
-    assert.deepEqual(await present.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "done"]);
+    assert.deepEqual(await present.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "new", "done"]);
+    await expect(present.locator('.present-group[data-report-group="new"] .group-title')).toContainText("Chưa tiến hành");
+    await expect(present.locator('.present-group[data-report-group="new"] details.ticket')).toHaveCount(1);
+    await expect(present.locator('.present-group[data-report-group="active"] details.ticket')).toHaveCount(1);
+    const presentedNew = present.locator('.present-group[data-report-group="new"] details.ticket');
+    await presentedNew.locator(":scope > summary").click();
+    await expect(presentedNew.locator(".progress-table tbody tr").first().locator("td").nth(1)).toHaveText("— → Chưa tiến hành");
     await expect(present.locator('.present-group[data-report-group="done"] > details')).not.toHaveAttribute("open");
     assert.equal(await present.locator("details.ticket").filter({ hasText: "JP:8568" }).count(), 1);
     assert.match(await present.locator(".present-group").first().innerText(), /Pending/);
     assert.ok(!(await present.innerText()).includes("PM PRIVATE"));
     assert.equal(await present.locator(".warning, .analysis-job, .update_checks").count(), 0);
     await page.getByRole("button", { name: "日本語", exact: true }).click();
+    await expect(present.locator('.present-group[data-report-group="new"] .group-title')).toContainText("未着手");
+    await expect(presentedNew.locator(".progress-table tbody tr").first().locator("td").nth(1)).toHaveText("— → 未着手");
     await expectVisible(present.getByText("VSJPの追加40時間の判断待ち", { exact: true }));
     await page.screenshot({ path: path.join(artifacts, "presentation-jp.png"), fullPage: true });
     await page.getByRole("button", { name: "準備に戻る", exact: true }).click();
@@ -106,10 +127,12 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await expectVisible(nextPendingBody.getByText("+8 điểm %", { exact: true }));
     await expectVisible(nextPendingBody.getByText("50% → 50%", { exact: true }));
     assert.match(await page.locator(".source-line").innerText(), /2026-12-23/);
+    await expect(page.locator('tbody.ticket-record[data-report-group="new"] [data-phase="Dev"] .progress-values')).toHaveText("Chưa tiến hành → Chưa tiến hành");
     console.log("PASS baseline date and per-stage +8 / unchanged 0 point deltas");
 
     const testing = page.locator("tbody.ticket-record").filter({ hasText: "#8569" });
-    assert.match(await testing.locator(":scope > .ticket-summary").innerText(), /Testing[\s\S]*Chưa thấy thay đổi/);
+    await expect(testing.locator(".status-label")).toHaveText("Testing");
+    await expect(testing.locator('[data-phase="Dev"] .progress-values')).toHaveText("100% → 100%");
     await testing.locator(".ticket-toggle").click();
     assert.equal(await testing.locator(".alert").count(), 0);
     assert.equal(await page.locator(".warning").count(), 0);
@@ -156,19 +179,30 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await expectVisible(frozen.getByText("— → 68%", { exact: true }));
     assert.ok(!(await frozen.innerText()).includes("95%"));
     console.log("PASS post-finalization import keeps original 68% in customer presentation");
-    // Old immutable snapshots still use the original six group keys.
+    // Published reports using four or six groups keep their original grouping.
     await page.getByRole("button", { name: "Về chuẩn bị", exact: true }).click();
+    let legacyMode = "four";
     await page.route("**/daily-reports/2026-12-23/presentation", async route => {
       const response = await route.fetch();
       const data = await response.json();
       const groups = data.groups;
-      await route.fulfill({ response, json: { ...data, groups: { detail: groups.confirm, updated: groups.active, pending: groups.pending, unchanged: [], done: groups.done, new: [] } } });
+      const legacyGroups = legacyMode === "four"
+        ? { confirm: groups.confirm, active: [...groups.active, ...groups.new], pending: groups.pending, done: groups.done }
+        : { detail: groups.confirm, updated: groups.active, pending: groups.pending, unchanged: [], done: groups.done, new: groups.new };
+      await route.fulfill({ response, json: { ...data, groups: legacyGroups } });
     });
+    await page.getByRole("button", { name: "Trình bày ↗" }).click();
+    await expect(page.getByTestId("daily-presentation").locator(".present-group")).toHaveCount(4);
+    await expect(page.getByTestId("daily-presentation").locator('.present-group[data-report-group="active"] details.ticket')).toHaveCount(2);
+    await expectVisible(page.getByTestId("daily-presentation").getByText("— → 68%", { exact: true }));
+    await page.getByRole("button", { name: "Về chuẩn bị", exact: true }).click();
+    legacyMode = "six";
     await page.getByRole("button", { name: "Trình bày ↗" }).click();
     await expect(page.getByTestId("daily-presentation").locator(".present-group")).toHaveCount(6);
     await expect(page.getByTestId("daily-presentation").locator(".group-title").first()).toContainText("Cần báo cáo chi tiết");
+    await expect(page.getByTestId("daily-presentation").locator('.present-group[data-report-group="new"] > details')).not.toHaveAttribute("open");
     await expectVisible(page.getByTestId("daily-presentation").getByText("— → 68%", { exact: true }));
-    console.log("PASS legacy six-group published snapshot remains viewable");
+    console.log("PASS legacy four-group and six-group published snapshots keep their saved groups");
     assert.deepEqual(errors, []);
     console.log("PASS no browser runtime errors");
   } catch (error) {

@@ -12,6 +12,7 @@ export type MenuGroup = {
   id: string;
   label: string;
   icon: string;
+  direct?: boolean;
   items: MenuItem[];
 };
 
@@ -25,7 +26,7 @@ const menuGroups: MenuGroup[] = [
       { routeName: "sync", label: "Sync Ticket", permission: "ticket_sync" },
       { routeName: "logtime", label: "Logtime", permission: "logtime" },
       { routeName: "notes", label: "Notes", permission: "notes" },
-      { routeName: "daily-report", label: "Daily Report", permission: "daily_report", worksWithoutRedmine: true }
+      { routeName: "audit", label: "Audit Logs", permission: "audit" }
     ]
   },
   {
@@ -48,12 +49,21 @@ const menuGroups: MenuGroup[] = [
     ]
   },
   {
-    id: "operations",
-    label: "Operations",
+    id: "contrack-rebuild",
+    label: "ConTrack Rebuild",
     icon: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
+    direct: true,
     items: [
-      { routeName: "contrack-environments", label: "ConTrack", permission: "contrack_environments", worksWithoutRedmine: true },
-      { routeName: "audit", label: "Audit Logs", permission: "audit" }
+      { routeName: "contrack-environments", label: "ConTrack Rebuild", permission: "contrack_environments", worksWithoutRedmine: true }
+    ]
+  },
+  {
+    id: "daily-report",
+    label: "Daily Report",
+    icon: "M6 3h12a1 1 0 0 1 1 1v17H5V4a1 1 0 0 1 1-1ZM9 8h6m-6 4h6m-6 4h3",
+    direct: true,
+    items: [
+      { routeName: "daily-report", label: "Daily Report", permission: "daily_report", worksWithoutRedmine: true }
     ]
   }
 ];

@@ -21,7 +21,7 @@ MENU_PERMISSIONS = (
     ("notes", "Notes"),
     ("daily_report", "Daily Report"),
     ("audit", "Audit Logs"),
-    ("contrack_environments", "ConTrack"),
+    ("contrack_environments", "ConTrack Rebuild"),
 )
 MENU_PERMISSION_KEYS = frozenset(key for key, _ in MENU_PERMISSIONS)
 DEFAULT_ROLE_PERMISSIONS = {

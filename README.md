@@ -21,10 +21,11 @@ Operational web app for JP/VN ticket flow, logtime, and pull request management.
 
 ## Workspace navigation
 
-- **Work:** Ticket Detail, Sync Ticket, Logtime, Notes, Daily Report
+- **Work:** Ticket Detail, Sync Ticket, Logtime, Notes, Audit Logs
 - **Development:** Create PR, Fix EOL, Build Source
 - **Documents:** Confluence Preview, Translate Docs
-- **Operations:** ConTrack, Audit Logs
+- **ConTrack Rebuild:** direct menu entry for rebuilding environments
+- **Daily Report:** direct menu entry for preparing and presenting daily reports
 
 The header keeps the version selector and account controls separate from the tools. On smaller screens, open **Menu** to see the available groups.
 
@@ -32,7 +33,7 @@ Administrators can grant tool access per role in **Settings → Admin Settings**
 
 ## Module architecture
 
-Daily Report is available at **Work → Daily Report** (`/daily-report`) for admins and roles explicitly granted `daily_report`. It imports a configurable Box Excel workbook, compares finalized daily snapshots, persists PM follow-ups, and presents approved VI/JP content. See [Daily Report setup, workflow and verification](docs/daily-report-vi.md), including the optional server-side Codex CLI Docker override.
+Daily Report is available directly from the **Daily Report** menu (`/daily-report`) for admins and roles explicitly granted `daily_report`. It imports a configurable Box Excel workbook, compares finalized daily snapshots, persists PM follow-ups, and presents approved VI/JP content. See [Daily Report setup, workflow and verification](docs/daily-report-vi.md), including the optional server-side Codex CLI Docker override.
 
 Backend:
 
@@ -66,7 +67,7 @@ docker compose up -d --build
 
 The backend image builds the frontend and local-server release artifacts inside Docker, then copies them into the Python runtime image. A clean Linux server does not need a pre-existing `build_output` directory before running Docker Compose.
 
-The **Operations → ConTrack** page imports a customer environment ZIP produced by a separate collection tool. Select a WAR and database baseline, import the ZIP, switch versions, then preview, build, validate and activate a sample database. Server/Database/Repository collection is outside this tool's workflow. See [customer ZIP and sample database workflow](docs/contrack-customer-zip-samples-vi.md).
+The **ConTrack Rebuild** menu opens the page that imports a customer environment ZIP produced by a separate collection tool. Select a WAR and database baseline, import the ZIP, switch versions, then preview, build, validate and activate a sample database. Server/Database/Repository collection is outside this tool's workflow. See [customer ZIP and sample database workflow](docs/contrack-customer-zip-samples-vi.md).
 
 For the Linux version-deployment actions, enable deployment once with `deploy/contrack-environments/start-version-switch.sh`. It saves the selected paths and Compose override in the project's git-ignored `.env`, so normal Compose rebuilds retain configuration and history mounts. See [persistent switch deployment](docs/contrack-version-switch.md#giữ-cấu-hình-qua-các-lần-cập-nhật-code). Explicit `-f`/`--env-file` or exported Compose variables can override that selection.
 

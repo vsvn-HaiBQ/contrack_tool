@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { Stage } from "./api";
 import { translate } from "./i18n";
-withDefaults(defineProps<{ ticket: { stages: Stage[] } & Partial<Stage>; language: "vi" | "jp"; showTotal?: boolean }>(), { showTotal: true });
+const props = withDefaults(defineProps<{ ticket: { stages: Stage[] } & Partial<Stage>; language: "vi" | "jp"; showTotal?: boolean }>(), { showTotal: true });
 const val = (value: unknown) => value === null || value === undefined || value === "" ? "—" : String(value);
-const pct = (value: number | null | undefined) => value === null || value === undefined ? "—" : `${value}%`;
+const pct = (value: number | null | undefined) => value === null || value === undefined ? "—" : value === 0 ? translate(props.language, "Chưa tiến hành") : `${value}%`;
 const date = (value: string | null | undefined) => value ? value.slice(0, 10) : "—";
 </script>
 

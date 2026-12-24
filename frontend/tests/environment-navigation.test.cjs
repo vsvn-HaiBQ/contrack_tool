@@ -46,10 +46,11 @@ test("admin gets the environment tool even when local tools are offline", () => 
   const admin = { role: "admin", permissions: [] };
   const offline = groupRoutes(navigation.visibleMenuGroups(admin, true, false));
   assert.deepEqual(offline, [
-    ["work", ["detail", "sync", "logtime", "notes", "daily-report"]],
+    ["work", ["detail", "sync", "logtime", "notes", "audit"]],
     ["development", ["pull-requests"]],
     ["documents", ["confluence-preview"]],
-    ["operations", ["contrack-environments", "audit"]]
+    ["contrack-rebuild", ["contrack-environments"]],
+    ["daily-report", ["daily-report"]]
   ]);
   const online = navigation.visibleMenuGroups(admin, true, true).flatMap((group) => group.items);
   assert.ok(online.some((item) => item.routeName === "build-source"));
@@ -58,9 +59,20 @@ test("admin gets the environment tool even when local tools are offline", () => 
 test("custom roles get only non-empty groups and menu visibility reacts to permission changes", () => {
   const user = reactive({ role: "release-coordinator", permissions: ["contrack_environments", "build_source"] });
   const groups = computed(() => groupRoutes(navigation.visibleMenuGroups(user, true, false)));
-  assert.deepEqual(groups.value, [["operations", ["contrack-environments"]]]);
+  assert.deepEqual(groups.value, [["contrack-rebuild", ["contrack-environments"]]]);
   user.permissions.splice(0, 1, "ticket_detail");
   assert.deepEqual(groups.value, [["work", ["detail"]]]);
+});
+
+test("ConTrack Rebuild and Daily Report are direct menu entries with their existing permissions", () => {
+  const user = { role: "pm", permissions: ["contrack_environments", "daily_report"] };
+  const groups = navigation.visibleMenuGroups(user, false, false);
+  assert.deepEqual(groups.map(group => [group.label, group.direct, group.items[0].permission]), [
+    ["ConTrack Rebuild", true, "contrack_environments"],
+    ["Daily Report", true, "daily_report"]
+  ]);
+  assert.deepEqual(navigation.visibleMenuGroups({ role: "viewer", permissions: [] }, false, false), []);
+  assert.equal(navigation.getMenuItem("contrack-masked-dump").label, "ConTrack Rebuild");
 });
 
 test("without Redmine keys, only tools that work without them are shown or routable", async () => {

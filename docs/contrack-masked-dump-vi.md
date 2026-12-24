@@ -1,6 +1,6 @@
 # Tái tạo ConTrack từ PostgreSQL dump đã masking
 
-Đây là luồng riêng tại **Operations → ConTrack → Từ DB đã masking**. Luồng collection ZIP / sinh DB sample giữ nguyên.
+Đây là luồng riêng tại **ConTrack Rebuild → Từ DB đã masking**. Luồng collection ZIP / sinh DB sample giữ nguyên.
 
 ## Đầu vào và phạm vi
 

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import type { User, Version } from "../../shared/types";
-import type { MenuGroup } from "./navigation";
+import { getMenuItem, type MenuGroup } from "./navigation";
 
 const props = defineProps<{
   me: User;
@@ -30,9 +30,10 @@ const mobileMenuOpen = ref(false);
 const openGroup = ref<string | null>(null);
 const accountOpen = ref(false);
 
-const activeGroup = computed(() => props.groups.find((group) => group.items.some((item) => item.routeName === route.name)));
+const activeItem = computed(() => getMenuItem(route.name));
+const activeGroup = computed(() => props.groups.find((group) => group.items.some((item) => item.routeName === activeItem.value?.routeName)));
 const activeLabel = computed(() =>
-  activeGroup.value?.items.find((item) => item.routeName === route.name)?.label ??
+  activeItem.value?.label ??
   (route.name === "settings" ? "Settings" : "Workspace")
 );
 
@@ -145,11 +146,11 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOnOutside
     </div>
 
     <div class="border-t border-slate-100 bg-slate-50">
-      <nav ref="navRef" aria-label="Main navigation" class="relative mx-auto grid min-h-12 max-w-7xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 px-4 sm:px-6 md:flex lg:px-8" @focusout="focusLeft($event) && closeNavigation()">
+      <nav ref="navRef" aria-label="Main navigation" class="relative mx-auto grid min-h-12 max-w-7xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 px-4 sm:px-6 lg:flex lg:px-8" @focusout="focusLeft($event) && closeNavigation()">
         <button
           ref="mobileTrigger"
           type="button"
-          class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-slate-700 hover:bg-white focus-visible:outline-2 focus-visible:outline-indigo-600 md:hidden"
+          class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-slate-700 hover:bg-white focus-visible:outline-2 focus-visible:outline-indigo-600 lg:hidden"
           :aria-expanded="mobileMenuOpen"
           aria-controls="workspace-navigation"
           @click="mobileMenuOpen = !mobileMenuOpen; openGroup = null; closeAccount()"
@@ -162,54 +163,67 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOnOutside
 
         <ul
           id="workspace-navigation"
-          class="col-span-2 row-start-2 max-h-[55dvh] gap-3 overflow-y-auto py-3 md:flex md:max-h-none md:items-center md:gap-1 md:overflow-visible md:py-1"
+          class="col-span-2 row-start-2 max-h-[55dvh] gap-3 overflow-y-auto py-3 lg:flex lg:max-h-none lg:items-center lg:gap-1 lg:overflow-visible lg:py-1"
           :class="mobileMenuOpen ? 'grid' : 'hidden'"
         >
           <li v-for="group in groups" :key="group.id" class="relative min-w-0">
-            <div class="flex items-center gap-2 px-2 py-1 text-xs font-semibold tracking-wide text-slate-600 uppercase md:hidden">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path :d="group.icon" /></svg>
-              {{ group.label }}
-            </div>
-            <button
-              :id="`nav-trigger-${group.id}`"
-              type="button"
-              class="hidden items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-600 md:flex"
-              :class="activeGroup?.id === group.id || openGroup === group.id ? 'bg-indigo-100 text-indigo-800' : 'text-slate-600 hover:bg-white hover:text-slate-900'"
-              :aria-expanded="openGroup === group.id"
-              :aria-controls="`nav-panel-${group.id}`"
-              @click="openGroup = openGroup === group.id ? null : group.id; closeAccount()"
+            <RouterLink
+              v-if="group.direct"
+              :to="{ name: group.items[0].routeName }"
+              class="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-600"
+              :class="activeGroup?.id === group.id ? 'bg-indigo-100 text-indigo-800' : 'text-slate-600 hover:bg-white hover:text-slate-900'"
+              :aria-current="activeGroup?.id === group.id ? 'page' : undefined"
+              @click="closeNavigation(); closeAccount()"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="size-4 shrink-0" aria-hidden="true"><path :d="group.icon" /></svg>
               {{ group.label }}
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-180': openGroup === group.id }" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
-            </button>
-            <ul
-              :id="`nav-panel-${group.id}`"
-              :aria-label="group.label"
-              class="space-y-0.5 rounded-xl border border-slate-200 bg-white p-1.5 md:absolute md:left-0 md:top-full md:mt-1 md:w-56 md:shadow-lg"
-              :class="openGroup === group.id ? 'md:block' : 'md:hidden'"
-            >
-              <li v-for="item in group.items" :key="item.routeName">
-                <RouterLink :to="{ name: item.routeName }" custom v-slot="{ href, navigate }">
-                  <a
-                    :href="href"
-                    :aria-current="route.name === item.routeName ? 'page' : undefined"
-                    class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-indigo-600"
-                    :class="route.name === item.routeName ? 'bg-indigo-50 font-semibold text-indigo-800' : 'font-medium text-slate-700 hover:bg-slate-100'"
-                    @click="navigate($event); closeNavigation(true)"
-                  >
-                    <span class="size-1.5 shrink-0 rounded-full" :class="route.name === item.routeName ? 'bg-indigo-600' : 'bg-slate-300'" aria-hidden="true"></span>
-                    {{ item.label }}
-                  </a>
-                </RouterLink>
-              </li>
-            </ul>
+            </RouterLink>
+            <template v-else>
+              <div class="flex items-center gap-2 px-2 py-1 text-xs font-semibold tracking-wide text-slate-600 uppercase lg:hidden">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path :d="group.icon" /></svg>
+                {{ group.label }}
+              </div>
+              <button
+                :id="`nav-trigger-${group.id}`"
+                type="button"
+                class="hidden items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-600 lg:flex"
+                :class="activeGroup?.id === group.id || openGroup === group.id ? 'bg-indigo-100 text-indigo-800' : 'text-slate-600 hover:bg-white hover:text-slate-900'"
+                :aria-expanded="openGroup === group.id"
+                :aria-controls="`nav-panel-${group.id}`"
+                @click="openGroup = openGroup === group.id ? null : group.id; closeAccount()"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="size-4 shrink-0" aria-hidden="true"><path :d="group.icon" /></svg>
+                {{ group.label }}
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-180': openGroup === group.id }" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
+              </button>
+              <ul
+                :id="`nav-panel-${group.id}`"
+                :aria-label="group.label"
+                class="space-y-0.5 rounded-xl border border-slate-200 bg-white p-1.5 lg:absolute lg:left-0 lg:top-full lg:mt-1 lg:w-56 lg:shadow-lg"
+                :class="openGroup === group.id ? 'lg:block' : 'lg:hidden'"
+              >
+                <li v-for="item in group.items" :key="item.routeName">
+                  <RouterLink :to="{ name: item.routeName }" custom v-slot="{ href, navigate }">
+                    <a
+                      :href="href"
+                      :aria-current="route.name === item.routeName ? 'page' : undefined"
+                      class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-indigo-600"
+                      :class="route.name === item.routeName ? 'bg-indigo-50 font-semibold text-indigo-800' : 'font-medium text-slate-700 hover:bg-slate-100'"
+                      @click="navigate($event); closeNavigation(true)"
+                    >
+                      <span class="size-1.5 shrink-0 rounded-full" :class="route.name === item.routeName ? 'bg-indigo-600' : 'bg-slate-300'" aria-hidden="true"></span>
+                      {{ item.label }}
+                    </a>
+                  </RouterLink>
+                </li>
+              </ul>
+            </template>
           </li>
           <li v-if="!groups.length" class="px-2 text-sm text-slate-600">No tools available. Check Settings or ask your administrator.</li>
         </ul>
 
         <p class="col-start-2 row-start-1 ml-auto min-w-0 truncate text-right text-xs font-medium text-slate-600" :title="activeLabel">
-          <span v-if="activeGroup" class="hidden lg:inline">{{ activeGroup.label }} <span class="mx-1 text-slate-400" aria-hidden="true">/</span></span>
+          <span v-if="activeGroup && !activeGroup.direct" class="hidden lg:inline">{{ activeGroup.label }} <span class="mx-1 text-slate-400" aria-hidden="true">/</span></span>
           <span class="text-slate-800">{{ activeLabel }}</span>
         </p>
       </nav>

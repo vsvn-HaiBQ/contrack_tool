@@ -26,7 +26,6 @@ const assert = require("node:assert/strict");
     await page.locator('input[type="password"]').fill("DailyReport-test-123!");
     await page.getByRole("button", { name: "Login", exact: true }).click();
     await page.waitForURL(url => !url.pathname.includes("login"));
-    await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.getByRole("link", { name: "Daily Report", exact: true }).click();
     await expect(page.locator('input[type="file"]')).toBeEnabled();
     trackingDaily = true;
@@ -45,11 +44,30 @@ const assert = require("node:assert/strict");
     const reportTable = page.getByTestId("ticket-report-table");
     await expect(reportTable.locator("tbody.ticket-record")).toHaveCount(19);
     assert.deepEqual(await reportTable.locator(".ticket-summary > .row-number").allTextContents(), Array.from({ length: 19 }, (_, i) => String(i + 1)));
-    for (const column of ["STT", "VSJP", "VSVN", "Tiêu đề", "Phụ trách", "Trạng thái", "Thay đổi", "Nội dung báo cáo", "Chi tiết"]) {
+    for (const column of ["STT", "VSJP", "VSVN", "Tiêu đề", "Phụ trách", "Trạng thái", "Nội dung báo cáo", "Chi tiết"]) {
       await expect(reportTable.getByRole("columnheader", { name: column, exact: true })).toBeVisible();
     }
+    await expect(reportTable.getByRole("columnheader", { name: "Thay đổi", exact: true })).toHaveCount(0);
+    await expect(reportTable.locator(".update-cell")).toHaveCount(0);
     await expect(reportTable.getByRole("columnheader", { name: /Dev \(%\)/ })).toHaveCount(1);
     await expect(reportTable.getByRole("columnheader", { name: /Test \(%\)/ })).toHaveCount(1);
+    const openTickets = data.draft.tickets.filter(t => (t.status || "").trim().toLowerCase() === "open");
+    assert.ok(openTickets.length > 0);
+    for (const ticket of openTickets) {
+      const row = reportTable.locator(`tbody.ticket-record[data-ticket-key="${ticket.key}"]`);
+      await expect(row).toHaveAttribute("data-report-group", "new");
+      await expect(row.locator(".status-label")).toHaveText(ticket.status);
+      if (ticket.stages.find(s => s.name === "Dev")?.percent === 0) {
+        await expect(row.locator('[data-phase="Dev"] .progress-values')).toHaveText("— → Chưa tiến hành");
+      }
+    }
+    const openRow = reportTable.locator(`tbody.ticket-record[data-ticket-key="${openTickets[0].key}"]`);
+    await expect(reportTable.locator('.report-group-row[data-report-group="new"] .group-toggle')).toContainText("Chưa tiến hành");
+    await openRow.locator(".ticket-star").click();
+    await expect(openRow).toHaveAttribute("data-report-group", "confirm");
+    await openRow.locator(".ticket-star").click();
+    await expect(openRow).toHaveAttribute("data-report-group", "new");
+    console.log(`PASS ${openTickets.length} source Open tickets are Not started; priority toggle restores the group`);
     await page.getByLabel("Tìm ticket", { exact: true }).fill("8568");
     await expect(reportTable.locator("tbody.ticket-record")).toHaveCount(1);
     await expect(reportTable.locator(".ticket-summary > .row-number")).toHaveText("1");
@@ -85,6 +103,11 @@ const assert = require("node:assert/strict");
     console.log("PASS linked ticket codes, planned push date, missing actual date and negative budget preserved");
 
     await page.getByTestId("daily-language-toggle").click();
+    await expect(reportTable.locator('.report-group-row[data-report-group="new"] .group-toggle')).toContainText("未着手");
+    await expect(reportTable.getByRole("columnheader", { name: "更新状況", exact: true })).toHaveCount(0);
+    for (const ticket of openTickets.filter(t => t.stages.some(s => s.name === "Dev" && s.percent === 0))) {
+      await expect(reportTable.locator(`tbody.ticket-record[data-ticket-key="${ticket.key}"] [data-phase="Dev"] .progress-values`)).toHaveText("— → 未着手");
+    }
     await expect(reportTable.getByRole("columnheader", { name: "No.", exact: true })).toBeVisible();
     await expect(reportTable.getByRole("columnheader", { name: "報告内容", exact: true })).toBeVisible();
     await expect(pending.getByTestId("estimate-tasks").locator(":scope > summary")).toContainText("詳細作業");
@@ -117,7 +140,11 @@ const assert = require("node:assert/strict");
     await page.getByRole("button", { name: "プレゼンテーション ↗", exact: true }).click();
     const presentation = page.getByTestId("daily-presentation");
     await expect(presentation).toBeVisible();
-    assert.deepEqual(await presentation.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "done"]);
+    assert.deepEqual(await presentation.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "new", "done"]);
+    await expect(presentation.locator('.present-group[data-report-group="new"] .group-title')).toContainText("未着手");
+    for (const ticket of openTickets) {
+      await expect(presentation.locator(`.present-group[data-report-group="new"] details.ticket[data-ticket-key="${ticket.key}"]`)).toHaveCount(1);
+    }
     await expect(presentation.locator(".group-title").first()).toContainText("優先確認");
     await expect(presentation.locator(`details.ticket[data-ticket-key="${pendingData.key}"]`)).toHaveCount(1);
     await expect(presentation.getByText("追加40時間の実施判断待ち", { exact: true })).toBeVisible();

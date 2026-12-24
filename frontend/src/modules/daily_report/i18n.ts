@@ -92,6 +92,7 @@ export const japanese: Record<string, string> = {
   "Ưu tiên confirm": "優先確認",
   "Bỏ ưu tiên confirm": "優先確認を解除",
   "Đang tiến hành": "進行中",
+  "Chưa tiến hành": "未着手",
   "Pending": "保留",
   "Đã xong": "完了",
   "Bấm sao để đưa ticket vào nhóm Ưu tiên confirm.": "星をクリックすると、チケットを優先確認グループへ移動します。",

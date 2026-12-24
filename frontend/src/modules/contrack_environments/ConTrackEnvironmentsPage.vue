@@ -224,7 +224,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
     </nav>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-semibold">ConTrack</h1>
+        <h1 class="text-2xl font-semibold">ConTrack Rebuild</h1>
         <p class="mt-1 text-sm text-neutral-500">Nhập ZIP thu thập từ khách hàng để tạo DB sample và chuyển môi trường ConTrack.</p>
       </div>
       <button class="rounded-lg border border-neutral-200 px-4 py-2 text-sm disabled:opacity-50" :disabled="loading || submitting" @click="refresh(true)">Refresh</button>
