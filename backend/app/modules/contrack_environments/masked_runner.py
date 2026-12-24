@@ -18,13 +18,13 @@ import ipaddress
 if __package__:
     from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
     from .masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
-    from .masked_repository import SVNRepositories, digest, make_repository_plan, public_base, scope_key
+    from .masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, scope_key
     from .sample_profile import literal, qi
     from .sample_runner import SampleRunner
 else:
     from host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
     from masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
-    from masked_repository import SVNRepositories, digest, make_repository_plan, public_base, scope_key
+    from masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, scope_key
     from sample_profile import literal, qi
     from sample_runner import SampleRunner
 
@@ -77,6 +77,14 @@ ERRORS = {
     'MASKED_SOURCE_CHANGED': 'The active environment changed. Refresh before retrying.',
     'MASKED_REPOSITORY_ENDPOINT_MISMATCH': 'The demo SVN URL does not reach the repository created for this environment. Check svnserve root, address and port.',
     'MASKED_SVN_OPERATION_FAILED': 'Check SVN tools, svnserve, filesystem access and the demo URL. Customer repositories were not contacted.',
+    'MASKED_SVN_CONNECTION_REFUSED': 'The demo SVN endpoint refused the connection. Check svnserve service, listening address/port and firewall on the Linux host.',
+    'MASKED_SVN_NAME_RESOLUTION_FAILED': 'The host cannot resolve the demo SVN hostname. Check masked_dumps.public_url and host DNS.',
+    'MASKED_SVN_CONNECTION_TIMEOUT': 'The demo SVN connection timed out. Check the configured address, routing and firewall.',
+    'MASKED_SVN_AUTHENTICATION_FAILED': 'Demo SVN rejected authentication or authorization. Check svnserve.conf, anonymous read access and demo account configuration.',
+    'MASKED_SVN_PERMISSION_DENIED': 'SVN could not access a repository or file. Check permissions for both the SSH runner user and svnserve service user, including parent directories.',
+    'MASKED_SVN_STORAGE_FULL': 'SVN storage is full or over quota. Check available space and inodes on the repository filesystem.',
+    'MASKED_SVN_REPOSITORY_UNAVAILABLE': 'The demo URL does not expose an accessible SVN repository. Check svnserve --root, the environment/repository suffix and filesystem permissions.',
+    'MASKED_SVN_PATH_NOT_FOUND': 'SVN could not find a repository or file path. Check the failed stage, svnserve --root and the full demo URL from the plan.',
     'MASKED_REPOSITORY_CONTENT_CHANGED': 'A demo repository file changed after preparation. Create a fresh environment.',
     'MASKED_REPOSITORY_CHANGED': 'The paired repository changed after validation. Create a fresh environment.',
     'MASKED_DATABASE_CHANGED': 'The staged database changed after validation. Review and build a fresh environment.',
@@ -94,6 +102,8 @@ def failure_details(exc):
     detail = {'exception_type': type(exc).__name__}
     if isinstance(exc, MaskedRestoreError):
         detail['restore'] = exc.restore_diagnostic
+    if isinstance(exc, MaskedSVNError):
+        detail['svn'] = dict(exc.svn_diagnostic)
     if isinstance(exc, subprocess.TimeoutExpired):
         code = 'MASKED_COMMAND_TIMEOUT'
         if type(exc.timeout) in (int, float) and 0 < exc.timeout <= 86400:
@@ -598,6 +608,13 @@ class MaskedRunner:
             log(action, 'Completed')
         except Exception as exc:
             code, diagnostic = failure_details(exc)
+            if isinstance(exc, MaskedSVNError):
+                try:
+                    atomic(directory / 'svn.stderr.log', exc.stderr, 0o600)
+                    diagnostic['svn']['private_log'] = 'svn.stderr.log'
+                    save_json(directory / 'svn-diagnostic.json', diagnostic['svn'])
+                except OSError:
+                    pass  # Keep the SVN failure even when diagnostic storage is unavailable.
             field = (' Field: ' + exc.field + '.') if isinstance(exc, RunnerError) and exc.field and re.fullmatch(r'[A-Za-z0-9_.]{1,100}', exc.field) else ''
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,
                 'message': ERRORS.get(code, 'Check this job, Docker resources, dump compatibility and host configuration.') + field + health_diagnostic(exc),
@@ -613,7 +630,7 @@ class MaskedRunner:
                 if request['action'] == 'activate':
                     environment['latest_validation'] = {'status': 'FAILED', 'checked_at': stamp(), 'code': code}
                 environment['last_error'] = state['error']
-            log(state.get('step', 'failed'), 'FAILED ' + code + ' ' + json.dumps(diagnostic, sort_keys=True)
+            log(diagnostic.get('svn', {}).get('stage', state.get('step', 'failed')), 'FAILED ' + code + ' ' + json.dumps(diagnostic, sort_keys=True)
                 + '; isolated DB/repository resources and backups retained.')
         persist()
         return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'MASKED_OPERATION_FAILED')}

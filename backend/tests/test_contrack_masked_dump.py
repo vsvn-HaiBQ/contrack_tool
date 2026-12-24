@@ -24,7 +24,7 @@ from app.modules.contrack_environments.config import EnvironmentError
 from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, save_json, sha256
 from app.modules.contrack_environments.masked_database import MaskedDatabase, MaskedRestoreError, archive_versions, restore_failure
 from app.modules.contrack_environments.masked_fixtures import SUPPORTED, document, relative_path
-from app.modules.contrack_environments.masked_repository import SVNRepositories, make_repository_plan
+from app.modules.contrack_environments.masked_repository import MaskedSVNError, SVNRepositories, make_repository_plan
 from app.modules.contrack_environments.masked_runner import MASKED_PROTOCOL, MaskedRunner, demo_jdbc, failure_details, masked_fingerprint
 from app.modules.contrack_environments.masked_service import MaskedDumpService
 from app.modules.contrack_environments.state import EnvironmentLock, RuntimeStateService, read_yaml, write_yaml
@@ -41,6 +41,52 @@ def bridge_inspection(environment_id):
             {'Id': network_id, 'Driver': 'bridge', 'Internal': True, 'Options': None,
              'Labels': {'contrack.masked.environment': environment_id},
              'IPAM': {'Config': [{'Subnet': '172.29.0.0/16'}]}})
+
+
+class SVNDiagnosticTests(unittest.TestCase):
+    def test_svn_errors_expose_fixed_diagnostics_without_credentials_or_paths(self):
+        for message, category in (
+            ('Connection refused', 'CONNECTION_REFUSED'),
+            ('Name or service not known', 'NAME_RESOLUTION_FAILED'),
+            ('Connection timed out', 'CONNECTION_TIMEOUT'),
+            ('Authorization failed', 'AUTHENTICATION_FAILED'),
+            ('Permission denied', 'PERMISSION_DENIED'),
+            ('No space left on device', 'STORAGE_FULL'),
+            ('Unable to open repository', 'REPOSITORY_UNAVAILABLE'),
+            ('File not found: revision 1', 'PATH_NOT_FOUND'),
+            ('Unknown failure', 'OPERATION_FAILED'),
+        ):
+            with self.subTest(category=category):
+                stderr = ('svn: E170013: ' + message + " 'svn://user:secret-password@demo/private-customer-path'\n").encode()
+                error = MaskedSVNError(['svn', 'info', 'svn://demo/private-customer-path'], stderr, 1)
+                code, diagnostic = failure_details(error)
+                self.assertEqual(code, 'MASKED_SVN_' + category)
+                self.assertEqual(diagnostic['svn']['category'], category)
+                self.assertEqual(diagnostic['svn']['svn_codes'], ['E170013'])
+                self.assertEqual(diagnostic['svn']['access'], 'network')
+                self.assertNotIn('secret-password', json.dumps(diagnostic))
+                self.assertNotIn('private-customer-path', json.dumps(diagnostic))
+                self.assertNotIn('secret-password', str(error))
+                self.assertEqual(error.stderr, stderr)
+
+    def test_local_import_failure_has_its_own_stage_and_keeps_exit_status(self):
+        result = SimpleNamespace(returncode=1, stdout=b'', stderr=b'svn: E000013: Permission denied\n')
+        with tempfile.TemporaryDirectory() as temporary:
+            manager = SVNRepositories(Path(temporary), {'public_url': 'svn://demo'})
+            with patch('app.modules.contrack_environments.masked_repository.subprocess.run', return_value=result) as run:
+                with self.assertRaises(MaskedSVNError) as caught:
+                    manager._run(['svn', 'import', 'private-path', 'file:///private-repo'], 'repository_import')
+            self.assertEqual(run.call_args.kwargs['stderr'], subprocess.PIPE)
+            diagnostic = caught.exception.svn_diagnostic
+            self.assertEqual(diagnostic['stage'], 'repository_import')
+            self.assertEqual(diagnostic['access'], 'local')
+            self.assertEqual(diagnostic['exit_code'], 1)
+
+    def test_svn_code_extraction_is_bounded_and_raw_error_is_private(self):
+        stderr = b'svn: E170013: first\nsvn: E170013: duplicate\nsecret E000001: ignored\n' + b'x' * 100000
+        error = MaskedSVNError(['svnlook', 'cat', 'private-repo'], stderr, 1)
+        self.assertEqual(error.svn_diagnostic['svn_codes'], ['E170013'])
+        self.assertLessEqual(len(error.stderr), 65536)
 
 
 class ArchiveDiagnosticTests(unittest.TestCase):

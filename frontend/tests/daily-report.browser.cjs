@@ -52,8 +52,8 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     console.log("PASS VI/JP preparation controls and language persistence without data mutations");
     await setDay("2026-12-23");
     await upload("2026-12-23", "before");
-    const pending = page.locator("details.ticket").filter({ hasText: "JP:8568" });
-    await pending.locator(":scope > summary").click();
+    const pending = page.locator("tbody.ticket-record").filter({ hasText: "#8568" });
+    await pending.locator(".ticket-toggle").click();
     await pending.getByLabel("Ghim báo cáo chi tiết").check();
     await pending.locator(".editor-grid > div").first().getByLabel("Tình hình", { exact: true }).fill("Chờ VSJP quyết định phần bổ sung 40h");
     await pending.locator(".editor-grid > div").nth(1).getByLabel("状況", { exact: true }).fill("VSJPの追加40時間の判断待ち");
@@ -86,16 +86,17 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
 
     await setDay("2026-12-24");
     await upload("2026-12-24", "after");
-    const nextPending = page.locator("details.ticket").filter({ hasText: "JP:8568" });
-    await expectVisible(nextPending.getByText("68% → 76%", { exact: true }));
-    await expectVisible(nextPending.getByText("+8 điểm %", { exact: true }));
-    await expectVisible(nextPending.getByText("50% → 50%", { exact: true }));
+    const nextPending = page.locator("tbody.ticket-record").filter({ hasText: "#8568" });
+    const nextPendingBody = nextPending.locator(".ticket-body");
+    await expectVisible(nextPendingBody.getByText("68% → 76%", { exact: true }));
+    await expectVisible(nextPendingBody.getByText("+8 điểm %", { exact: true }));
+    await expectVisible(nextPendingBody.getByText("50% → 50%", { exact: true }));
     assert.match(await page.locator(".source-line").innerText(), /2026-12-23/);
     console.log("PASS baseline date and per-stage +8 / unchanged 0 point deltas");
 
-    const testing = page.locator("details.ticket").filter({ hasText: "JP:8569" });
-    assert.match(await testing.locator(":scope > summary").innerText(), /Testing[\s\S]*Chưa thấy thay đổi/);
-    await testing.locator(":scope > summary").click();
+    const testing = page.locator("tbody.ticket-record").filter({ hasText: "#8569" });
+    assert.match(await testing.locator(":scope > .ticket-summary").innerText(), /Testing[\s\S]*Chưa thấy thay đổi/);
+    await testing.locator(".ticket-toggle").click();
     assert.equal(await testing.locator(".alert").count(), 0);
     assert.equal(await page.locator(".warning").count(), 0);
     console.log("PASS Dev 100% + Testing valid; unchanged progress is not a missed-update accusation");
@@ -114,7 +115,7 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Lấy tiến độ từ Box", exact: true }).click();
     await boxFailed;
     await expectVisible(page.getByRole("alert").filter({ hasText: "Đang giữ bản đã lưu" }));
-    await expectVisible(nextPending.getByText("68% → 76%", { exact: true }));
+    await expectVisible(nextPendingBody.getByText("68% → 76%", { exact: true }));
     const analyzed = response("2026-12-24/analyze");
     await page.getByRole("button", { name: "Phân tích bản nháp", exact: true }).click();
     await analyzed;

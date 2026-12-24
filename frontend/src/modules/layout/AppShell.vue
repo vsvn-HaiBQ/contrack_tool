@@ -178,7 +178,8 @@ onBeforeUnmount(() => {
       @pin-version="handlePinVersion"
     />
     <main
-      class="mx-auto grid w-full max-w-7xl gap-8 px-4 py-6 sm:px-6 lg:px-8"
+      class="mx-auto grid w-full min-w-0 gap-8 px-4 py-6 sm:px-6 lg:px-8"
+      :class="router.currentRoute.value.name === 'daily-report' ? 'max-w-[1600px]' : 'max-w-7xl'"
     >
       <RouterView v-slot="{ Component, route }">
         <KeepAlive>

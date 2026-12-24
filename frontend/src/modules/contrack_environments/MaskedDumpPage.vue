@@ -269,6 +269,13 @@ onBeforeUnmount(() => { disposed = true; ++detailRevision; if (timer) clearTimeo
         <div class="sm:col-span-2"><dt>Log riêng cho quản trị viên</dt><dd class="break-all">runs/masked-dumps/{{ selectedJob.environment_id }}/{{ selectedJob.error.restore.private_log }}</dd></div>
       </dl>
       <p v-else-if="selectedJob.error?.exception_type" class="text-xs text-neutral-600">Loại lỗi: {{ selectedJob.error.exception_type }}<template v-if="selectedJob.error.os_error"> · {{ selectedJob.error.os_error }}</template><template v-if="selectedJob.error.timeout_seconds"> · timeout {{ selectedJob.error.timeout_seconds }} giây</template></p>
+      <dl v-if="selectedJob.error?.svn" class="grid gap-2 rounded-xl bg-red-50 p-4 text-sm text-red-900 sm:grid-cols-2">
+        <div><dt>Chẩn đoán SVN</dt><dd class="font-medium">{{ selectedJob.error.svn.category }}</dd></div>
+        <div><dt>Thao tác lỗi</dt><dd>{{ selectedJob.error.svn.tool }} {{ selectedJob.error.svn.operation }} · {{ selectedJob.error.svn.access === 'network' ? 'URL SVN demo' : 'Repository/file trên host' }}</dd></div>
+        <div v-if="selectedJob.error.svn.stage"><dt>Bước lỗi</dt><dd>{{ selectedJob.error.svn.stage }}</dd></div>
+        <div v-if="selectedJob.error.svn.svn_codes.length"><dt>Mã SVN</dt><dd>{{ selectedJob.error.svn.svn_codes.join(', ') }}</dd></div>
+        <div v-if="selectedJob.error.svn.private_log" class="sm:col-span-2"><dt>Log riêng cho quản trị viên</dt><dd class="break-all">runs/masked-dumps/{{ selectedJob.run_id }}/{{ selectedJob.error.svn.private_log }}</dd></div>
+      </dl>
       <p v-if="['FAILED', 'INTERRUPTED'].includes(selectedJob.status)" class="text-sm">Lỗi và tài nguyên tạm được giữ lại. Với lỗi phân tích dump hoặc thay đổi DB/kế hoạch sau khi đã bắt đầu tạo, nhập dump thành môi trường mới. Với lỗi dịch vụ SVN tạm thời, khôi phục dịch vụ tại URL đã chọn rồi thử lại bước tạo.</p>
       <details :open="running(selectedJob) || selectedJob.status === 'FAILED'"><summary class="cursor-pointer text-sm font-medium">Log xử lý</summary><pre class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-neutral-900 p-4 text-xs leading-6 text-neutral-100">{{ selectedJob.log || 'Đang chờ log đầu tiên…' }}</pre></details>
     </section>

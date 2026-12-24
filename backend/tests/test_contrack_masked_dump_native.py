@@ -19,7 +19,7 @@ import test_contrack_masked_dump as unit
 from test_contrack_version_switch import LocalBridge
 from app.modules.contrack_environments.host_runner import RunnerError, save_json
 from app.modules.contrack_environments.masked_database import ADMIN, MaskedDatabase, MaskedRestoreError
-from app.modules.contrack_environments.masked_repository import SVNRepositories
+from app.modules.contrack_environments.masked_repository import MaskedSVNError, SVNRepositories
 from app.modules.contrack_environments.masked_runner import MaskedRunner
 from app.modules.contrack_environments.masked_service import MaskedDumpService
 from app.modules.contrack_environments.state import RuntimeStateService, read_yaml
@@ -126,8 +126,13 @@ UPDATE file SET hash_commit='SOURCE_GIT_COMMIT' WHERE project_id='p1';
                 host.command = command
                 self.s = MaskedDumpService(self.settings, LocalBridge(host))
                 actual_svn = SVNRepositories._command
+                fail_svn_endpoint = repository_mode == 'github_to_svn'
                 def svn_command(args):
+                    nonlocal fail_svn_endpoint
                     prefix = 'svn://demo.internal:3690/'
+                    if fail_svn_endpoint and args[:2] == ['svn', 'info'] and any(str(a).startswith(prefix) for a in args):
+                        fail_svn_endpoint = False
+                        raise MaskedSVNError(args, b'svn: E170013: Unable to connect\nsvn: E000111: Connection refused private-customer-path\n', 1)
                     translated = [str(a).replace(prefix, (self.root / 'runtime/repositories/masked-dumps').as_uri() + '/') for a in args]
                     return actual_svn(translated)
                 with patch.object(SVNRepositories, '_command', staticmethod(svn_command)):
@@ -160,6 +165,20 @@ UPDATE file SET hash_commit='SOURCE_GIT_COMMIT' WHERE project_id='p1';
                     planned = action('plan', scopes=[unit.SCOPE], repository_mode=repository_mode)
                     self.assertEqual(planned['status'], 'SUCCESS', planned)
                     self.assertEqual(planned['result']['plan']['issues'], [])
+                    if repository_mode == 'github_to_svn':
+                        failed_svn = action('prepare', plan_id=planned['run_id'], war_id='WAR-520-release')
+                        self.assertEqual(failed_svn['status'], 'FAILED', failed_svn)
+                        self.assertEqual(failed_svn['error']['code'], 'MASKED_SVN_CONNECTION_REFUSED')
+                        self.assertEqual(failed_svn['step'], 'repository_endpoint')
+                        self.assertEqual(failed_svn['error']['svn']['stage'], 'repository_endpoint')
+                        self.assertEqual(failed_svn['error']['svn']['private_log'], 'svn.stderr.log')
+                        self.assertNotIn('private-customer-path', json.dumps(failed_svn))
+                        failed_dir = self.s.job_dir(failed_svn['run_id'])
+                        self.assertIn('private-customer-path', (failed_dir / 'svn.stderr.log').read_text())
+                        self.assertEqual(json.loads((failed_dir / 'svn-diagnostic.json').read_text())['category'], 'CONNECTION_REFUSED')
+                        if os.name == 'posix':
+                            self.assertEqual((failed_dir / 'svn.stderr.log').stat().st_mode & 0o777, 0o600)
+                        self.assertEqual(sql("SELECT repository FROM repository_setting WHERE project_id='p1'"), 'GitHub')
                     prepared = action('prepare', plan_id=planned['run_id'], war_id='WAR-520-release')
                     self.assertEqual(prepared['status'], 'SUCCESS', prepared)
                     self.assertEqual(self.s.detail(env_id)['status'], 'READY')

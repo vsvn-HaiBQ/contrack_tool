@@ -4,6 +4,7 @@ export type MaskedScope = { project_id: string; branch_uuid: string; project_nam
 export type RepositoryMode = 'preserve' | 'github_to_svn';
 export type MaskedError = {
   code: string; message: string; exception_type?: string; os_error?: string; timeout_seconds?: number;
+  svn?: { category: string; tool: string; operation: string; access: string; stage?: string; exit_code: number; svn_codes: string[]; private_log?: string };
   restore?: { category: string; private_log: string; table?: string; column?: string; constraint?: string; extension?: string; role?: string };
 };
 export type MaskedJob = {

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from urllib.parse import quote, urlsplit
 import xml.etree.ElementTree as ET
@@ -27,6 +28,37 @@ def scope_key(row):
 
 def repository_key(row):
     return str(row.get('project_id', '')), str(row.get('repository_uuid', ''))
+
+
+class MaskedSVNError(RunnerError):
+    """Expose fixed diagnostics only; raw SVN errors can contain paths or credentials."""
+    def __init__(self, args, stderr, returncode):
+        text = stderr.decode('utf-8', errors='replace')
+        message = text.lower()
+        category = 'OPERATION_FAILED'
+        for name, phrases in (
+            ('CONNECTION_REFUSED', ('connection refused', 'actively refused')),
+            ('NAME_RESOLUTION_FAILED', ('name or service not known', 'temporary failure in name resolution', 'no such host is known', 'could not resolve hostname')),
+            ('CONNECTION_TIMEOUT', ('connection timed out', 'operation timed out')),
+            ('AUTHENTICATION_FAILED', ('authentication failed', 'authorization failed', 'not authorized', 'no more credentials', 'no access allowed')),
+            ('PERMISSION_DENIED', ('permission denied', 'access is denied')),
+            ('STORAGE_FULL', ('no space left on device', 'disk quota exceeded')),
+            ('REPOSITORY_UNAVAILABLE', ('no repository found', 'unable to open repository', 'could not open the requested svn filesystem')),
+            ('PATH_NOT_FOUND', ('non-existent in revision', 'path not found', 'does not exist', 'not found', 'no such file or directory')),
+        ):
+            if any(phrase in message for phrase in phrases):
+                category = name
+                break
+        super().__init__('MASKED_SVN_' + category)
+        self.stderr = stderr[-65536:]
+        self.svn_diagnostic = {
+            'category': category,
+            'tool': args[0] if args[0] in ('svn', 'svnadmin', 'svnlook') else 'unknown',
+            'operation': args[1] if len(args) > 1 and args[1] in ('create', 'youngest', 'import', 'info', 'cat') else 'unknown',
+            'access': 'network' if any(str(a).startswith('svn://') for a in args) else 'local',
+            'exit_code': returncode,
+            'svn_codes': sorted(set(re.findall(r'^svn(?:admin|look)?:\s*([EW]\d{6}):', text, flags=re.M)))[:10],
+        }
 
 
 def public_base(value):
@@ -192,10 +224,17 @@ class SVNRepositories:
         if os.name == 'posix':
             # Forced SSH commands can otherwise inherit the C locale and reject Japanese paths.
             environment['LC_ALL'] = 'C.UTF-8'
-        result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1800, check=False, env=environment)
+        result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800, check=False, env=environment)
         if result.returncode:
-            raise RunnerError('MASKED_SVN_OPERATION_FAILED')
+            raise MaskedSVNError(args, result.stderr, result.returncode)
         return result.stdout
+
+    def _run(self, args, stage):
+        try:
+            return self.command(args)
+        except MaskedSVNError as exc:
+            exc.svn_diagnostic['stage'] = stage
+            raise
 
     def provision(self, directory, plan, log):
         target = inside(self.storage, plan['environment_id'])
@@ -207,6 +246,7 @@ class SVNRepositories:
             if not repo['selected']:
                 continue
             key = repo['key']
+            log('repository_files', key + ': preparing synthetic document files.')
             path, content = inside(target, key), inside(local, key)
             content.mkdir(exist_ok=True, mode=0o700)
             expected = [n for n in plan['nodes'] if n['repository_key'] == key]
@@ -230,7 +270,8 @@ class SVNRepositories:
                 # Marker is outside the SVN repository and records ownership before first creation.
                 save_json(marker, identity)
             if not path.exists():
-                self.command(['svnadmin', 'create', str(path)])
+                log('repository_create', key + ': creating the local SVN repository.')
+                self._run(['svnadmin', 'create', str(path)], 'repository_create')
                 passwd = self.config.get('svn_password_file')
                 conf = '[general]\nanon-access = read\nauth-access = ' + ('write' if passwd else 'none') + '\n'
                 if passwd:
@@ -239,30 +280,38 @@ class SVNRepositories:
                         raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID')
                     conf += 'password-db = ' + str(password_path) + '\n'
                 atomic(path / 'conf/svnserve.conf', conf.encode(), 0o600)
-            youngest = self.command(['svnlook', 'youngest', str(path)]).decode().strip()
+            log('repository_revision', key + ': reading the local repository revision.')
+            youngest = self._run(['svnlook', 'youngest', str(path)], 'repository_revision').decode().strip()
             if youngest == '0' and (expected or any(b['path'] for b in plan['bindings'] if b['repository_key'] == key)):
-                self.command(['svn', 'import', str(content), path.as_uri(), '--non-interactive', '--no-ignore',
-                              '--no-auto-props', '-m', 'ConTrack synthetic demo ' + plan['environment_id']])
-            report = self.inspect_repository(path, repo['target_url'], expected)
+                log('repository_import', key + ': importing demo files into the local repository.')
+                self._run(['svn', 'import', str(content), path.as_uri(), '--non-interactive', '--no-ignore',
+                           '--no-auto-props', '-m', 'ConTrack synthetic demo ' + plan['environment_id']], 'repository_import')
+            report = self.inspect_repository(path, repo['target_url'], expected, log=log)
             reports.append({'repository_key': key, **report})
             log('repository', key + ': ' + str(len(expected)) + ' physical files verified.')
         return reports
 
-    def inspect_repository(self, path, public_url, expected):
+    def inspect_repository(self, path, public_url, expected, *, log=None):
         # A literal trailing @ disambiguates filenames containing SVN peg-revision syntax.
-        local = ET.fromstring(self.command(['svn', 'info', '--xml', '--non-interactive', path.as_uri() + '@']))
-        remote = ET.fromstring(self.command(['svn', 'info', '--xml', '--non-interactive', public_url + '@']))
+        if log:
+            log('repository_local_info', path.name + ': checking local repository identity.')
+        local = ET.fromstring(self._run(['svn', 'info', '--xml', '--non-interactive', path.as_uri() + '@'], 'repository_local_info'))
+        if log:
+            log('repository_endpoint', path.name + ': checking the configured demo SVN URL through svnserve.')
+        remote = ET.fromstring(self._run(['svn', 'info', '--xml', '--non-interactive', public_url + '@'], 'repository_endpoint'))
         uuid = local.findtext('.//repository/uuid')
         if not uuid or remote.findtext('.//repository/uuid') != uuid:
             raise RunnerError('MASKED_REPOSITORY_ENDPOINT_MISMATCH')
-        revision = self.command(['svnlook', 'youngest', str(path)]).decode().strip()
+        revision = self._run(['svnlook', 'youngest', str(path)], 'repository_revision').decode().strip()
+        if log:
+            log('repository_verify_files', path.name + ': checking demo file bytes and published paths.')
         files = []
         for node in expected:
-            data = self.command(['svnlook', 'cat', str(path), node['path']])
+            data = self._run(['svnlook', 'cat', str(path), node['path']], 'repository_file_read')
             if hashlib.sha256(data).hexdigest() != node['sha256']:
                 raise RunnerError('MASKED_REPOSITORY_CONTENT_CHANGED')
             url = public_url + '/' + '/'.join(quote(p, safe='') for p in node['path'].split('/'))
-            info = ET.fromstring(self.command(['svn', 'info', '--xml', '--non-interactive', url + '@']))
+            info = ET.fromstring(self._run(['svn', 'info', '--xml', '--non-interactive', url + '@'], 'repository_file_info'))
             entry = info.find('entry')
             commit = info.find('.//commit')
             if entry is None or entry.get('kind') != 'file' or commit is None:

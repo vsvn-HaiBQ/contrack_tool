@@ -109,6 +109,47 @@ Khi kích hoạt, dùng **working copy mới trên client** cho repository đã 
 
 Test tự động kiểm tra archive/giới hạn upload, phân quyền, mapping, định dạng file, SVN thật, scope/tag/timestamp, vòng đời job, kích hoạt và khôi phục. Test PostgreSQL tích hợp có thể bật bằng `CT_MASKED_PG_BIN` trỏ tới thư mục chứa `initdb`, `postgres`, `pg_ctl`, `psql`, `pg_dump`, `pg_restore`; test khởi tạo cluster tạm riêng, không dùng DB đang chạy. Docker/Tomcat thật và ConTrack Windows client cần kiểm chứng thêm trên môi trường Linux demo.
 
+## Lỗi khi tạo repository SVN
+
+`MASKED_SVN_OPERATION_FAILED` ở các bản cũ chỉ có nghĩa một lệnh SVN trả lỗi: code bỏ stderr nên không phân biệt được lỗi tạo repo, import file trên host hay truy cập `public_url`. Không thể kết luận dịch vụ chưa chạy chỉ dựa vào mã này.
+
+Bản mới ghi rõ các bước `repository_create`, `repository_revision`, `repository_import`, `repository_local_info`, `repository_endpoint`, `repository_verify_files`. Khi lỗi, giao diện hiển thị thao tác (`svnadmin create`, `svn import`, `svn info`...), truy cập local hay qua URL, mã SVN và nhóm lỗi:
+
+| Mã lỗi | Kiểm tra |
+| --- | --- |
+| `MASKED_SVN_CONNECTION_REFUSED` | Dịch vụ svnserve, địa chỉ lắng nghe, port và firewall |
+| `MASKED_SVN_NAME_RESOLUTION_FAILED` | Hostname trong `public_url` và DNS trên Linux host |
+| `MASKED_SVN_CONNECTION_TIMEOUT` | Địa chỉ, định tuyến và firewall |
+| `MASKED_SVN_AUTHENTICATION_FAILED` | Quyền đọc anonymous hoặc tài khoản demo trong cấu hình SVN |
+| `MASKED_SVN_PERMISSION_DENIED` | Quyền thư mục/file cho cả SSH runner user và SVN service user, kể cả thư mục cha |
+| `MASKED_SVN_STORAGE_FULL` | Dung lượng, inode và quota của filesystem chứa repo |
+| `MASKED_SVN_REPOSITORY_UNAVAILABLE`, `MASKED_SVN_PATH_NOT_FOUND` | `svnserve --root`, URL đầy đủ và đường dẫn/file tại bước lỗi |
+| `MASKED_SVN_OPERATION_FAILED` | Quản trị viên đọc log riêng nếu lỗi chưa được phân loại |
+
+Chạy các kiểm tra chỉ đọc sau trên **Linux host**, bằng user SSH runner (hiện tại là `vsvndev`):
+
+```bash
+command -v svn svnadmin svnlook
+systemctl status contrack-demo-svn --no-pager
+systemctl show contrack-demo-svn -p User -p Group -p ExecStart
+ss -ltnp 'sport = :3690'
+```
+
+Nếu chưa cài service, thực hiện bước cấu hình SVN ở phần quản trị viên bên trên. Nếu đã có SVN service khác dùng port 3690, kiểm tra service đó và root đang phục vụ trước khi thay đổi; không khởi chạy thêm một svnserve tranh cùng port.
+
+Sau đó lấy **URL đầy đủ của repository trong kế hoạch**, thay `<environment-id>` và `<repository-key>` bằng giá trị thật, ví dụ:
+
+```bash
+svn info --non-interactive 'svn://10.166.136.7:3690/<environment-id>/<repository-key>'
+svnlook uuid '/home/vsvndev/Contrack-Recreate/contrack-env/runtime/repositories/masked-dumps/<environment-id>/<repository-key>'
+```
+
+`public_url` là URL gốc, không phải bản thân một SVN repository. Với `--root=.../runtime/repositories/masked-dumps`, URL đầy đủ là `svn://10.166.136.7:3690/<environment-id>/<repository-key>`. Nếu service đang dùng `--root=.../runtime/repositories`, URL gốc tương ứng phải thêm `/masked-dumps`. Lệnh `svn info` chỉ vào URL gốc có thể báo không tìm thấy repo dù svnserve vẫn chạy. Tool đối chiếu UUID local và remote để tránh dùng nhầm repository.
+
+Chẩn đoán đã lọc được lưu trong job tạo tại `runs/masked-dumps/<prepare-job-id>/svn-diagnostic.json`; tối đa 64 KiB stderr cuối được giữ riêng tại `svn.stderr.log`, quyền 600. API và `run.log` không trả raw stderr vì có thể chứa tên đường dẫn hoặc thông tin đăng nhập. Không gửi toàn bộ log riêng lên chat.
+
+Sau khi cập nhật đồng bộ source/backend/frontend/host helpers và chạy lại launcher, có thể bấm **Thử lại tạo môi trường** để lấy chẩn đoán mới. Khi chỉ sửa dịch vụ/quyền tại đúng URL của kế hoạch cũ, tool giữ DB staging và tái sử dụng repo đã import, không thêm revision thứ hai nếu nội dung đã tạo. Nếu phải đổi URL hoặc kế hoạch sau khi đã bắt đầu tạo, nhập dump thành môi trường mới; không xóa repo hay sửa marker để ép dùng lại.
+
 ## Lỗi trong lúc đọc archive
 
 Các bản cũ gộp kiểm tra archive và tạo PostgreSQL tạm vào `archive_check`, và có thể chỉ ghi `MASKED_OPERATION_FAILED` cho exception Python. Dòng này không chứng minh dump bị hỏng. Cập nhật backend và host helper cùng bản source để nhận các bước/mã lỗi cụ thể:
