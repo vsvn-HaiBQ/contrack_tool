@@ -35,6 +35,7 @@ ERRORS = {
     'MASKED_DISABLED': 'Enable masked_dumps in the host configuration.',
     'MASKED_HOST_UPDATE_REQUIRED': 'Update the backend image and the complete host helper set together.',
     'MASKED_REPOSITORY_CONFIG_INVALID': 'Configure an externally reachable svn:// URL and the managed repository directory.',
+    'MASKED_REPOSITORY_MODE_INVALID': 'Choose preserve or the explicit GitHub-to-SVN demo conversion and review a fresh plan.',
     'MASKED_DATABASE_CONFIG_INVALID': 'Configure PostgreSQL 16/17 and a locally available matching Docker image.',
     'MASKED_DATABASE_ENDPOINT_INVALID': 'Cannot resolve a valid IPv4 address on the dedicated internal bridge. Check Docker network identity, subnet and host bridge access; no external network was attached.',
     'MASKED_POSTGRES_VERSION_UNSUPPORTED': 'The archive needs a newer PostgreSQL/pg_restore version. Configure a matching image.',
@@ -253,9 +254,14 @@ class MaskedRunner:
                 issues.append(name + ': ' + str(count) + ' orphan rows in the selected scope; masking may have broken a key relationship.')
         return {'tree_files': reports, 'issues': issues, 'client_test': 'NOT_TESTED', 'parse_jump': 'NOT_VERIFIED'}
 
-    def plan(self, db, metadata, scopes, environment):
-        inventory = db.inventory(metadata, scopes)
-        plan = make_repository_plan(inventory, scopes, self.config['public_url'], environment['id'], max_files=self.config.get('max_files', 10000))
+    @staticmethod
+    def plan_inventory(db, metadata, scopes, repository_mode='preserve'):
+        return db.inventory(metadata, scopes, include_binding_flags=repository_mode == 'github_to_svn')
+
+    def plan(self, db, metadata, scopes, environment, repository_mode='preserve'):
+        inventory = self.plan_inventory(db, metadata, scopes, repository_mode)
+        plan = make_repository_plan(inventory, scopes, self.config['public_url'], environment['id'],
+                                    max_files=self.config.get('max_files', 10000), repository_mode=repository_mode)
         audit = self.audit(db, metadata, scopes)
         plan['issues'] = sorted(set([*plan['issues'], *audit['issues']]))
         plan['audit'] = audit
@@ -273,7 +279,11 @@ class MaskedRunner:
         # Quarantine every source URL, including repositories outside the selected demo scope.
         for repo in plan['repositories']:
             uri = repo['target_url'] if repo['selected'] else 'https://unprepared.invalid/' + plan['environment_id'] + '/' + repo['key']
-            statements.append('UPDATE public.repository_setting SET repository_uri=' + literal(uri)
+            target_type = repo.get('target_type', repo.get('repository'))
+            updates = 'repository_uri=' + literal(uri)
+            if repo.get('converted') and repo['selected']:
+                updates += ',repository=' + literal(target_type)
+            statements.append('UPDATE public.repository_setting SET ' + updates
                 + ' WHERE project_id::text=' + literal(repo['project_id']) + ' AND repository_uuid::text=' + literal(repo['repository_uuid']))
         by_repo = {r['repository_key']: r for r in reports}
         file_columns = {c['name'] for c in tables['file']['columns']}
@@ -284,7 +294,8 @@ class MaskedRunner:
                 where = ' AND '.join(qi(k) + '::text=' + literal(v) for k, v in ref.items())
                 updates = ['revision=' + str(file['revision'])]
                 if 'hash_commit' in file_columns:
-                    updates.append('hash_commit=NULL')
+                    nullable = next(c for c in tables['file']['columns'] if c['name'] == 'hash_commit')['nullable']
+                    updates.append('hash_commit=NULL' if nullable else "hash_commit=''")
                 if 'changed_by_repository' in file_columns:
                     updates.append('changed_by_repository=FALSE')
                 # SVN GetFileInfo initially reports an empty file hash. Parsed product hashes are untouched.
@@ -293,14 +304,22 @@ class MaskedRunner:
                 statements.append('UPDATE public.file SET ' + ','.join(updates) + ' WHERE ' + where)
         for binding in plan['bindings']:
             where = ' AND '.join(qi(k) + '::text=' + literal(binding[k]) for k in ('project_id', 'branch_uuid', 'repository_uuid'))
-            statements.append('UPDATE public.branch_in_repository SET base_revision=' + literal(str(by_repo[binding['repository_key']]['revision'])) + ' WHERE ' + where)
+            updates = ['base_revision=' + literal(str(by_repo[binding['repository_key']]['revision']))]
+            if binding.get('converted'):
+                updates.append('branch_in_reporitory_path=' + literal(binding['path']))
+                binding_columns = {c['name'] for c in tables['branch_in_repository']['columns']}
+                if 'is_branch_tag' in binding_columns:
+                    updates.append('is_branch_tag=FALSE')
+                if binding.get('is_branch_tag') is True and 'is_direct_push_prohibition' in binding_columns:
+                    updates.append('is_direct_push_prohibition=TRUE')
+            statements.append('UPDATE public.branch_in_repository SET ' + ','.join(updates) + ' WHERE ' + where)
         timestamp = literal(stamp())
         if 'updated_at' in file_columns and next(c for c in tables['file']['columns'] if c['name'] == 'updated_at')['type'] in ('date', 'timestamp', 'timestamptz'):
             timestamp = 'CASE WHEN ' + db.valid_timestamp('updated_at') + ' THEN updated_at ELSE ' + timestamp + '::timestamptz END'
         statements.append('UPDATE public.file SET created_at=' + timestamp + ' WHERE ' + db.scope_sql(plan['scopes']) + ' AND NOT ' + db.valid_timestamp('created_at'))
         statements.append('COMMIT')
         db.sql(';\n'.join(statements))
-        log('mapping', 'Updated staging URLs, actual SVN revisions and missing selected file timestamps. Business IDs, tag versions and parsed product data retained.')
+        log('mapping', 'Updated staging repository types/URLs, branch paths, actual SVN revisions and missing selected file timestamps. Business IDs, tag snapshot rows and parsed product data retained.')
 
     def validate(self, db, environment, plan, *, initial=False):
         # Re-resolve the same labelled container/network in case Docker restarted it.
@@ -311,14 +330,16 @@ class MaskedRunner:
         audit = self.audit(db, metadata, plan['scopes'])
         if audit['issues']:
             raise RunnerError('MASKED_DATABASE_CHANGED')
-        current = db.inventory(metadata, plan['scopes'])
+        current = self.plan_inventory(db, metadata, plan['scopes'], plan.get('repository_mode', 'preserve'))
         if any(not f['created_at_valid'] for f in current['files']):
             raise RunnerError('MASKED_DATABASE_CHANGED')
         for repo in plan['repositories']:
             expected = repo['target_url'] if repo['selected'] else 'https://unprepared.invalid/' + plan['environment_id'] + '/' + repo['key']
             if db.sql('SELECT EXISTS(SELECT 1 FROM public.repository_setting WHERE project_id::text='
                 + literal(repo['project_id']) + ' AND repository_uuid::text=' + literal(repo['repository_uuid'])
-                + ' AND repository_uri IS DISTINCT FROM ' + literal(expected) + ')') == 't':
+                + ' AND (repository_uri IS DISTINCT FROM ' + literal(expected)
+                + (' OR repository IS DISTINCT FROM ' + literal(repo.get('target_type', repo.get('repository')))
+                   if repo['selected'] else '') + '))') == 't':
                 raise RunnerError('MASKED_DATABASE_CHANGED')
         signature = digest(current)
         if not initial and environment.get('built_inventory_signature') != signature:
@@ -517,7 +538,7 @@ class MaskedRunner:
                     raise RunnerError('MASKED_NOT_READY')
                 scopes = request['payload']['scopes']
                 metadata = db.metadata()
-                plan = self.plan(db, metadata, scopes, environment)
+                plan = self.plan(db, metadata, scopes, environment, request['payload'].get('repository_mode', 'preserve'))
                 save_json(directory / 'plan.json', plan)
                 environment.update(status='BLOCKED' if plan['issues'] else 'PLANNED', plan_job_id=directory.name,
                     plan_summary=plan['summary'], plan_issues=plan['issues'], plan_warnings=plan['warnings'])
@@ -530,7 +551,7 @@ class MaskedRunner:
                     raise RunnerError('MASKED_PLAN_BLOCKED')
                 mapping_path = target_dir / 'mapping-applied.json'
                 if not mapping_path.exists():
-                    fresh = self.plan(db, db.metadata(), plan['scopes'], environment)
+                    fresh = self.plan(db, db.metadata(), plan['scopes'], environment, plan.get('repository_mode', 'preserve'))
                     if fresh['signature'] != plan['signature']:
                         raise RunnerError('MASKED_PLAN_CHANGED')
                 elif self.read(mapping_path)['plan_signature'] != plan['signature']:
@@ -543,8 +564,8 @@ class MaskedRunner:
                 if not mapping_path.exists():
                     log('mapping', 'Applying the reviewed repository mapping to the restored database.')
                     self.apply_mapping(db, db.metadata(), plan, reports, log)
-                    save_json(mapping_path, {'plan_signature': plan['signature'], 'inventory_signature': digest(db.inventory(db.metadata(), plan['scopes']))})
-                elif self.read(mapping_path)['inventory_signature'] != digest(db.inventory(db.metadata(), plan['scopes'])):
+                    save_json(mapping_path, {'plan_signature': plan['signature'], 'inventory_signature': digest(self.plan_inventory(db, db.metadata(), plan['scopes'], plan.get('repository_mode', 'preserve')))})
+                elif self.read(mapping_path)['inventory_signature'] != digest(self.plan_inventory(db, db.metadata(), plan['scopes'], plan.get('repository_mode', 'preserve'))):
                     raise RunnerError('MASKED_DATABASE_CHANGED')
                 # Freeze the actual post-build schema before granting ownership and checking readiness.
                 plan['schema_signature'] = self.schema_signature(db.metadata())
@@ -600,5 +621,7 @@ class MaskedRunner:
     @staticmethod
     def plan_view(plan):
         return {k: plan[k] for k in ('environment_id', 'signature', 'scopes', 'summary', 'issues', 'warnings', 'repositories')} | {
+            'repository_mode': plan.get('repository_mode', 'preserve'),
+            'bindings': [{k: b.get(k) for k in ('project_id', 'branch_uuid', 'repository_uuid', 'repository_key', 'source_path', 'path', 'converted', 'is_branch_tag')} for b in plan['bindings']],
             'files': [{k: n[k] for k in ('repository_key', 'path', 'file_uuid', 'bytes')} for n in plan['nodes'][:100]],
             'file_preview_limit': 100, 'audit': plan['audit']}

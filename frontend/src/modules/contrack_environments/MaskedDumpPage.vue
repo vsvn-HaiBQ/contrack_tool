@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { maskedDumpApi } from "./maskedDumpApi";
-import type { MaskedEnvironment, MaskedJob, MaskedOverview, MaskedScope } from "./maskedDumpApi";
+import type { MaskedEnvironment, MaskedJob, MaskedOverview, MaskedScope, RepositoryMode } from "./maskedDumpApi";
 
 const overview = ref<MaskedOverview | null>(null);
 const hostReady = ref(false);
@@ -15,6 +15,7 @@ const file = ref<File | null>(null);
 const project = ref("");
 const branches = ref<string[]>([]);
 const warId = ref("");
+const repositoryMode = ref<RepositoryMode>('preserve');
 const submitting = ref(false);
 const loading = ref(true);
 const showImport = ref(true);
@@ -35,7 +36,8 @@ const availableBranches = computed(() => selected.value?.inventory?.scopes.filte
 const scopes = computed<MaskedScope[]>(() => availableBranches.value.filter(s => branches.value.includes(s.branch_uuid))
   .map(s => ({ project_id: s.project_id, branch_uuid: s.branch_uuid })));
 function scopeIdentity(items: MaskedScope[]) { return JSON.stringify(items.map(s => [s.project_id, s.branch_uuid]).sort()); }
-const planMatches = computed(() => Boolean(selected.value?.plan && scopeIdentity(selected.value.plan.scopes) === scopeIdentity(scopes.value)));
+const planMatches = computed(() => Boolean(selected.value?.plan && scopeIdentity(selected.value.plan.scopes) === scopeIdentity(scopes.value)
+  && (selected.value.plan.repository_mode ?? 'preserve') === repositoryMode.value));
 const canPlan = computed(() => Boolean(selected.value && !selected.value.build_started && scopes.value.length > 0 && scopes.value.length <= 20
   && ["ANALYZED", "PLANNED", "BLOCKED", "BUILD_FAILED"].includes(selected.value.status)));
 const compatibleWars = computed(() => overview.value?.wars.filter(w => !selected.value?.schema_version || w.schema === selected.value.schema_version) ?? []);
@@ -58,6 +60,7 @@ function remember(id: string) { try { localStorage.setItem(storageKey, id); } ca
 function remembered() { try { return localStorage.getItem(storageKey) || ""; } catch { return ""; } }
 function projectChanged() { branches.value = availableBranches.value[0] ? [availableBranches.value[0].branch_uuid] : []; }
 function initializeScope(environment: MaskedEnvironment) {
+  repositoryMode.value = environment.plan?.repository_mode ?? 'preserve';
   const prior = environment.plan?.scopes;
   project.value = prior?.[0]?.project_id || environment.inventory?.scopes[0]?.project_id || "";
   branches.value = prior?.filter(s => s.project_id === project.value).map(s => s.branch_uuid) || [];
@@ -132,7 +135,7 @@ async function importDump() {
     remember(job.environment_id);
     selected.value = await maskedDumpApi.environment(job.environment_id);
     showImport.value = false;
-    project.value = ""; branches.value = []; warId.value = "";
+    project.value = ""; branches.value = []; warId.value = ""; repositoryMode.value = 'preserve';
     if (selected.value.inventory) initializeScope(selected.value);
     offset.value = 0;
   } catch (cause) { requestError.value = message(cause); }
@@ -147,7 +150,7 @@ async function act(action: "plan" | "prepare" | "activate" | "rollback") {
   submitting.value = true;
   requestError.value = "";
   try {
-    selectedJob.value = action === "plan" ? await maskedDumpApi.plan(environment.id, scopes.value)
+    selectedJob.value = action === "plan" ? await maskedDumpApi.plan(environment.id, scopes.value, repositoryMode.value)
       : action === "prepare" ? await maskedDumpApi.prepare(environment.id, environment.plan_job_id!, warId.value)
       : action === "activate" ? await maskedDumpApi.activate(environment.id) : await maskedDumpApi.rollback(environment.id);
   } catch (cause) { requestError.value = message(cause); }
@@ -158,7 +161,7 @@ function newEnvironment() {
   if (busy.value) return;
   ++detailRevision;
   selected.value = null; selectedJob.value = null; showImport.value = true;
-  requestError.value = ""; project.value = ""; branches.value = []; warId.value = "";
+  requestError.value = ""; project.value = ""; branches.value = []; warId.value = ""; repositoryMode.value = 'preserve';
   name.value = ""; file.value = null; remember("");
 }
 async function page(next: number) { offset.value = next; await refresh(); }
@@ -218,6 +221,8 @@ onBeforeUnmount(() => { disposed = true; ++detailRevision; if (timer) clearTimeo
           <div class="space-y-2 text-sm"><span>Branch cần demo (tối đa 20)</span><div class="max-h-40 space-y-2 overflow-auto rounded-lg border p-3"><label v-for="branch in availableBranches" :key="branch.branch_uuid" class="flex items-start gap-2"><input v-model="branches" type="checkbox" :value="branch.branch_uuid" :disabled="!branches.includes(branch.branch_uuid) && branches.length >= 20" class="mt-1" /><span class="break-all">{{ branch.branch_name || branch.branch_uuid }}</span></label></div></div>
         </fieldset>
         <p class="text-xs text-neutral-600">Toàn bộ DB được giữ lại. Chỉ project/branch đã chọn được chuẩn bị file repository; các phạm vi khác chưa sẵn sàng demo.</p>
+        <label class="block space-y-2 text-sm"><span>Cách tái tạo repository</span><select v-model="repositoryMode" :disabled="busy || !enabled || selected.build_started" class="w-full rounded-lg border p-2.5 disabled:opacity-60"><option value="preserve">Giữ loại nguồn — hiện hỗ trợ Subversion</option><option value="github_to_svn">GitHub → SVN demo trong DB tạm</option></select></label>
+        <p v-if="repositoryMode === 'github_to_svn'" class="rounded-lg bg-amber-50 p-3 text-sm">Các repo GitHub được chọn sẽ chuyển sang SVN demo trong DB tạm. UUID và dữ liệu nghiệp vụ được giữ lại; branch/ref chuyển thành thư mục SVN, revision dùng repo demo. Lịch sử commit/tag Git không được tái tạo. Xem mapping trước khi tạo và dùng working copy mới trên client.</p>
         <label class="block space-y-2 text-sm"><span>Phiên bản ứng dụng (WAR)</span><select v-model="warId" :disabled="busy || !enabled || selected.build_started" class="w-full rounded-lg border p-2.5 disabled:opacity-60"><option value="" disabled>Chọn WAR tương thích</option><option v-for="war in compatibleWars" :key="war.id" :value="war.id">{{ war.name }} — schema {{ war.schema }}</option></select></label>
         <p v-if="!selected.schema_version" class="rounded-lg bg-amber-50 p-3 text-sm">DB chưa cung cấp kết quả truy vấn phiên bản schema. Chọn đúng WAR theo phiên bản DB đã masking; tool sẽ kiểm tra ứng dụng khi kích hoạt.</p>
         <p v-if="!compatibleWars.length" class="text-sm text-red-800">Chưa có WAR tương thích trong catalog. Quản trị viên cần bổ sung WAR trước khi tạo môi trường.</p>
@@ -226,9 +231,11 @@ onBeforeUnmount(() => { disposed = true; ++detailRevision; if (timer) clearTimeo
         <div v-if="planMatches && selected.plan" class="space-y-3 border-t border-neutral-100 pt-4">
           <h3 class="font-semibold">Kế hoạch tái tạo</h3>
           <p class="text-sm">{{ selected.plan.summary.repositories }} repository · {{ selected.plan.summary.physical_files }} file vật lý / {{ selected.plan.summary.file_records }} bản ghi file · {{ selected.plan.summary.timestamp_repairs }} timestamp cần bổ sung.</p>
+          <p v-if="selected.plan.summary.converted_repositories" class="rounded-lg bg-blue-50 p-3 text-sm font-medium">{{ selected.plan.summary.converted_repositories }} repository: GitHub → Subversion. Thay đổi sẽ được áp dụng vào DB tạm khi bấm Tạo môi trường.</p>
           <div v-if="selected.plan.issues.length" role="alert" class="rounded-xl bg-red-50 p-4 text-sm text-red-800"><p class="font-semibold">Cần xử lý trước khi tạo</p><ul class="mt-2 list-disc space-y-1 pl-5"><li v-for="issue in selected.plan.issues" :key="issue">{{ issue }}</li></ul></div>
           <details class="rounded-lg bg-amber-50 p-3 text-sm"><summary class="cursor-pointer font-medium">Phạm vi và giới hạn</summary><ul class="mt-2 list-disc space-y-1 pl-5"><li v-for="warning in selected.plan.warnings" :key="warning">{{ warning }}</li></ul></details>
-          <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Repository</th><th class="p-2">Loại</th><th class="p-2">Phạm vi</th><th class="p-2">URL demo</th></tr></thead><tbody><tr v-for="repo in selected.plan.repositories" :key="repo.key" class="border-b"><td class="p-2">{{ repo.repo_name }}</td><td class="p-2">{{ repo.repository || 'Chưa xác định' }}</td><td class="p-2">{{ repo.selected ? 'Được chuẩn bị' : 'Chưa chuẩn bị' }}</td><td class="max-w-md break-all p-2">{{ repo.selected ? repo.target_url : 'Địa chỉ .invalid để ngăn kết nối repository khách hàng' }}</td></tr></tbody></table></div>
+          <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Repository</th><th class="p-2">Loại nguồn → đích</th><th class="p-2">Phạm vi</th><th class="p-2">URL demo</th></tr></thead><tbody><tr v-for="repo in selected.plan.repositories" :key="repo.key" class="border-b"><td class="p-2">{{ repo.repo_name }}</td><td class="p-2">{{ repo.source_type || repo.repository || 'Chưa xác định' }}<template v-if="repo.converted && repo.selected"> → {{ repo.target_type }}</template></td><td class="p-2">{{ repo.selected ? 'Được chuẩn bị' : 'Chưa chuẩn bị' }}</td><td class="max-w-md break-all p-2">{{ repo.selected ? repo.target_url : 'Địa chỉ .invalid để ngăn kết nối repository khách hàng' }}</td></tr></tbody></table></div>
+          <div v-if="selected.plan.bindings?.length" class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b"><th class="p-2">Project / Branch</th><th class="p-2">Repository</th><th class="p-2">Branch/ref nguồn</th><th class="p-2">Thư mục SVN đích</th></tr></thead><tbody><tr v-for="binding in selected.plan.bindings" :key="JSON.stringify([binding.repository_key, binding.project_id, binding.branch_uuid])" class="border-b"><td class="break-all p-2">{{ binding.project_id }} / {{ binding.branch_uuid }}</td><td class="p-2">{{ selected.plan.repositories.find(repo => repo.key === binding.repository_key)?.repo_name || binding.repository_key }}</td><td class="break-all p-2">{{ binding.source_path || '/' }}</td><td class="break-all p-2">{{ binding.path || '/' }}</td></tr></tbody></table></div>
           <details class="text-sm"><summary class="cursor-pointer">Xem mapping file (tối đa {{ selected.plan.file_preview_limit }} dòng)</summary><div class="mt-2 max-h-64 overflow-auto"><table class="w-full text-left"><thead><tr><th class="p-2">Repository</th><th class="p-2">Đường dẫn vật lý</th><th class="p-2">File UUID</th></tr></thead><tbody><tr v-for="row in selected.plan.files" :key="row.repository_key + row.path" class="border-t"><td class="p-2">{{ row.repository_key }}</td><td class="break-all p-2">{{ row.path }}</td><td class="break-all p-2">{{ row.file_uuid }}</td></tr></tbody></table></div></details>
           <button v-if="!selected.plan.issues.length" :disabled="busy || !enabled || !canPrepare" class="rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white disabled:opacity-50" @click="act('prepare')">{{ selected.status === 'BUILD_FAILED' ? 'Thử lại tạo môi trường' : 'Tạo môi trường' }}</button>
           <button v-else :disabled="busy || !enabled || !canPlan" class="rounded-lg border px-4 py-2 disabled:opacity-50" @click="act('plan')">Kiểm tra lại kế hoạch</button>
@@ -237,6 +244,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRevision; if (timer) clearTimeo
       <div v-if="['READY', 'ACTIVE'].includes(selected.status)" class="space-y-3 rounded-xl bg-emerald-50 p-4 text-sm">
         <h3 class="font-semibold">{{ selected.is_active ? 'Môi trường đang sử dụng' : 'Đã tạo và kiểm tra DB + repository' }}</h3>
         <p>Dữ liệu DB đã restore; repository chứa file demo. Kiểm thử đăng nhập, mở/refresh project, mở file và parse/nhảy tới element trên ConTrack client: <strong>chưa được xác nhận tự động</strong>.</p>
+        <p v-if="selected.plan?.summary.converted_repositories">Đã chuyển {{ selected.plan.summary.converted_repositories }} repo GitHub sang SVN demo trong DB tạm. Tag/user_tag/tree snapshot và UUID được giữ lại; dùng working copy mới để client nhận cấu hình và đường dẫn mới.</p>
         <p>Dùng tài khoản ứng dụng còn hợp lệ trong DB masking. Repository demo cho phép đọc; tài khoản ghi SVN do quản trị viên cấu hình.</p>
         <p v-if="selected.application_url"><a :href="selected.application_url" target="_blank" rel="noopener noreferrer" class="underline">Mở ứng dụng</a></p>
         <p v-if="!selected.is_active">Kích hoạt sẽ kiểm tra lại mapping, chuyển WAR, DB và repository, đồng thời khởi động lại Tomcat dùng chung.</p>

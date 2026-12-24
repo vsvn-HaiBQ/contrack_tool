@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import Field
+from typing import Literal
 
 from app.dependencies import require_menu_permission
 from app.models import User
@@ -37,6 +38,7 @@ class Scope(StrictModel):
 class Plan(StrictModel):
     environment_id: str = Field(pattern=ID)
     scopes: list[Scope] = Field(min_length=1, max_length=20)
+    repository_mode: Literal['preserve', 'github_to_svn'] = 'preserve'
 
 
 class Prepare(StrictModel):

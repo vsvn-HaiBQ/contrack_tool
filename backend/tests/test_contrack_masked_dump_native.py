@@ -36,6 +36,12 @@ class NativeMaskedTests(unittest.TestCase):
         self.root, self.settings, self.host = self.case.root, self.case.settings, self.case.host
 
     def test_native_restore_mapping_activation_failure_recovery_and_explicit_rollback(self):
+        self.run_workflow('preserve')
+
+    def test_native_github_to_svn_keeps_ids_tags_and_source_dump(self):
+        self.run_workflow('github_to_svn')
+
+    def run_workflow(self, repository_mode):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parents[2] / '.tmp') as temporary:
             directory = Path(temporary).resolve()
             data = directory / 'pgdata'
@@ -68,6 +74,18 @@ class NativeMaskedTests(unittest.TestCase):
                 connection = ['-h', '127.0.0.1', '-p', str(port), '-U', ADMIN]
                 run('createdb', [*connection, 'synthetic_source'])
                 fixture = (Path(__file__).parent / 'fixtures/contrack_masked_demo.sql').read_text(encoding='utf-8')
+                fixture += '''
+ALTER TABLE branch_in_repository ADD COLUMN is_branch_tag boolean DEFAULT false;
+ALTER TABLE branch_in_repository ADD COLUMN is_direct_push_prohibition boolean DEFAULT false;
+CREATE TABLE tag(project_id text, branch_uuid text, repository_uuid text, branch_in_repository_uuid text,
+ tag_uuid text, commit_hash text, contrack_revision bigint, PRIMARY KEY(project_id,branch_uuid,repository_uuid,branch_in_repository_uuid,tag_uuid));
+'''
+                if repository_mode == 'github_to_svn':
+                    fixture += '''
+UPDATE repository_setting SET repository='GitHub',repository_uri='https://github.example.invalid/customer/repo' WHERE project_id='p1';
+UPDATE branch_in_repository SET branch_in_reporitory_path='refs/tags/v1',is_branch_tag=true WHERE project_id='p1';
+UPDATE file SET hash_commit='SOURCE_GIT_COMMIT' WHERE project_id='p1';
+'''
                 if os.name == 'nt':
                     fixture = fixture.replace('仕様', 'requirements')
                 script = directory / 'fixture.sql'
@@ -130,11 +148,16 @@ class NativeMaskedTests(unittest.TestCase):
                         return self.s.get_job(job['run_id'])
                     # A valid historical tag is retained; the verified WAR query uses user_tag.
                     sql("INSERT INTO tree SELECT project_id,branch_uuid,'tag-tree',domain_uuid,product_uuid,file_uuid,repository_uuid,tree_path,'tag-1' FROM tree WHERE tree_uuid='tree1'; INSERT INTO user_tag VALUES('p1','b1','r1','viewer','tag-1')")
+                    sql("INSERT INTO tag VALUES('p1','b1','r1','binding1','tag-1','KEEP_TAG_COMMIT',42)")
+                    if repository_mode == 'github_to_svn':
+                        blocked_source = action('plan', scopes=[unit.SCOPE])
+                        self.assertIn('Unsupported repository type', '\n'.join(blocked_source['result']['plan']['issues']))
+                        self.assertEqual(sql("SELECT repository FROM repository_setting WHERE project_id='p1'"), 'GitHub')
                     sql("INSERT INTO product VALUES('p1','b1','orphan','missing-file','orphan',NULL,NULL)")
                     blocked = action('plan', scopes=[unit.SCOPE])
                     self.assertTrue(any('orphan' in issue for issue in blocked['result']['plan']['issues']))
                     sql("DELETE FROM product WHERE product_uuid='orphan'")
-                    planned = action('plan', scopes=[unit.SCOPE])
+                    planned = action('plan', scopes=[unit.SCOPE], repository_mode=repository_mode)
                     self.assertEqual(planned['status'], 'SUCCESS', planned)
                     self.assertEqual(planned['result']['plan']['issues'], [])
                     prepared = action('prepare', plan_id=planned['run_id'], war_id='WAR-520-release')
@@ -146,12 +169,23 @@ class NativeMaskedTests(unittest.TestCase):
                     self.assertEqual(sql("SELECT created_at::date FROM file WHERE file_uuid='f1'"), '2020-01-02')
                     self.assertEqual(sql("SELECT count(*) FROM product WHERE xml LIKE 'KEEP_XML_%' AND file_hash LIKE 'KEEP_HASH_%'"), '3')
                     self.assertEqual(sql("SELECT count(*) FROM tree WHERE tag_uuid='tag-1'"), '1')
+                    self.assertEqual(sql("SELECT count(*) FROM user_tag WHERE tag_uuid='tag-1'"), '1')
+                    self.assertEqual(sql("SELECT commit_hash || ':' || contrack_revision FROM tag WHERE tag_uuid='tag-1'"), 'KEEP_TAG_COMMIT:42')
+                    self.assertEqual(sql("SELECT repository FROM repository_setting WHERE project_id='p1'"), 'Subversion')
+                    if repository_mode == 'github_to_svn':
+                        self.assertEqual(sql("SELECT branch_in_reporitory_path || ':' || is_branch_tag::text || ':' || is_direct_push_prohibition::text FROM branch_in_repository WHERE project_id='p1'"), 'tags/v1:false:true')
+                        self.assertEqual(sql("SELECT count(*) FROM file WHERE project_id='p1' AND hash_commit IS NOT NULL"), '0')
+                        self.assertEqual(sql("SELECT string_agg(product_uuid || ':' || file_uuid,',' ORDER BY product_uuid) FROM product"), 'product1:f1,product2:f1,product3:f2')
+                        self.assertEqual(sql("SELECT repository FROM repository_setting WHERE project_id='p1'", database='synthetic_source'), 'GitHub')
+                        self.assertEqual(sql("SELECT branch_in_reporitory_path || ':' || is_branch_tag::text FROM branch_in_repository WHERE project_id='p1'", database='synthetic_source'), 'refs/tags/v1:true')
+                        self.assertEqual(sql("SELECT count(*) FROM file WHERE hash_commit='SOURCE_GIT_COMMIT'", database='synthetic_source'), '2')
                     sql('BEGIN; SET LOCAL ROLE contrack_demo; ALTER TABLE project ADD COLUMN client_smoke text; INSERT INTO demo_sequence_check(value) VALUES (\'app role insert\'); ROLLBACK')
                     self.assertEqual(sql('SELECT count(DISTINCT revision) FROM file WHERE project_id=\'p1\''), '1')
                     self.assertEqual(sql("SELECT base_revision FROM branch_in_repository WHERE project_id='p1'"), '1')
                     self.assertTrue(sql("SELECT repository_uri FROM repository_setting WHERE project_id='p2'").startswith('https://unprepared.invalid/'))
                     self.assertEqual(sql("SELECT count(*) FROM file WHERE created_at IS NULL", database='synthetic_source'), '2')
-                    self.assertEqual(sql("SELECT repository_uri FROM repository_setting WHERE project_id='p1'", database='synthetic_source'), 'svn://customer.invalid/repo')
+                    source_uri = 'https://github.example.invalid/customer/repo' if repository_mode == 'github_to_svn' else 'svn://customer.invalid/repo'
+                    self.assertEqual(sql("SELECT repository_uri FROM repository_setting WHERE project_id='p1'", database='synthetic_source'), source_uri)
                     original_jdbc = host.jdbc.read_bytes()
                     original_war = host.target.read_bytes()
                     # Drift is detected before touching Tomcat.

@@ -51,6 +51,27 @@ test('background refresh retains action errors until another explicit action',as
   await state.refresh();assert.match(state.requestError.value,/SVN service unavailable/);
 });
 
+test('GitHub conversion is opt-in and changing policy requires a new reviewed plan',async t=>{
+  const {state,calls}=mount(t);await flush();await state.view(id);
+  assert.equal(state.repositoryMode.value,'preserve');assert.equal(state.canPrepare.value,true);
+  state.repositoryMode.value='github_to_svn';await flush();
+  assert.equal(state.planMatches.value,false);assert.equal(state.canPrepare.value,false);
+  await state.act('prepare');assert.deepEqual(calls,[]);
+  await state.act('plan');assert.equal(calls[0][3],'github_to_svn');
+});
+
+test('a saved conversion plan restores policy and exposes source to SVN mapping',async t=>{
+  const env=environment();env.plan.repository_mode='github_to_svn';
+  env.plan.summary.converted_repositories=1;
+  env.plan.repositories=[{key:'r1',repo_name:'Demo',repository:'GitHub',source_type:'GitHub',target_type:'Subversion',converted:true,selected:true,target_url:'svn://demo/repo'}];
+  env.plan.bindings=[{...scope,repository_key:'r1',source_path:'refs/heads/main',path:'branches/main',converted:true}];
+  const {state,parsed}=mount(t,{environment:async()=>structuredClone(env)});await flush();await state.view(id);
+  assert.equal(state.repositoryMode.value,'github_to_svn');assert.equal(state.planMatches.value,true);
+  assert.equal(state.selected.value.plan.bindings[0].path,'branches/main');
+  assert.match(parsed.descriptor.template.content,/binding\.source_path/);
+  assert.match(parsed.descriptor.template.content,/repo\.target_type/);
+});
+
 test('activation is blocked for analyzed or blocked environments',async t=>{
   const {state,calls}=mount(t);await flush();await state.view(id);
   state.selected.value.status='BLOCKED';await state.act('activate');assert.deepEqual(calls,[]);

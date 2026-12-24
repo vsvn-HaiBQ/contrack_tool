@@ -186,6 +186,9 @@ class MaskedDumpService:
             actual = self.check_host()
             environment = self.get_environment(payload['environment_id'])
             if action == 'plan':
+                payload['repository_mode'] = payload.get('repository_mode', 'preserve')
+                if payload['repository_mode'] not in ('preserve', 'github_to_svn'):
+                    raise EnvironmentError('Chọn chế độ repository hợp lệ.', 'MASKED_REPOSITORY_MODE_INVALID')
                 if environment['status'] not in ('ANALYZED', 'PLANNED', 'BLOCKED', 'BUILD_FAILED') or environment.get('build_started'):
                     raise EnvironmentError('Môi trường đã bắt đầu tạo. Thử lại job tạo hiện tại hoặc nhập dump thành môi trường mới.', 'MASKED_NOT_READY', 409)
             elif action == 'prepare':

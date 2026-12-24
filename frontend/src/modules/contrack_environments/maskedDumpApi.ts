@@ -1,6 +1,7 @@
 import { http } from "../../shared/http";
 
 export type MaskedScope = { project_id: string; branch_uuid: string; project_name?: string; branch_name?: string };
+export type RepositoryMode = 'preserve' | 'github_to_svn';
 export type MaskedError = {
   code: string; message: string; exception_type?: string; os_error?: string; timeout_seconds?: number;
   restore?: { category: string; private_log: string; table?: string; column?: string; constraint?: string; extension?: string; role?: string };
@@ -10,9 +11,11 @@ export type MaskedJob = {
   created_at: string; completed_at?: string; log?: string; error?: MaskedError;
 };
 export type MaskedPlan = {
+  repository_mode?: RepositoryMode;
   scopes: MaskedScope[]; issues: string[]; warnings: string[];
-  summary: { branches: number; repositories: number; file_records: number; physical_files: number; timestamp_repairs: number; unprepared_branches: number };
-  repositories: Array<{ key: string; repo_name: string; repository: string; target_url: string; selected: boolean }>;
+  summary: { branches: number; repositories: number; file_records: number; physical_files: number; timestamp_repairs: number; unprepared_branches: number; converted_repositories?: number };
+  repositories: Array<{ key: string; repo_name: string; repository: string; source_type?: string; target_type?: string; converted?: boolean; target_url: string; selected: boolean }>;
+  bindings?: Array<{ project_id: string; branch_uuid: string; repository_key: string; source_path: string; path: string; converted: boolean; is_branch_tag?: boolean }>;
   files: Array<{ repository_key: string; path: string; file_uuid: string; bytes: number }>;
   file_preview_limit: number;
 };
@@ -43,7 +46,7 @@ export const maskedDumpApi = {
     const body = new FormData(); body.append("file", file); body.append("name", name);
     return http<MaskedJob>(`${base}/import`, { method: "POST", body });
   },
-  plan: (id: string, scopes: MaskedScope[]) => post<MaskedJob>("plan", { environment_id: id, scopes }),
+  plan: (id: string, scopes: MaskedScope[], repositoryMode: RepositoryMode = 'preserve') => post<MaskedJob>("plan", { environment_id: id, scopes, repository_mode: repositoryMode }),
   prepare: (id: string, planId: string, warId: string) => post<MaskedJob>("prepare", { environment_id: id, plan_id: planId, war_id: warId }),
   activate: (id: string) => post<MaskedJob>("activate", { environment_id: id }),
   rollback: (id: string) => post<MaskedJob>("rollback", { environment_id: id }),

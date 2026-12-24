@@ -170,6 +170,48 @@ class RepositoryPlanTests(unittest.TestCase):
         self.assertIn('Unsupported repository type', messages)
         self.assertIn('No valid demo document template', messages)
 
+    def test_github_conversion_is_explicit_and_retains_business_identities(self):
+        data = inventory()
+        data['repositories'][0]['repository'] = 'GitHub'
+        data['bindings'][0].update(branch_in_reporitory_path='refs/heads/feature/demo', is_branch_tag=False)
+        original = json.loads(json.dumps(data))
+        self.assertIn('Unsupported repository type', '\n'.join(self.plan(data)['issues']))
+        converted = make_repository_plan(data, [SCOPE], 'svn://demo.internal:3690', ENV_ID, repository_mode='github_to_svn')
+        self.assertEqual(converted['issues'], [])
+        repo = converted['repositories'][0]
+        self.assertEqual((repo['source_type'], repo['target_type'], repo['converted']), ('GitHub', 'Subversion', True))
+        self.assertEqual(converted['bindings'][0]['path'], 'branches/feature/demo')
+        self.assertEqual(converted['bindings'][0]['source_path'], 'refs/heads/feature/demo')
+        self.assertEqual(converted['nodes'][0]['references'], self.plan(data)['nodes'][0]['references'])
+        self.assertEqual(converted['summary']['converted_repositories'], 1)
+        self.assertNotEqual(converted['signature'], self.plan(data)['signature'])
+        self.assertEqual(data, original, 'Planning must not alter source metadata or IDs.')
+        self.assertIn('fresh client working copy', '\n'.join(converted['warnings']))
+        data['repositories'][0]['repository'] = 'GitLab'
+        blocked = make_repository_plan(data, [SCOPE], 'svn://demo.internal:3690', ENV_ID, repository_mode='github_to_svn')
+        self.assertIn('Unsupported repository type', '\n'.join(blocked['issues']))
+
+    def test_github_refs_tags_and_unsafe_paths(self):
+        for ref, tag, expected in [('main', False, 'branches/main'), ('refs/tags/v1', False, 'tags/v1'),
+                                   ('v1', True, 'tags/v1'), ('refs/heads/refs/tags/v1', False, 'branches/refs/tags/v1')]:
+            with self.subTest(ref=ref):
+                data = inventory()
+                data['repositories'][0]['repository'] = 'GitHub'
+                data['bindings'][0].update(branch_in_reporitory_path=ref, is_branch_tag=tag)
+                plan = make_repository_plan(data, [SCOPE], 'svn://demo.internal:3690', ENV_ID, repository_mode='github_to_svn')
+                self.assertEqual(plan['issues'], [])
+                self.assertEqual(plan['bindings'][0]['path'], expected)
+        for ref in ('', '../main', 'refs/heads/../main', '/main', 'refs/heads/'):
+            with self.subTest(ref=ref):
+                data = inventory()
+                data['repositories'][0]['repository'] = 'GitHub'
+                data['bindings'][0]['branch_in_reporitory_path'] = ref
+                plan = make_repository_plan(data, [SCOPE], 'svn://demo.internal:3690', ENV_ID, repository_mode='github_to_svn')
+                self.assertIn('Invalid branch path', '\n'.join(plan['issues']))
+        with self.assertRaises(RunnerError) as caught:
+            make_repository_plan(inventory(), [SCOPE], 'svn://demo.internal:3690', ENV_ID, repository_mode='automatic')
+        self.assertEqual(caught.exception.code, 'MASKED_REPOSITORY_MODE_INVALID')
+
     def test_path_traversal_windows_names_and_case_conflicts(self):
         for path in ('../x.xlsx', '/x.xlsx', 'C:/x.xlsx', 'a//b.xlsx', 'NUL.xlsx', 'a./x.xlsx', '.svn/x.xlsx', 'x\x00.xlsx'):
             with self.subTest(path=path), self.assertRaises(ValueError):
@@ -396,6 +438,10 @@ class MaskedServiceCase(EnvironmentTestCase):
                 if dependency.call is not service:
                     app.dependency_overrides[dependency.call] = lambda: SimpleNamespace(username='qa')
         self.assertEqual(client.post(base + '/plan', json={'environment_id': ENV_ID, 'scopes': [SCOPE], 'sql': 'DROP DATABASE postgres'}).status_code, 422)
+        self.assertEqual(client.post(base + '/plan', json={'environment_id': ENV_ID, 'scopes': [SCOPE], 'repository_mode': 'automatic'}).status_code, 422)
+        from app.modules.contrack_environments.masked_api import Plan
+        self.assertEqual(Plan(environment_id=ENV_ID, scopes=[SCOPE]).repository_mode, 'preserve')
+        self.assertEqual(Plan(environment_id=ENV_ID, scopes=[SCOPE], repository_mode='github_to_svn').repository_mode, 'github_to_svn')
         self.assertEqual(client.get(base + '/jobs/not-an-id').status_code, 400)
         self.assertEqual(client.post(base + '/import', data={'name': 'Demo'}, files={'file': ('input.dump', b'invalid')}).status_code, 400)
 

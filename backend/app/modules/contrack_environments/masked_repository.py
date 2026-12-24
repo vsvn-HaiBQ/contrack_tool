@@ -38,7 +38,9 @@ def public_base(value):
     return value.rstrip('/')
 
 
-def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_files=10000):
+def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_files=10000, repository_mode='preserve'):
+    if repository_mode not in ('preserve', 'github_to_svn'):
+        raise RunnerError('MASKED_REPOSITORY_MODE_INVALID')
     base_url = public_base(base_url)
     selected = {scope_key(s) for s in scopes}
     available = {scope_key(s) for s in inventory['scopes']}
@@ -52,7 +54,10 @@ def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_fil
             issues.append('Duplicate repository_setting identity: ' + str(key))
             continue
         target = 'repo-' + digest(key)[:20]
-        item = {**repo, 'key': target, 'target_url': base_url + '/' + environment_id + '/' + target,
+        source_type = repo.get('repository')
+        target_type = 'Subversion' if repository_mode == 'github_to_svn' and source_type == 'GitHub' else source_type
+        item = {**repo, 'key': target, 'source_type': source_type, 'target_type': target_type,
+                'converted': target_type != source_type, 'target_url': base_url + '/' + environment_id + '/' + target,
                 'selected': False, 'files': 0}
         repo_index[key] = item
         repositories.append(item)
@@ -72,14 +77,25 @@ def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_fil
             issues.append('branch_in_repository references a missing repository: ' + str(key))
             continue
         repo['selected'] = True
-        if repo.get('repository') != 'Subversion':
+        if repo['target_type'] != 'Subversion':
             issues.append('Unsupported repository type for ' + repo['key'] + ': ' + str(repo.get('repository')))
         try:
-            path = relative_path(source.get('branch_in_reporitory_path'), folder=True)
+            source_path = source.get('branch_in_reporitory_path')
+            if repo['converted']:
+                if source.get('is_branch_tag') not in (None, True, False):
+                    raise ValueError('is_branch_tag must be a boolean for GitHub conversion.')
+                if not isinstance(source_path, str) or not source_path.strip():
+                    raise ValueError('A GitHub branch/tag reference is required; no default branch is guessed.')
+                tag = source.get('is_branch_tag') is True or source_path.startswith('refs/tags/')
+                ref = source_path[len('refs/heads/'):] if source_path.startswith('refs/heads/') else source_path[len('refs/tags/'):] if source_path.startswith('refs/tags/') else source_path
+                path = ('tags/' if tag else 'branches/') + relative_path(ref)
+            else:
+                path = relative_path(source_path, folder=True)
         except ValueError as exc:
             issues.append('Invalid branch path for ' + repo['key'] + ': ' + str(exc))
             continue
-        bindings.append({**source, 'path': path, 'repository_key': repo['key']})
+        bindings.append({**source, 'path': path, 'source_path': source_path,
+                         'converted': repo['converted'], 'repository_key': repo['key']})
     binding_index = {(*scope_key(b), str(b.get('repository_uuid', ''))): b for b in bindings}
     files = [f for f in inventory['files'] if scope_key(f) in selected]
     if len(files) > max_files:
@@ -142,15 +158,21 @@ def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_fil
         warnings.append(f'{omitted} branches remain in the restored DB without prepared demo files. Only selected scopes are ready for testing.')
     if repaired_timestamps:
         warnings.append(f'{repaired_timestamps} selected file.created_at values will be repaired; valid source timestamps are retained.')
+    converted = sum(r['converted'] and r['selected'] for r in repositories)
+    if converted:
+        warnings += [f'{converted} selected GitHub repositories will become Subversion in the staging DB. Repository types are shared within a project; unselected branches are not prepared.',
+            'GitHub refs become SVN branches/<ref> or tags/<ref> folders. File/base revisions use the actual SVN revision and Git file commit hashes are cleared.',
+            'Git tag checkout flags are disabled for converted bindings; existing read-only intent is retained. Tag/user_tag/tree snapshot rows and business UUIDs are not deleted or remapped.',
+            'Git commits, tags and their original history cannot be replayed in the synthetic SVN repository. Use a fresh client working copy for the converted repository.']
     warnings += ['Document contents are synthetic. Original contents and SVN history are unavailable.',
                  'Parsing rules, product XML, element positions and parsed hashes are retained. Parse/jump compatibility requires a ConTrack client test.',
                  'All customer repository URLs are replaced in the staging DB. Unprepared repositories use an unreachable .invalid address.']
-    plan = {'environment_id': environment_id, 'fixture_version': FIXTURE_VERSION, 'scopes': scopes,
+    plan = {'environment_id': environment_id, 'fixture_version': FIXTURE_VERSION, 'scopes': scopes, 'repository_mode': repository_mode,
         'repositories': repositories, 'bindings': bindings, 'nodes': sorted(nodes.values(), key=lambda n: (n['repository_key'], n['path'])),
         'issues': sorted(set(issues)), 'warnings': warnings,
         'summary': {'branches': len(selected), 'repositories': sum(r['selected'] for r in repositories),
                     'file_records': len(files), 'physical_files': len(nodes), 'timestamp_repairs': repaired_timestamps,
-                    'unprepared_branches': omitted}}
+                    'unprepared_branches': omitted, 'converted_repositories': converted}}
     plan['signature'] = digest({'inventory': inventory, 'plan': plan})
     return plan
 

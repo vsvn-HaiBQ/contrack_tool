@@ -289,7 +289,7 @@ class MaskedDatabase:
         rows.sort(key=lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False))
         return rows
 
-    def inventory(self, metadata, scopes=None):
+    def inventory(self, metadata, scopes=None, *, include_binding_flags=False):
         tables = {t['name']: t for t in metadata if t['schema'] == 'public'}
         def active(table):
             return '"removed" IS NOT TRUE' if any(c['name'] == 'removed' for c in tables[table]['columns']) else 'TRUE'
@@ -301,7 +301,13 @@ class MaskedDatabase:
             branch['project_name'] = by_project.get(branch['project_id'], branch['project_id'])
         repositories = self.rows('repository_setting', 'project_id::text,repository_uuid::text,repository::text,'
             + names('repository_setting', 'repo_name', 'repository_uuid') + ' AS repo_name', limit=2001)
-        bindings = self.rows('branch_in_repository', 'project_id::text,branch_uuid::text,repository_uuid::text,branch_in_reporitory_path::text,base_revision::text', limit=10001)
+        binding_fields = 'project_id::text,branch_uuid::text,repository_uuid::text,branch_in_reporitory_path::text,base_revision::text'
+        if include_binding_flags:
+            available = {c['name'] for c in tables['branch_in_repository']['columns']}
+            for name in ('branch_in_repository_uuid', 'is_branch_tag', 'is_direct_push_prohibition'):
+                if name in available:
+                    binding_fields += ',' + qi(name)
+        bindings = self.rows('branch_in_repository', binding_fields, limit=10001)
         selected = scopes if scopes is not None else branches
         where = self.scope_sql(selected)
         files = self.rows('file', 'project_id::text,branch_uuid::text,file_uuid::text,repository_uuid::text,repository_path::text,revision::text,'

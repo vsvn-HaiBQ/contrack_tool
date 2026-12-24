@@ -7,7 +7,7 @@
 - Nhận PostgreSQL **custom archive** (`pg_dump -Fc`), có schema và data. Kiểm tra magic `PGDMP` và archive TOC; không chỉ dựa vào đuôi `.dump`.
 - Không nhận H2, SQL text, data-only hoặc schema-only trong bản này. Không thực hiện masking thêm và không tự xác nhận mức độ ẩn danh của dump.
 - Restore toàn bộ DB. Lựa chọn project/branch chỉ giới hạn phần repository cần chuẩn bị; không xóa dữ liệu project/branch khác.
-- Chỉ tạo repository nguồn có loại **Subversion**. Git/cloud hoặc loại thiếu thông tin trong phạm vi chọn được báo lỗi, không tự đổi sang SVN.
+- Mặc định giữ loại nguồn và chỉ tạo **Subversion**. Với nguồn **GitHub**, người dùng có thể chọn rõ **GitHub → SVN demo trong DB tạm** ở bước kế hoạch. Git/GitLab/BitBucket hoặc loại thiếu thông tin vẫn bị chặn; không tự chuyển đổi.
 - Tạo file mẫu hợp lệ: XLSX, DOCX, TXT, CSV, Markdown, JSON, XML, HTML, PDF. PDF demo dùng chữ ASCII. Không dựng lịch sử SVN gốc hoặc nội dung tài liệu khách hàng.
 - File không có đường dẫn, không có template phù hợp, va chạm đường dẫn Windows/Unicode hoặc mapping branch/repository không duy nhất sẽ chặn bước tạo.
 - Một file vật lý có thể chứa nhiều product; không tạo file theo từng tree/product, không xóa các phiên bản tree theo tag và không đổi UUID nghiệp vụ.
@@ -67,7 +67,7 @@ Giới hạn upload backend mặc định 10 GiB; có thể thêm `masked_dump_m
 ## Người dùng thao tác
 
 1. **Nhập DB:** đặt tên, chọn `.dump`, bấm **Đọc và phân tích**. Upload và restore có log/trạng thái riêng; lỗi được giữ trên màn hình.
-2. **Kế hoạch:** chọn project, branch (tối đa 20) và WAR tương thích. Bấm **Xem kế hoạch tái tạo**. Nếu không cấu hình truy vấn schema, người dùng phải chọn WAR đúng phiên bản; tool không đoán phiên bản từ export format.
+2. **Kế hoạch:** chọn project, branch (tối đa 20), WAR tương thích và cách tái tạo repository. Nếu nguồn là GitHub và dùng hạ tầng SVN demo, chọn **GitHub → SVN demo trong DB tạm**. Bấm **Xem kế hoạch tái tạo**. Nếu không cấu hình truy vấn schema, người dùng phải chọn WAR đúng phiên bản; tool không đoán phiên bản từ export format.
 3. Xem số file vật lý, mapping, timestamp cần bổ sung, lỗi và giới hạn. Khi kế hoạch hợp lệ, bấm **Tạo môi trường**. Không có nút Apply destination riêng.
 4. Tool tạo SVN, file demo và cập nhật **DB tạm**: URI demo, revision SVN thực tế, `base_revision`, missing/invalid `file.created_at` trong scope. Timestamp hợp lệ giữ nguyên; không lấy `tree.created_at` thay thế. Các URL repository ngoài scope chuyển sang `unprepared.invalid` để không liên hệ repository khách hàng.
 5. Khi **Sẵn sàng**, bấm **Kích hoạt môi trường**. Tool sao lưu JDBC/WAR/exploded/parallel deployment và trạng thái trước, dừng Tomcat, chuyển DB/repository/WAR rồi kiểm tra HTTP và kết nối DB.
@@ -86,6 +86,24 @@ Giới hạn upload backend mặc định 10 GiB; có thể thêm `masked_dump_m
 - Lỗi trước kích hoạt không đổi Tomcat đang chạy. Lỗi kích hoạt thử khôi phục deployment cũ. Nếu rollback thất bại, trạng thái `UNKNOWN`/`UNCERTAIN` chặn thao tác tiếp theo.
 - Tài nguyên của job lỗi được giữ để điều tra; bản này chưa tự xóa container/volume/repository/dump hoặc cung cấp nút xóa. Quản trị viên quản lý dung lượng và retention theo ID, không chạy prune toàn hệ thống.
 - Thử lại bước tạo hỗ trợ lỗi dịch vụ/quyền tạm thời tại đúng kế hoạch và URL đã chọn. Nếu đổi DB, phạm vi, cấu trúc repository hoặc URL sau khi đã bắt đầu tạo, nhập dump thành môi trường mới; tool không ghi đè lịch sử SVN cũ để ép khớp kế hoạch khác. Giữ tài nguyên của môi trường đang active và deployment cần rollback khi dọn dung lượng.
+
+## Chuyển GitHub sang SVN demo
+
+Không cần thêm cấu hình vào `host-switch.json`; dùng `public_url` và SVN service demo hiện có. Sau khi cập nhật đồng bộ backend, frontend và host helpers rồi chạy lại launcher, mở môi trường đang bị chặn bởi `Unsupported repository type ... GitHub`, chọn chế độ chuyển đổi và xem lại kế hoạch. **Không cần upload lại dump nếu môi trường chưa bắt đầu Tạo môi trường.** Đổi chế độ hoặc phạm vi cần xem lại kế hoạch trước khi tạo.
+
+Kế hoạch hiển thị loại nguồn → đích, URL mới và mapping từng branch/ref:
+
+| GitHub nguồn | SVN demo |
+| --- | --- |
+| `main` hoặc `refs/heads/main` | `branches/main` |
+| `refs/heads/feature/demo` | `branches/feature/demo` |
+| `refs/tags/v1` hoặc ref được đánh dấu `is_branch_tag=true` | `tags/v1` |
+
+Chỉ khi bấm **Tạo môi trường**, tool mới đổi `repository_setting.repository` thành `Subversion`, URL sang repository demo, đường dẫn branch sang mapping đã xem và `base_revision`/`file.revision` sang revision SVN thực tế. `file.hash_commit` được làm rỗng. Cờ Git `is_branch_tag` được tắt cho binding đã chuyển; binding vốn là tag được giữ ý định chỉ đọc bằng `is_direct_push_prohibition` nếu schema có cột này. Không đoán ref bị thiếu hoặc bỏ qua đường dẫn không hợp lệ.
+
+Thao tác chỉ chạy trong DB tạm đã restore. Giữ nguyên UUID project/branch/repository/file/product/element/trace, XML/hashes đã parse và các bản ghi `tag`, `user_tag`, tree snapshot. Lịch sử Git và thao tác chuyển tag/commit cũ không được tái tạo trong SVN. Loại repo được khai báo ở cấp project/repository nên các branch khác cùng repo cũng thấy loại mới, nhưng chỉ branch được chọn có file demo. Những branch chưa chuẩn bị không dùng để kiểm thử.
+
+Khi kích hoạt, dùng **working copy mới trên client** cho repository đã chuyển; không tái sử dụng thư mục checkout Git cũ. Tool không tự xóa thư mục client. Kiểm tra mở/refresh project và mở file demo; tương thích parse/nhảy element vẫn cần kiểm thử vì nội dung gốc không có trong dump.
 
 ## Kiểm chứng
 
