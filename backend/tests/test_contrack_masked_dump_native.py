@@ -79,6 +79,8 @@ class NativeMaskedTests(unittest.TestCase):
                     if argv[0] != 'docker':
                         return original_command(argv, **kwargs)
                     docker_calls.append(argv)
+                    if argv[1] in ('info', 'image'):
+                        return 'local-test-image'
                     if argv[1:3] == ['run', '--rm']:
                         return run('pg_restore', ['--list'], kwargs.get('source'))
                     if argv[1] in ('network', 'volume') or argv[1:3] == ['run', '-d']:

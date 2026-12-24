@@ -89,3 +89,32 @@ Giới hạn upload backend mặc định 10 GiB; có thể thêm `masked_dump_m
 ## Kiểm chứng
 
 Test tự động kiểm tra archive/giới hạn upload, phân quyền, mapping, định dạng file, SVN thật, scope/tag/timestamp, vòng đời job, kích hoạt và khôi phục. Test PostgreSQL tích hợp có thể bật bằng `CT_MASKED_PG_BIN` trỏ tới thư mục chứa `initdb`, `postgres`, `pg_ctl`, `psql`, `pg_dump`, `pg_restore`; test khởi tạo cluster tạm riêng, không dùng DB đang chạy. Docker/Tomcat thật và ConTrack Windows client cần kiểm chứng thêm trên môi trường Linux demo.
+
+## Lỗi trong lúc đọc archive
+
+Các bản cũ gộp kiểm tra archive và tạo PostgreSQL tạm vào `archive_check`, và có thể chỉ ghi `MASKED_OPERATION_FAILED` cho exception Python. Dòng này không chứng minh dump bị hỏng. Cập nhật backend và host helper cùng bản source để nhận các bước/mã lỗi cụ thể:
+
+Đã sửa trường hợp SSH chạy `host_runner.py` như `__main__`, nhưng helper import lại nó bằng tên `host_runner`, tạo hai lớp `RunnerError` khác nhau. Khi PostgreSQL container vừa khởi động và kết nối đầu tiên chưa sẵn sàng, lỗi không được vòng chờ bắt lại và có thể xuất hiện dưới dạng `MASKED_OPERATION_FAILED`, trong khi container vẫn tiếp tục khởi động bình thường. Entry point hiện dùng chung một module/lớp lỗi với các helper.
+
+| Bước / mã lỗi | Cần kiểm tra |
+| --- | --- |
+| `archive_tools` / `MASKED_DOCKER_UNAVAILABLE` | Docker daemon và quyền Docker của SSH runner user |
+| `archive_tools` / `MASKED_POSTGRES_IMAGE_MISSING` | Image đúng tên `masked_dumps.postgres_image` có sẵn trên host |
+| `archive_list` / `MASKED_ARCHIVE_LIST_FAILED` | Container kiểm tra có khởi động được không, dump có bị thiếu/hỏng hoặc cần pg_restore mới hơn không |
+| `archive_list` / `MASKED_ARCHIVE_LIST_TIMEOUT` | Đọc danh sách archive quá 300 giây; kiểm tra Docker và tốc độ lưu trữ |
+| `archive_header` / `MASKED_ARCHIVE_HEADER_INVALID` | Header phiên bản PostgreSQL rỗng/không nhận diện được; không tự đoán phiên bản |
+| `MASKED_STORAGE_PERMISSION_DENIED`, `MASKED_STORAGE_FULL`, `MASKED_STORAGE_READ_ONLY` | Quyền, dung lượng/quota và mount tại bước lỗi |
+| `MASKED_OUTPUT_ENCODING_INVALID` | Output command không phải UTF-8; kiểm tra encoding dump và locale host |
+
+Job không tự tải image. Quản trị viên cần pull/load image trước khi import. Kiểm tra bằng chính SSH runner user trên Linux:
+
+```bash
+docker info --format '{{.ServerVersion}}'
+docker image inspect postgres:16 --format '{{.Id}}'
+docker run --rm --network none --pull=never postgres:16 pg_restore --version
+docker ps -a --filter name=ct-md- --format '{{.Names}} | {{.Status}}'
+```
+
+Thay `postgres:16` nếu cấu hình dùng image khác. Container cũ `pg16` đang chạy không đồng nghĩa image mang đúng tag `postgres:16` còn tồn tại. Nếu thiếu image, quản trị viên pull/load image đã chọn; không đổi version tùy tiện để bỏ qua kiểm tra tương thích.
+
+Log mới ghi loại exception, mã hệ điều hành hoặc timeout khi có, không ghi raw stderr, SQL, mật khẩu hay toàn bộ command arguments. Giữ job cũ để đối chiếu; sau khi sửa nguyên nhân và cập nhật source, nhập lại dump thành môi trường mới. Các bước trước Activate không chuyển JDBC/WAR của ứng dụng đang chạy.

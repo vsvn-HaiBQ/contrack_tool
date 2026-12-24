@@ -8,6 +8,7 @@ import secrets
 import socket
 import time
 import tempfile
+import subprocess
 
 if __package__:
     from .host_runner import RunnerError, atomic, save_json
@@ -21,6 +22,22 @@ else:
 ADMIN = 'ct_masked_admin'
 APP_USER = 'contrack_demo'
 LABEL = 'contrack.masked.environment'
+
+
+def archive_versions(toc, target_major):
+    versions = {}
+    for key, label in (('source_version', 'Dumped from database'), ('dump_version', 'Dumped by pg_dump')):
+        # Do not let \s* cross a blank header into the following comment line.
+        match = re.search(r'^;[ \t]*' + label + r' version:[ \t]*([^\r\n]*)\r?$', toc, flags=re.M)
+        value = match[1].strip() if match else None
+        if value is not None:
+            major = re.match(r'^(\d{1,3})(?:\.|\s|$)', value)
+            if not major:
+                raise RunnerError('MASKED_ARCHIVE_HEADER_INVALID')
+            if int(major[1]) > target_major:
+                raise RunnerError('MASKED_POSTGRES_VERSION_UNSUPPORTED')
+        versions[key] = value
+    return versions
 
 
 class MaskedDatabase:
@@ -62,36 +79,53 @@ class MaskedDatabase:
         major = self.config.get('postgres_major', 16)
         if major not in (16, 17) or not isinstance(image, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:@-]{0,250}', image):
             raise RunnerError('MASKED_DATABASE_CONFIG_INVALID')
+        log('archive_tools', 'Checking Docker daemon and the configured local PostgreSQL image; no image is downloaded by this job.')
+        try:
+            self.docker(['info', '--format', '{{.ServerVersion}}'], capture=True, timeout=30)
+        except RunnerError as exc:
+            raise RunnerError('MASKED_DOCKER_UNAVAILABLE') from exc
+        try:
+            self.docker(['image', 'inspect', '--format', '{{.Id}}', image], capture=True, timeout=30)
+        except RunnerError as exc:
+            raise RunnerError('MASKED_POSTGRES_IMAGE_MISSING') from exc
+        log('archive_list', 'Reading archive contents with pg_restore --list in a temporary container.')
         with archive.open('rb') as source:
-            toc = self.docker(['run', '--rm', '--network', 'none', '-i', '--entrypoint', 'pg_restore', image, '--list'],
-                              source=source, capture=True, timeout=300)
+            try:
+                toc = self.docker(['run', '--rm', '--network', 'none', '--pull=never', '-i', '--entrypoint', 'pg_restore', image, '--list'],
+                                  source=source, capture=True, timeout=300)
+            except RunnerError as exc:
+                raise RunnerError('MASKED_ARCHIVE_LIST_FAILED') from exc
+            except subprocess.TimeoutExpired as exc:
+                raise RunnerError('MASKED_ARCHIVE_LIST_TIMEOUT') from exc
+        log('archive_header', 'Checking archive version headers and schema/data entries.')
         (self.directory / 'archive-list.txt').write_text(toc, encoding='utf-8')
-        source_version = re.search(r'Dumped from database version:\s*([^\r\n]+)', toc)
-        dump_version = re.search(r'Dumped by pg_dump version:\s*([^\r\n]+)', toc)
-        for match in (source_version, dump_version):
-            if match and int(re.match(r'\d+', match[1])[0]) > major:
-                raise RunnerError('MASKED_POSTGRES_VERSION_UNSUPPORTED')
+        versions = archive_versions(toc, major)
         if (not re.search(r'^\d+;\s+\d+\s+\d+\s+TABLE DATA\b', toc, flags=re.M)
                 or not re.search(r'^\d+;\s+\d+\s+\d+\s+TABLE\s+(?!DATA\b)', toc, flags=re.M)):
             raise RunnerError('MASKED_FULL_DUMP_REQUIRED')
         credentials = {'admin_password': secrets.token_hex(24), 'application_password': secrets.token_hex(24)}
+        log('database_credentials', 'Writing private credentials for the isolated PostgreSQL instance.')
         save_json(self.directory / 'credentials.json', credentials)
         envfile = self.directory / 'postgres.env'
         atomic(envfile, ('POSTGRES_USER=' + ADMIN + '\nPOSTGRES_DB=postgres\nPOSTGRES_PASSWORD='
                         + credentials['admin_password'] + '\n').encode())
         # These are new, per-environment resources. No host/customer paths are mounted in PostgreSQL.
+        log('database_network', 'Creating a private Docker network.')
         self.docker(['network', 'create', '--internal', '--label', LABEL + '=' + self.environment['id'], self.network])
+        log('database_volume', 'Creating an isolated PostgreSQL data volume.')
         self.docker(['volume', 'create', '--label', LABEL + '=' + self.environment['id'], self.volume])
         # Persist an explicit random loopback port so a container restart retains its JDBC endpoint.
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
             host_port = reservation.getsockname()[1]
-        self.docker(['run', '-d', '--name', self.container, '--label', LABEL + '=' + self.environment['id'],
+        log('database_start', 'Starting the isolated PostgreSQL container.')
+        self.docker(['run', '-d', '--pull=never', '--name', self.container, '--label', LABEL + '=' + self.environment['id'],
             '--network', self.network, '--publish', f'127.0.0.1:{host_port}:5432', '--restart', 'unless-stopped', '--env-file', str(envfile),
             '--mount', 'type=volume,src=' + self.volume + ',dst=/var/lib/postgresql/data',
             '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/var/run/postgresql',
             '--security-opt', 'no-new-privileges:true', '--pids-limit', '512', '--memory', '2g', '--cpus', '2', image])
         self.require_identity()
+        log('database_wait', 'Waiting for PostgreSQL to accept local connections.')
         deadline = time.monotonic() + 90
         while True:
             try:
@@ -102,6 +136,7 @@ class MaskedDatabase:
             if time.monotonic() >= deadline:
                 raise RunnerError('MASKED_POSTGRES_START_FAILED')
             time.sleep(1)
+        log('database_create', 'Creating the empty staging database.')
         self.pg_command('createdb', ['--no-password', '-U', ADMIN, '--template=template0', '--', self.database])
         log('restore', 'Restoring into a dedicated PostgreSQL container on an internal network.')
         with archive.open('rb') as source:
@@ -120,8 +155,7 @@ class MaskedDatabase:
         if not port.isdigit() or not 1 <= int(port) <= 65535:
             raise RunnerError('MASKED_POSTGRES_PORT_INVALID')
         info = {'container': self.container, 'network': self.network, 'volume': self.volume, 'port': int(port),
-                'postgres_major': major, 'source_version': source_version[1] if source_version else None,
-                'dump_version': dump_version[1] if dump_version else None}
+                'postgres_major': major, **versions}
         self.environment['postgres'] = info
         return info
 

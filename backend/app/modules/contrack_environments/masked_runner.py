@@ -11,6 +11,8 @@ import shutil
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
+import errno
+import subprocess
 
 if __package__:
     from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
@@ -34,6 +36,17 @@ ERRORS = {
     'MASKED_REPOSITORY_CONFIG_INVALID': 'Configure an externally reachable svn:// URL and the managed repository directory.',
     'MASKED_DATABASE_CONFIG_INVALID': 'Configure PostgreSQL 16/17 and a locally available matching Docker image.',
     'MASKED_POSTGRES_VERSION_UNSUPPORTED': 'The archive needs a newer PostgreSQL/pg_restore version. Configure a matching image.',
+    'MASKED_DOCKER_UNAVAILABLE': 'The SSH runner user cannot contact the Docker daemon. Check that Docker is running and this user has Docker access.',
+    'MASKED_POSTGRES_IMAGE_MISSING': 'The configured PostgreSQL image is not available locally. An administrator must pull/load that exact image on the Linux host before importing again.',
+    'MASKED_ARCHIVE_LIST_FAILED': 'pg_restore could not read the archive in the configured image, or the inspection container could not start. Check dump/pg_restore compatibility and Docker on the host.',
+    'MASKED_ARCHIVE_LIST_TIMEOUT': 'Reading archive contents exceeded 300 seconds. Check Docker and the archive storage on the Linux host.',
+    'MASKED_ARCHIVE_HEADER_INVALID': 'The archive has an empty or unrecognized PostgreSQL version header. Check the exporter and pg_restore output; no version was guessed.',
+    'MASKED_COMMAND_TIMEOUT': 'A host command timed out. Inspect this job step and Docker/host resources before importing again.',
+    'MASKED_STORAGE_PERMISSION_DENIED': 'The SSH runner cannot read/write a required job or runtime file. Check its UID/GID and filesystem permissions.',
+    'MASKED_STORAGE_FULL': 'A host filesystem has run out of space or quota. Check the job directory, temporary storage and Docker storage.',
+    'MASKED_STORAGE_READ_ONLY': 'A required host filesystem is read-only. Check the managed root and temporary storage mounts.',
+    'MASKED_FILE_NOT_FOUND': 'A required host file or executable is missing. Check this job step and the host helper/dependency installation.',
+    'MASKED_OUTPUT_ENCODING_INVALID': 'A host command returned non-UTF-8 output. Check the dump encoding and SSH host locale.',
     'MASKED_FULL_DUMP_REQUIRED': 'Supply a PostgreSQL custom dump containing both schema and table data.',
     'MASKED_CONTRACK_SCHEMA_UNSUPPORTED': 'The restored DB does not contain the required ConTrack public schema.',
     'MASKED_PLAN_BLOCKED': 'Resolve the mapping/template issues shown in the plan before creating the environment.',
@@ -54,6 +67,25 @@ ERRORS = {
     'MASKED_PREVIOUS_SWITCH_UNCERTAIN': 'Inspect and recover the interrupted deployment before activating another environment.',
     'MASKED_FILE_TIMESTAMP_UNSUPPORTED': 'file.created_at must be a writable PostgreSQL date/timestamp column.',
 }
+
+
+def failure_details(exc):
+    """Fixed diagnostics only: exception text/argv/stderr may contain credentials or row values."""
+    code = exc.code if isinstance(exc, RunnerError) else 'MASKED_OPERATION_FAILED'
+    detail = {'exception_type': type(exc).__name__}
+    if isinstance(exc, subprocess.TimeoutExpired):
+        code = 'MASKED_COMMAND_TIMEOUT'
+        if type(exc.timeout) in (int, float) and 0 < exc.timeout <= 86400:
+            detail['timeout_seconds'] = exc.timeout
+    elif isinstance(exc, UnicodeError):
+        code = 'MASKED_OUTPUT_ENCODING_INVALID'
+    elif isinstance(exc, OSError):
+        code = {errno.EACCES: 'MASKED_STORAGE_PERMISSION_DENIED', errno.EPERM: 'MASKED_STORAGE_PERMISSION_DENIED',
+                errno.ENOSPC: 'MASKED_STORAGE_FULL', getattr(errno, 'EDQUOT', -1): 'MASKED_STORAGE_FULL',
+                errno.EROFS: 'MASKED_STORAGE_READ_ONLY', errno.ENOENT: 'MASKED_FILE_NOT_FOUND'}.get(exc.errno, code)
+        if exc.errno in errno.errorcode:
+            detail['os_error'] = errno.errorcode[exc.errno]
+    return code, detail
 
 
 def masked_fingerprint(directory):
@@ -514,10 +546,11 @@ class MaskedRunner:
             environment.pop('last_error', None)
             log(action, 'Completed')
         except Exception as exc:
-            code = exc.code if isinstance(exc, RunnerError) else 'MASKED_OPERATION_FAILED'
+            code, diagnostic = failure_details(exc)
             field = (' Field: ' + exc.field + '.') if isinstance(exc, RunnerError) and exc.field and re.fullmatch(r'[A-Za-z0-9_.]{1,100}', exc.field) else ''
             state.update(status='FAILED', completed_at=stamp(), error={'code': code,
-                'message': ERRORS.get(code, 'Check this job, Docker resources, dump compatibility and host configuration.') + field + health_diagnostic(exc)})
+                'message': ERRORS.get(code, 'Check this job, Docker resources, dump compatibility and host configuration.') + field + health_diagnostic(exc),
+                **diagnostic})
             if environment:
                 if request['action'] == 'prepare' and environment['status'] != 'READY':
                     environment['status'] = 'BUILD_FAILED'
@@ -529,7 +562,8 @@ class MaskedRunner:
                 if request['action'] == 'activate':
                     environment['latest_validation'] = {'status': 'FAILED', 'checked_at': stamp(), 'code': code}
                 environment['last_error'] = state['error']
-            log(state.get('step', 'failed'), 'FAILED ' + code + '; isolated DB/repository resources and backups retained.')
+            log(state.get('step', 'failed'), 'FAILED ' + code + ' ' + json.dumps(diagnostic, sort_keys=True)
+                + '; isolated DB/repository resources and backups retained.')
         persist()
         return {'ok': state['status'] == 'SUCCESS', 'code': (state.get('error') or {}).get('code', 'MASKED_OPERATION_FAILED')}
 

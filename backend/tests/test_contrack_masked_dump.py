@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
+import errno
+import sys
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -20,15 +22,68 @@ from test_contrack_environments import EnvironmentTestCase
 from test_contrack_version_switch import LocalBridge
 from app.modules.contrack_environments.config import EnvironmentError
 from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, save_json, sha256
-from app.modules.contrack_environments.masked_database import MaskedDatabase
+from app.modules.contrack_environments.masked_database import MaskedDatabase, archive_versions
 from app.modules.contrack_environments.masked_fixtures import SUPPORTED, document, relative_path
 from app.modules.contrack_environments.masked_repository import SVNRepositories, make_repository_plan
-from app.modules.contrack_environments.masked_runner import MASKED_PROTOCOL, MaskedRunner, demo_jdbc, masked_fingerprint
+from app.modules.contrack_environments.masked_runner import MASKED_PROTOCOL, MaskedRunner, demo_jdbc, failure_details, masked_fingerprint
 from app.modules.contrack_environments.masked_service import MaskedDumpService
 from app.modules.contrack_environments.state import EnvironmentLock, RuntimeStateService, read_yaml, write_yaml
 
 ENV_ID = '20261224T010101-aaaaaaaaaaaa'
 SCOPE = {'project_id': 'p1', 'branch_uuid': 'b1'}
+
+
+class ArchiveDiagnosticTests(unittest.TestCase):
+    def test_standalone_ssh_entrypoint_and_helpers_share_the_same_runner_error(self):
+        helpers = Path(__file__).parents[1] / 'app/modules/contrack_environments'
+        script = r'''
+import json, runpy, sys
+from pathlib import Path
+helpers = Path(sys.argv[1])
+sys.path.insert(0, str(helpers))
+sys.argv = [str(helpers / 'host_runner.py'), '--config', str(helpers / 'missing-test-config.json'), 'check']
+def finished(code):
+    import host_runner, masked_database, masked_runner, sample_runner
+    print(json.dumps({'shared': host_runner.RunnerError.__module__ == '__main__'
+        and masked_database.RunnerError is host_runner.RunnerError
+        and masked_runner.RunnerError is host_runner.RunnerError
+        and sample_runner.RunnerError is host_runner.RunnerError}))
+sys.exit = finished
+runpy.run_path(str(helpers / 'host_runner.py'), run_name='__main__')
+'''
+        result = subprocess.run([sys.executable, '-c', script, str(helpers)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.splitlines()[-1])['shared'], result.stdout)
+
+    def test_version_headers_support_lf_crlf_and_reject_blank_or_newer_versions(self):
+        for newline in ('\n', '\r\n'):
+            toc = newline.join(['; Dumped from database version: 16.3', '; Dumped by pg_dump version: 16.4', ';'])
+            self.assertEqual(archive_versions(toc, 16), {'source_version': '16.3', 'dump_version': '16.4'})
+        for header in ('', 'not-a-version'):
+            with self.subTest(header=header), self.assertRaises(RunnerError) as caught:
+                archive_versions('; Dumped from database version: ' + header + '\n; Dumped by pg_dump version: 16.3\n', 16)
+            self.assertEqual(caught.exception.code, 'MASKED_ARCHIVE_HEADER_INVALID')
+        for toc in ('; Dumped from database version: 17.1\n', '; Dumped by pg_dump version: 17.1\n'):
+            with self.assertRaises(RunnerError) as caught:
+                archive_versions(toc, 16)
+            self.assertEqual(caught.exception.code, 'MASKED_POSTGRES_VERSION_UNSUPPORTED')
+
+    def test_error_diagnostics_never_include_raw_arguments_or_exception_messages(self):
+        secret = 'secret-sql-and-password'
+        cases = [
+            (subprocess.TimeoutExpired(['docker', secret], 300), 'MASKED_COMMAND_TIMEOUT'),
+            (PermissionError(errno.EACCES, secret), 'MASKED_STORAGE_PERMISSION_DENIED'),
+            (OSError(errno.ENOSPC, secret), 'MASKED_STORAGE_FULL'),
+            (OSError(errno.EROFS, secret), 'MASKED_STORAGE_READ_ONLY'),
+            (FileNotFoundError(errno.ENOENT, secret), 'MASKED_FILE_NOT_FOUND'),
+            (UnicodeDecodeError('utf-8', b'\xff', 0, 1, secret), 'MASKED_OUTPUT_ENCODING_INVALID'),
+            (ValueError(secret), 'MASKED_OPERATION_FAILED')]
+        for exc, expected in cases:
+            with self.subTest(code=expected):
+                code, details = failure_details(exc)
+                self.assertEqual(code, expected)
+                self.assertNotIn(secret, json.dumps(details))
+                self.assertEqual(details['exception_type'], type(exc).__name__)
 
 
 def inventory():
@@ -313,11 +368,17 @@ class MaskedServiceCase(EnvironmentTestCase):
                 return '54321' if 'HostPort' in argv[3] else ENV_ID
             if 'psql' in argv:
                 query = calls[-1][1].decode()
-                return '1' if query == 'SELECT 1' else '["public"]' if 'json_agg(nspname)' in query else ''
+                if query == 'SELECT 1':
+                    if sum(data == b'SELECT 1' for _args, data in calls) == 1:
+                        raise RunnerError('HOST_COMMAND_FAILED')  # Normal first probe before initdb finishes.
+                    return '1'
+                return '["public"]' if 'json_agg(nspname)' in query else ''
             return ''
         self.host.command = command
         db = MaskedDatabase(self.host, folder, environment)
-        info = db.restore(archive, lambda *_: None)
+        with patch('app.modules.contrack_environments.masked_database.time.sleep'):
+            info = db.restore(archive, lambda *_: None)
+        self.assertEqual(sum(data == b'SELECT 1' for _args, data in calls), 2)
         credentials = read_yaml(folder / 'credentials.json')
         args = '\n'.join(' '.join(argv) for argv, _ in calls)
         self.assertNotIn('existing-pg', args)
@@ -332,6 +393,41 @@ class MaskedServiceCase(EnvironmentTestCase):
         self.assertEqual(info['port'], 54321)
         restore = next(argv for argv, _ in calls if 'pg_restore' in argv and 'exec' in argv)
         self.assertTrue({'--no-owner', '--no-privileges', '--no-tablespaces', '--exit-on-error', '--single-transaction'}.issubset(restore))
+
+    def test_archive_preflight_reports_missing_docker_image_and_list_timeout_before_allocating_db(self):
+        folder, environment = self.add_environment()
+        archive = folder / 'input.dump'
+        archive.write_bytes(b'PGDMPsynthetic')
+        for failed_action, error, expected in (
+            ('info', RunnerError('HOST_COMMAND_FAILED'), 'MASKED_DOCKER_UNAVAILABLE'),
+            ('image', RunnerError('HOST_COMMAND_FAILED'), 'MASKED_POSTGRES_IMAGE_MISSING'),
+            ('run', RunnerError('HOST_COMMAND_FAILED'), 'MASKED_ARCHIVE_LIST_FAILED'),
+            ('run', subprocess.TimeoutExpired(['docker', 'private-value'], 300), 'MASKED_ARCHIVE_LIST_TIMEOUT')):
+            calls, stages = [], []
+            def command(argv, **kwargs):
+                calls.append(argv)
+                if argv[1] == failed_action:
+                    raise error
+                return 'local-image'
+            self.host.command = command
+            with self.subTest(expected=expected), self.assertRaises(RunnerError) as caught:
+                MaskedDatabase(self.host, folder, environment).restore(archive, lambda step, _text: stages.append(step))
+            self.assertEqual(caught.exception.code, expected)
+            self.assertFalse(any(argv[1] in ('network', 'volume', 'exec') for argv in calls))
+            self.assertEqual(stages[0], 'archive_tools')
+
+    def test_failed_archive_job_persists_safe_exception_kind_and_actionable_storage_error(self):
+        state, lock = self.s.import_dump(io.BytesIO(b'PGDMPsynthetic'), 'customer.dump', 'Demo', 'qa')
+        secret = 'do-not-log-this-password'
+        with patch.object(MaskedDatabase, 'restore', side_effect=PermissionError(errno.EACCES, secret)):
+            self.s.execute(state, lock)
+        job = self.s.get_job(state['run_id'])
+        self.assertEqual(job['status'], 'FAILED')
+        self.assertEqual(job['error']['code'], 'MASKED_STORAGE_PERMISSION_DENIED')
+        self.assertEqual(job['error']['exception_type'], 'PermissionError')
+        self.assertEqual(job['error']['os_error'], 'EACCES')
+        self.assertIn('PermissionError', job['log'])
+        self.assertNotIn(secret, json.dumps(job))
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ('svn', 'svnadmin', 'svnlook')), 'Subversion CLI is required')

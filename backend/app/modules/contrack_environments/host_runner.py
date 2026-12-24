@@ -974,4 +974,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # SSH executes this file as __main__, while standalone helpers import host_runner.
+    # Reuse this module so both sides catch the same RunnerError (not a second class).
+    # Otherwise a normal first PostgreSQL connection failure escapes its readiness loop.
+    sys.modules["host_runner"] = sys.modules[__name__]
     sys.exit(main())
