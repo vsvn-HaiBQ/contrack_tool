@@ -1,0 +1,17 @@
+# Use together with the main docker-compose.yml. Log into Codex inside backend once.
+services:
+  backend:
+    build:
+      args:
+        CONTRACK_INSTALL_CODEX: "true"
+        CONTRACK_CODEX_VERSION: "0.180.0"
+    environment:
+      CONTRACK_DAILY_CODEX_COMMAND: codex
+      CONTRACK_DAILY_CODEX_MODEL: ${CONTRACK_DAILY_CODEX_MODEL:?Set the Codex model available to your account}
+      CONTRACK_DAILY_CODEX_TIMEOUT: ${CONTRACK_DAILY_CODEX_TIMEOUT:-300}
+      CODEX_HOME: /var/lib/contrack/codex
+    volumes:
+      - daily_codex_auth:/var/lib/contrack/codex
+
+volumes:
+  daily_codex_auth:

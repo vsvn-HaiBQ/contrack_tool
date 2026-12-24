@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field
 
 
 class Settings(BaseSettings):
@@ -14,6 +15,9 @@ class Settings(BaseSettings):
     git_workspace_root: str = ""
     frontend_dist_dir: str = ""
     local_server_release_dir: str = ""
+    daily_codex_command: str = ""
+    daily_codex_model: str = ""
+    daily_codex_timeout: int = Field(default=300, ge=30, le=1800)
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CONTRACK_", extra="ignore")
 

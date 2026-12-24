@@ -19,6 +19,8 @@ backend/contrack.db
 .env.contrack-switch.bak
 /.contrack-env-*.tmp
 backend/.env
+/.tmp/daily-report-tools/
+/.tmp/daily-report-e2e/
 src_build
 build_output
 *.csproj.user

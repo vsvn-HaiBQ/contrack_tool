@@ -1,0 +1,355 @@
+from datetime import datetime
+from io import BytesIO
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import httpx
+from openpyxl import load_workbook
+
+from daily_report_harness import WebHarness
+from app.core.config import settings
+from app.modules.daily_report.schemas import SourceConfig, default_config
+from app.modules.daily_report.sample import sample_bytes
+from app.modules.daily_report.workbook import identifiers, read_workbook
+
+
+def workbook_with(changes, dev=0.68):
+    wb = load_workbook(BytesIO(sample_bytes(dev)))
+    for address, value in changes.items():
+        wb.active[address] = value
+    out = BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+class DailyReportWebTests(unittest.TestCase):
+    def setUp(self):
+        self.harness = WebHarness()
+        self.client = TestClient(self.harness.app)
+        self.root = "/api/daily-reports"
+        response = self.client.post("/api/auth/login", json={"username": "daily-pm", "password": "DailyReport-test-123!"})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def tearDown(self):
+        self.client.close()
+        self.harness.close()
+
+    def read(self, day):
+        r = self.client.get(f"{self.root}/{day}")
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def upload(self, day, content=None):
+        r = self.client.post(f"{self.root}/{day}/upload", data={"revision": self.read(day)["revision"]},
+                             files={"file": ("progress.xlsx", content or sample_bytes())})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def save(self, day, report):
+        r = self.client.put(f"{self.root}/{day}/draft", json={"revision": report["revision"],
+                            "editorials": report["draft"]["editorials"], "acknowledgements": report["draft"]["acknowledgements"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def publish(self, day):
+        r = self.client.post(f"{self.root}/{day}/publish", json={"revision": self.read(day)["revision"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_two_days_delta_pending_once_followup_and_immutable_presentation(self):
+        first = self.upload("2026-12-23")
+        pending = first["draft"]["tickets"][0]
+        key = pending["key"]
+        first["draft"]["editorials"][key] = {"pinned": True, "approved": True, "position": 0,
+            "summary_vi": "Chờ VSJP quyết định bổ sung 40h", "summary_jp": "VSJPの追加40時間の判断待ち", "internal_note": "PM PRIVATE"}
+        self.save("2026-12-23", first)
+        follow = {"ticket_key": key, "question": "Phần bổ sung 40h có tiếp tục?", "responsible": "VSJP", "due_date": None, "status": "open", "outcome": ""}
+        created = self.client.post(f"{self.root}/2026-12-23/followups", json=follow)
+        self.assertEqual(created.status_code, 201, created.text)
+        published = self.publish("2026-12-23")
+        self.assertEqual(published["groups"]["detail"][0]["status"], "Pending")
+        all_tickets = [t for group in published["groups"].values() for t in group]
+        self.assertEqual(sum(t["key"] == key for t in all_tickets), 1)
+        self.assertNotIn("PM PRIVATE", json.dumps(published))
+        self.assertNotIn('"rows"', json.dumps(published))
+        self.assertNotIn('"issues"', json.dumps(published))
+
+        second = self.upload("2026-12-24", sample_bytes(0.76))
+        current = second["draft"]["tickets"][0]
+        self.assertEqual(second["draft"]["baseline_date"], "2026-12-23")
+        self.assertEqual(current["key"], key)
+        self.assertEqual(current["stages"][0]["previous_percent"], 68)
+        self.assertEqual(current["stages"][0]["percent"], 76)
+        self.assertEqual(current["stages"][0]["delta"], 8)
+        self.assertEqual(current["stages"][1]["delta"], 0)
+        self.assertFalse(second["draft"]["editorials"][key]["approved"])
+        self.assertEqual(second["followups"][0]["status"], "open")
+        follow.update({"status": "resolved", "outcome": "VSJP đồng ý bổ sung 40h"})
+        closed = self.client.put(f"{self.root}/2026-12-24/followups/{created.json()['id']}", json=follow)
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.assertEqual(self.read("2026-12-24")["followups"][0]["outcome"], follow["outcome"])
+        self.upload("2026-12-23", sample_bytes(0.95))
+        frozen = self.client.get(f"{self.root}/2026-12-23/presentation").json()
+        self.assertEqual(frozen, published)
+        self.assertEqual(frozen["groups"]["detail"][0]["stages"][0]["percent"], 68)
+        # Later finalized days are never used as a baseline for earlier dates.
+        past = self.upload("2026-12-22")
+        self.assertIsNone(past["draft"]["baseline_date"])
+
+    def test_unchanged_does_not_imply_missed_update_and_testing_dev_100_is_valid(self):
+        self.upload("2026-12-23")
+        self.publish("2026-12-23")
+        result = self.upload("2026-12-24")
+        testing = result["draft"]["tickets"][1]
+        self.assertEqual(testing["status"], "Testing")
+        self.assertEqual(testing["stages"][0]["percent"], 100)
+        self.assertEqual(testing["update_state"], "Chưa thấy thay đổi")
+        self.assertEqual(testing["update_checks"], [])  # mapped date is today
+        self.assertFalse(any(w["ticket_key"] == testing["key"] for w in result["draft"]["issues"]))
+
+    def test_box_and_invalid_workbook_errors_preserve_saved_draft(self):
+        initial = self.upload("2026-12-24")
+        with patch("app.modules.daily_report.service.fetch_box", side_effect=httpx.ConnectError("offline")):
+            result = self.client.post(f"{self.root}/2026-12-24/fetch", json={"revision": initial["revision"]}).json()
+        self.assertEqual(result["draft"], initial["draft"])
+        self.assertTrue(result["last_error"])
+        invalid = self.upload("2026-12-24", b"not an excel file")
+        self.assertEqual(invalid["draft"], initial["draft"])
+        invalid["draft"]["editorials"][initial["draft"]["tickets"][0]["key"]] = {"summary_vi": "PM vẫn chỉnh được"}
+        self.assertIn("PM vẫn chỉnh được", json.dumps(self.save("2026-12-24", invalid), ensure_ascii=False))
+
+    def test_box_download_uses_existing_credentials_and_pins_metadata_version(self):
+        self.client.get("/api/users/me/settings")
+        config = default_config()
+        config["box_file_id"] = "123"
+        self.client.put(f"{self.root}/config", json=config)
+        requested = []
+
+        def provider(request):
+            requested.append(request)
+            if request.url.path == "/2.0/files/123":
+                return httpx.Response(200, json={"id": "123", "name": "progress.xlsx", "size": 5000, "file_version": {"id": "456"}})
+            if request.url.path == "/2.0/files/123/content":
+                self.assertEqual(request.url.params["version"], "456")
+                return httpx.Response(302, headers={"Location": "https://dl.boxcloud.com/test-download"})
+            return httpx.Response(200, content=sample_bytes())
+
+        client_type = httpx.Client
+        with patch("app.modules.daily_report.service.box.get_verified_access_token", return_value=("box-secret-token", None, "Ready")) as token, patch("app.modules.daily_report.service.httpx.Client", side_effect=lambda **kw: client_type(transport=httpx.MockTransport(provider), **kw)):
+            response = self.client.post(f"{self.root}/2026-12-24/fetch", json={"revision": 0})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["draft"]["source"]["version"], "456")
+        self.assertEqual(len(response.json()["draft"]["tickets"]), 3)
+        self.assertEqual(requested[0].headers["Authorization"], "Bearer box-secret-token")
+        self.assertNotIn("Authorization", requested[-1].headers)
+        self.assertNotIn("box-secret-token", response.text)
+        token.assert_called_once()
+
+    def test_upload_reads_only_estimate_without_box(self):
+        config = default_config()
+        config["sheets"].append({"sheet": "Other", "columns": {"jp": "A"}})
+        self.client.put(f"{self.root}/config", json=config)
+        wb = load_workbook(BytesIO(sample_bytes()))
+        other = wb.create_sheet("Other")
+        other.append(["JP"])
+        other.append([9999])
+        content = BytesIO(); wb.save(content)
+        with patch("app.modules.daily_report.service.fetch_box") as box:
+            result = self.upload("2026-12-24", content.getvalue())
+        box.assert_not_called()
+        self.assertEqual(len(result["draft"]["tickets"]), 3)
+        self.assertEqual(result["draft"]["source"]["sheet"], "Estimate")
+        self.assertEqual([m["sheet"] for m in result["draft"]["config"]["sheets"]], ["Estimate"])
+        self.assertTrue(all(row["source"].startswith("Estimate!") for t in result["draft"]["tickets"] for row in t["rows"]))
+
+    def test_upload_missing_estimate_preserves_saved_draft(self):
+        initial = self.upload("2026-12-24")
+        wb = load_workbook(BytesIO(sample_bytes()))
+        wb.active.title = "Other"
+        content = BytesIO(); wb.save(content)
+        result = self.upload("2026-12-24", content.getvalue())
+        self.assertIn("Estimate", result["last_error"])
+        self.assertEqual(result["draft"], initial["draft"])
+
+    def test_missing_percentage_on_one_side_does_not_become_zero_delta(self):
+        config = default_config()
+        config["sheets"][0]["stages"]["Dev"]["est"] = "J"
+        self.client.put(f"{self.root}/config", json=config)
+        self.upload("2026-12-23", workbook_with({"F2": None}))
+        self.publish("2026-12-23")
+        result = self.upload("2026-12-24", sample_bytes(.76))
+        stage = result["draft"]["tickets"][0]["stages"][0]
+        self.assertIsNone(stage["previous_percent"])
+        self.assertIsNone(stage["delta"])
+        self.assertEqual(stage["comparison"], "Chưa có số để so sánh")
+
+    def test_warnings_require_recorded_resolution_and_pinned_content_requires_approval(self):
+        result = self.upload("2026-12-24", workbook_with({"E2": "Done", "L2": 0}))
+        self.assertIn("done_incomplete", [w["code"] for w in result["draft"]["issues"]])
+        self.assertIn("remain_zero", [w["code"] for w in result["draft"]["issues"]])
+        blocked = self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": result["revision"]})
+        self.assertEqual(blocked.status_code, 400)
+        result["draft"]["acknowledgements"] = {w["id"]: "PM xác minh lại phạm vi" for w in result["draft"]["issues"]}
+        key = result["draft"]["tickets"][0]["key"]
+        result["draft"]["editorials"][key] = {"pinned": True, "summary_vi": "Nội dung chưa duyệt"}
+        result = self.save("2026-12-24", result)
+        self.assertEqual(self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": result["revision"]}).status_code, 400)
+        result["draft"]["editorials"][key]["approved"] = True
+        self.save("2026-12-24", result)
+        self.publish("2026-12-24")
+        self.assertEqual(self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": self.read("2026-12-24")["revision"]}).status_code, 409)
+
+    def test_codex_background_failure_success_and_revision_binding(self):
+        initial = self.upload("2026-12-24")
+        with patch.object(settings, "daily_codex_command", "missing-codex"), patch.object(settings, "daily_codex_model", "test-model"), patch("app.modules.daily_report.analysis.subprocess.run", side_effect=FileNotFoundError):
+            response = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"]})
+            self.assertEqual(response.status_code, 202, response.text)
+        result = self.read("2026-12-24")
+        self.assertEqual(result["jobs"][0]["status"], "failed")
+        self.assertEqual(result["draft"], initial["draft"])
+        ticket = initial["draft"]["tickets"][0]
+        suggestion = {"ticket_key": ticket["key"], "ticket_codes": ticket["aliases"], "recommend_pin": True, "reason": "Quyết định VSJP", "evidence": ["Estimate!2: notes chờ VSJP"], "verify": [], "summary_vi": "Chờ quyết định", "summary_jp": "判断待ち", "next_step": "Hỏi VSJP"}
+
+        def fake_cli(args, **kwargs):
+            self.assertIn('"followups"', kwargs["input"])
+            self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
+            Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps({"suggestions": [suggestion]}), encoding="utf-8")
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(settings, "daily_codex_command", "codex"), patch.object(settings, "daily_codex_model", "test-model"), patch("app.modules.daily_report.analysis.subprocess.run", side_effect=fake_cli):
+            self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"]})
+        result = self.read("2026-12-24")
+        self.assertEqual(result["jobs"][0]["status"], "succeeded")
+        self.assertFalse(result["jobs"][0]["stale"])
+        self.assertEqual(result["draft"]["editorials"], {})  # Never auto-approve AI text
+        updated = self.upload("2026-12-24", sample_bytes(0.9))
+        self.assertTrue(updated["jobs"][0]["stale"])
+
+    def test_auth_permissions_and_revision_conflicts(self):
+        guest = TestClient(self.harness.app)
+        self.assertEqual(guest.get(f"{self.root}/config").status_code, 401)
+        guest.post("/api/auth/login", json={"username": "daily-member", "password": "DailyReport-test-123!"})
+        self.assertEqual(guest.get(f"{self.root}/config").status_code, 403)
+        result = self.upload("2026-12-24")
+        conflict = self.client.put(f"{self.root}/2026-12-24/draft", json={"revision": 0, "editorials": {}, "acknowledgements": {}})
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(self.read("2026-12-24")["revision"], result["revision"])
+
+    def test_backfilled_baseline_is_recomputed_before_finalize(self):
+        first = self.upload("2026-12-24", sample_bytes(0.76))
+        self.upload("2026-12-23", sample_bytes(0.68))
+        self.publish("2026-12-23")
+        response = self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": first["revision"]})
+        self.assertEqual(response.status_code, 409, response.text)
+        refreshed = self.read("2026-12-24")
+        self.assertEqual(refreshed["draft"]["baseline_date"], "2026-12-23")
+        self.assertEqual(refreshed["draft"]["tickets"][0]["stages"][0]["delta"], 8)
+        self.publish("2026-12-24")
+
+    def test_followup_retains_ticket_codes_when_ticket_disappears_from_source(self):
+        initial = self.upload("2026-12-23")
+        key = initial["draft"]["tickets"][0]["key"]
+        initial["draft"]["editorials"][key] = {"summary_vi": "Ghi chú PM cần giữ"}
+        self.save("2026-12-23", initial)
+        self.client.post(f"{self.root}/2026-12-23/followups", json={"ticket_key": key, "question": "Quyết định 40h", "responsible": "VSJP", "status": "open", "outcome": ""})
+        later = self.upload("2026-12-24", workbook_with({"A2": "9999", "B2": "19999"}))
+        followup = later["followups"][0]
+        self.assertNotIn(key, [t["key"] for t in later["draft"]["tickets"]])
+        self.assertEqual(followup["ticket_codes"], ["JP:8568", "VN:12001"])
+
+    def test_saved_pm_notes_survive_ticket_disappearing_and_reappearing(self):
+        initial = self.upload("2026-12-24")
+        key = initial["draft"]["tickets"][0]["key"]
+        initial["draft"]["editorials"][key] = {"summary_vi": "Giữ ghi chú của PM"}
+        self.save("2026-12-24", initial)
+        missing = self.upload("2026-12-24", workbook_with({"A2": "9999", "B2": "19999"}))
+        self.assertEqual(missing["draft"]["editorials"][key]["summary_vi"], "Giữ ghi chú của PM")
+        self.save("2026-12-24", missing)
+        restored = self.upload("2026-12-24")
+        self.assertEqual(restored["draft"]["editorials"][key]["summary_vi"], "Giữ ghi chú của PM")
+
+    def test_blank_zero_percent_dates_multiple_codes_and_stable_partial_identifiers(self):
+        result = self.upload("2026-12-23", workbook_with({"A2": "#8568 / VSJP 8570", "N2": datetime(2026, 12, 23), "O2": datetime(2026, 12, 24)}))
+        first = result["draft"]["tickets"][0]
+        self.assertEqual(first["aliases"], ["JP:8568", "JP:8570", "VN:12001"])
+        self.assertNotEqual(first["actual_date"], first["push_date"])
+        new_ticket = result["draft"]["tickets"][2]
+        self.assertEqual(new_ticket["spent"], 0)
+        self.assertIsNone(new_ticket["actual_date"])
+        self.assertEqual(new_ticket["stages"][0]["percent"], 0)
+        later = self.upload("2026-12-24", workbook_with({"A2": None}))
+        self.assertEqual(later["draft"]["tickets"][0]["key"], first["key"])
+
+    def test_config_invalid_mapping_preserves_draft_and_stage_rows_are_distinct(self):
+        initial = self.upload("2026-12-24")
+        config = default_config()
+        config["sheets"][0]["sheet"] = "Missing"
+        self.assertEqual(self.client.put(f"{self.root}/config", json=config).status_code, 200)
+        result = self.upload("2026-12-24")
+        self.assertEqual(result["draft"], initial["draft"])
+        self.assertIn("Estimate", result["last_error"])
+        config["sheets"][0]["columns"]["jp"] = "A1"
+        self.assertEqual(self.client.put(f"{self.root}/config", json=config).status_code, 422)
+
+    def test_newly_done_sorted_first_and_unapproved_editorial_never_presented(self):
+        self.upload("2026-12-23", workbook_with({"E4": "Done", "F4": 1}))
+        self.publish("2026-12-23")
+        result = self.upload("2026-12-24", workbook_with({"E3": "Done", "H3": 1, "E4": "Done", "F4": 1}))
+        key = result["draft"]["tickets"][0]["key"]
+        result["draft"]["editorials"][key] = {"summary_vi": "UNAPPROVED SECRET", "approved": False}
+        self.save("2026-12-24", result)
+        result = self.publish("2026-12-24")
+        self.assertEqual(result["groups"]["done"][0]["aliases"][0], "JP:8569")
+        self.assertNotIn("UNAPPROVED SECRET", json.dumps(result))
+
+
+class WorkbookTests(unittest.TestCase):
+    def test_unformatted_fraction_mode_and_literal_percent_format(self):
+        wb = load_workbook(BytesIO(sample_bytes()))
+        wb.active["F2"].number_format = '0"%"'
+        output = BytesIO(); wb.save(output)
+        config = SourceConfig.model_validate(default_config())
+        data, _ = read_workbook(output.getvalue(), config, {})
+        self.assertEqual(data["tickets"][0]["stages"][0]["percent"], .68)
+        config.percent_scale = "fraction"
+        data, _ = read_workbook(output.getvalue(), config, {})
+        self.assertEqual(data["tickets"][0]["stages"][0]["percent"], 68)
+
+    def test_percent_format_unformatted_scale_and_missing_formula_cache(self):
+        content = workbook_with({"F2": "=50+10", "G2": 0})
+        result, _ = read_workbook(content, SourceConfig.model_validate(default_config()), {})
+        self.assertIn("formula_cache", [i["code"] for i in result["issues"]])
+        self.assertEqual(result["tickets"][0]["stages"][0]["percent"], 0)
+
+    def test_ambiguous_identity_and_duplicate_stage_are_visible(self):
+        config = SourceConfig.model_validate(default_config())
+        result, aliases = read_workbook(sample_bytes(), config, {"JP:8568": "existing-A", "VN:12001": "existing-B"})
+        self.assertIn("ambiguous_identity", [i["code"] for i in result["issues"]])
+        self.assertNotIn("JP:8568", aliases)
+        wb = load_workbook(BytesIO(sample_bytes()))
+        ws = wb.active
+        ws.append([c.value for c in ws[2]])
+        output = BytesIO(); wb.save(output)
+        result, _ = read_workbook(output.getvalue(), config, {})
+        self.assertIn("ambiguous_stage", [i["code"] for i in result["issues"]])
+
+    def test_long_form_and_stable_task_ids(self):
+        wb = load_workbook(BytesIO(sample_bytes()))
+        ws = wb.active
+        ws.delete_rows(1, ws.max_row)
+        ws.append(["JP", "Stage", "Task", "%", "Remain"])
+        ws.append([8568, "開発", "dev-main", 68, 8])
+        ws.append(["#8568", "チェック", "check-main", 50, 0])
+        output = BytesIO(); wb.save(output)
+        config = SourceConfig(sheets=[{"sheet": "Estimate", "columns": {"jp": "A", "stage": "B", "task_id": "C", "percent": "D", "remain": "E"}}], stage_names={"開発": "Dev", "チェック": "Checklist"})
+        data, _ = read_workbook(output.getvalue(), config, {})
+        self.assertEqual(len(data["tickets"]), 1)
+        self.assertEqual([s["percent"] for s in data["tickets"][0]["stages"]], [68, 50])
+
+
+if __name__ == "__main__":
+    unittest.main()

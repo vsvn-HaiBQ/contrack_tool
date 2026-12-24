@@ -21,7 +21,7 @@ Operational web app for JP/VN ticket flow, logtime, and pull request management.
 
 ## Workspace navigation
 
-- **Work:** Ticket Detail, Sync Ticket, Logtime, Notes
+- **Work:** Ticket Detail, Sync Ticket, Logtime, Notes, Daily Report
 - **Development:** Create PR, Fix EOL, Build Source
 - **Documents:** Confluence Preview, Translate Docs
 - **Operations:** ConTrack, Audit Logs
@@ -31,6 +31,8 @@ The header keeps the version selector and account controls separate from the too
 Administrators can grant tool access per role in **Settings → Admin Settings**. The menu and route guard use the same permission keys; empty groups are hidden. Tools that require Redmine keys or the local Node server only appear when those prerequisites are met.
 
 ## Module architecture
+
+Daily Report is available at **Work → Daily Report** (`/daily-report`) for admins and roles explicitly granted `daily_report`. It imports a configurable Box Excel workbook, compares finalized daily snapshots, persists PM follow-ups, and presents approved VI/JP content. See [Daily Report setup, workflow and verification](docs/daily-report-vi.md), including the optional server-side Codex CLI Docker override.
 
 Backend:
 

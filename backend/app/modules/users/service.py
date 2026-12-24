@@ -19,13 +19,14 @@ MENU_PERMISSIONS = (
     ("document_translation", "Translate Docs"),
     ("logtime", "Logtime"),
     ("notes", "Notes"),
+    ("daily_report", "Daily Report"),
     ("audit", "Audit Logs"),
     ("contrack_environments", "ConTrack"),
 )
 MENU_PERMISSION_KEYS = frozenset(key for key, _ in MENU_PERMISSIONS)
 DEFAULT_ROLE_PERMISSIONS = {
     "admin": [key for key, _ in MENU_PERMISSIONS],
-    "dev": [key for key, _ in MENU_PERMISSIONS if key != "audit"],
+    "dev": [key for key, _ in MENU_PERMISSIONS if key not in {"audit", "daily_report"}],
     "qa": ["ticket_detail", "ticket_sync", "confluence_preview", "document_translation", "logtime", "notes"],
 }
 _ROLE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")

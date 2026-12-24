@@ -1,0 +1,166 @@
+# Daily Report
+
+Màn hình: **Work → Daily Report**, đường dẫn `/daily-report`. Tất cả thao tác chạy qua API FastAPI hiện có tại `/api/daily-reports`; không yêu cầu Node server trên máy PM hoặc Redmine API key. Dùng đăng nhập cookie, database và phân quyền menu của ConTrack.
+
+Phạm vi kiểm thử hiện tại: dùng **Nhập workbook** với file Excel người dùng cung cấp, chỉ đọc sheet **Estimate**, không cần cấu hình hoặc kết nối Box. Các sheet khác không tham gia báo cáo, kể cả khi có ánh xạ cũ. Ánh xạ cột mặc định bên dưới chỉ dành cho workbook mẫu; sẽ đối chiếu lại khi có file thực tế. Nếu cấu hình đã lưu còn tên sheet `Progress`, đổi thành `Estimate` trước khi nhập.
+
+Daily Report hỗ trợ **Tiếng Việt / 日本語** ở cả chế độ Chuẩn bị và Trình bày. Bấm nút ngôn ngữ ở đầu màn hình; trình duyệt ghi nhớ lựa chọn cho các lần mở sau. Nhãn thao tác, cấu hình, thông báo, cảnh báo và bảng tiến độ thay đổi theo ngôn ngữ. Hai cột biên tập VI/JP luôn hiển thị cùng nhau, với nhãn tương ứng từng ngôn ngữ.
+
+Chuyển ngôn ngữ không gọi tác vụ nhập/phân tích, không sửa số liệu hay nội dung đã chốt. Dữ liệu gốc Excel, câu hỏi theo dõi, ghi chú PM và đề xuất Codex được giữ nguyên; chỉ phần tóm tắt/ảnh hưởng/bước tiếp theo/câu hỏi VI hoặc JP đã được PM duyệt được chọn theo ngôn ngữ khi trình bày. Nếu thiếu bản dịch, màn hình thông báo thiếu nội dung đã duyệt.
+
+## File Estimate thực tế đã cung cấp
+
+File `aaaaaaaaa.xlsx` được người dùng cung cấp để kiểm thử, có duy nhất sheet `estimate` viết thường. Bộ đọc chấp nhận `Estimate`/`estimate` và khoảng trắng quanh tên nếu chỉ có một sheet khớp. Không đổi tên hoặc ghi lại file gốc, không truy cập Box.
+
+Trong **Cấu hình nguồn → Cấu trúc dữ liệu**, mặc định **Tự nhận diện mẫu Estimate**. Mẫu được xác nhận bằng bộ tiêu đề Redmine / User Story / Task / Estimation / Progress cùng A3=VN, B3=JP; không đoán từ tên file. Chọn **Mẫu Estimate (ticket và công việc con)** để bắt buộc mẫu này hoặc **Ánh xạ cột thủ công** để dùng cấu hình bảng thông thường.
+
+| Cột | Ý nghĩa trong file thực tế |
+| --- | --- |
+| A / B / C | VSVN / VSJP / tiêu đề ticket |
+| D / E | User Story / công việc con |
+| F / G / H / I | Estimation: Study & Est / Dev / Fixbug / Test |
+| J / K | % Dev / %Test |
+| L / M / N | Spent: Study / Dev / Fixbug |
+| O / P / Q / R | Remaining: Study & Est / Dev / Fixbug / Test |
+| S / T | Người phụ trách / trạng thái |
+| U / V | Ngày push thực tế / ngày push dự kiến |
+| W / Y | Ghi chú nguồn VI / JP |
+
+Ba dòng đầu là tiêu đề/tổng hợp. Bắt đầu từ dòng 4, dòng có mã A/B mở một ticket; các dòng D/E phía sau thuộc công việc con của ticket đó. Vùng merge D được dùng để giữ User Story. Khối ticket rỗng ngắt quan hệ kế thừa; các dòng định dạng sẵn/0% không có nội dung công việc được bỏ qua. Dòng có tên công việc nhưng không có ticket cha được cảnh báo.
+
+Giữ riêng dòng tổng ticket và chi tiết công việc, không cộng hai cấp. Dùng các kết quả Excel đã lưu, kể cả công thức tham chiếu workbook bên ngoài; không tải nguồn ngoài, không tính lại số thiếu. Công thức đã lưu kết quả chuỗi rỗng `""` được phân biệt với công thức thiếu cached result. Cột Remain của Study và Fixbug mang nghĩa ngân sách công còn lại theo công thức Est−Spent, có thể âm khi vượt dự toán, không phải bằng chứng công đoạn chưa hoàn tất. Cột P của Dev là công còn lại theo tiến độ. Phần trăm Study/Fixbug không tồn tại trong mẫu, vì vậy không dùng phần ngân sách còn lại để kết luận Done mâu thuẫn.
+
+File này có **19 ticket, 147 công việc con**. `%Test` đang trống; không tạo phần trăm Test, Checklist hay Run test từ số Est/Spent. Nguồn cũng không có ngày hoàn thành thực tế hoặc timestamp cập nhật đáng tin cậy theo member; ngày push không được dùng thay thế các trường đó.
+
+Một cảnh báo đọc dữ liệu thực tế: **`estimate!O122` chứa `AI` trong cột Remaining**. Giữ nguyên nội dung gốc trong đối chiếu ô, gắn cảnh báo với ticket và yêu cầu PM ghi kết quả xác minh trước khi chốt. Backend không tự chuyển giá trị này thành số hoặc dời sang cột khác.
+
+Để kiểm tra lại file tạm mà không đưa file vào repo:
+
+```powershell
+$env:PYTHONPATH='backend;backend/tests'
+$env:DAILY_REPORT_TEST_WORKBOOK='C:\duong-dan\aaaaaaaaa.xlsx'
+.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -p 'test_daily_report*.py' -v
+# Với browser harness vừa khởi động, database trắng:
+node frontend/tests/daily-report-estimate.browser.cjs
+```
+
+Kiểm thử có sẵn 28 ca Daily Report gồm mẫu giả lập không chứa dữ liệu dự án và một ca opt-in đọc file người dùng. Ca opt-in được skip nếu chưa đặt biến môi trường. Browser kiểm tra upload file thật, công việc con, số liệu gốc, xác minh cảnh báo, ghim/duyệt/chốt và trình bày VI/JP; kiểm tra byte file gốc giữ nguyên.
+
+## Triển khai
+
+1. Cập nhật backend và frontend cùng phiên bản, rồi chạy `docker compose up -d --build`. Migration `sql/018_daily_reports.sql` được cơ chế migration hiện có áp dụng khi backend khởi động. Có thêm dependency Python `openpyxl==3.1.5`.
+2. Admin có quyền mặc định. Với PM dùng tài khoản riêng, vào **Settings → Admin Settings**, tạo role dành riêng PM và cấp menu **Daily Report**, rồi gán tài khoản PM vào role đó. Quyền này không tự cấp cho dev/qa. Dữ liệu nguồn, báo cáo và việc theo dõi được tách theo tài khoản PM; nên dùng một tài khoản PM xuyên suốt.
+3. Trên Daily Report, bấm **Cấu hình nguồn** để ánh xạ cột của sheet `Estimate`, sau đó **Nhập workbook**. Box file ID có thể để trống khi kiểm thử bằng file tải lên.
+
+Chưa có địa chỉ/quyền truy cập server triển khai trong phiên làm việc này. Source và bản build đã được kiểm tra cục bộ; chưa cập nhật một server từ xa.
+
+## Kết nối Box
+
+Dùng lại cấu hình OAuth dùng chung trong **Settings → Admin Settings → Box** và token Box theo tài khoản người dùng đã có của dự án. Không đưa token về trình duyệt để tải workbook.
+
+- Bấm **Kết nối Box** trên Daily Report để cấp quyền đọc của tài khoản PM. Callback dùng API backend của web, không phụ thuộc local Node server. Đăng ký URL public tương ứng `/api/box/oauth/callback` trong Box OAuth application; hosted deployment dùng HTTPS.
+- Lấy file ID dạng số từ URL file Box, không dùng folder ID hoặc URL chia sẻ thay cho file ID.
+- Backend lấy metadata, download đúng `file_version.id` bằng tham số `version`, rồi hiển thị tên file, version và thời điểm lấy. Tải file theo [Box Download API](https://developer.box.com/reference/get-files-id-content).
+- Cần tài khoản Box có quyền đọc file và ứng dụng OAuth có scope tải nội dung. Nếu kết nối hoặc ánh xạ lỗi, giữ dữ liệu đã lưu cùng thời gian của bản đó và báo lỗi trên màn hình.
+- Giới hạn: file nén 20 MB, tổng nội dung ZIP 100 MB, mỗi sheet tối đa 20.000 dòng / 500 cột. Hỗ trợ `.xlsx` và `.xlsm`; không thực thi macro. `.xls` cũ cần chuyển sang `.xlsx`.
+
+## Ánh xạ Excel
+
+Trong chế độ **Ánh xạ cột thủ công**, mỗi sheet có tên, dòng tiêu đề và ánh xạ bằng **chữ cột** Excel. Dữ liệu bắt đầu ngay sau dòng tiêu đề. Bỏ trống trường không có. Có thể thêm nhiều sheet cho nguồn Box; upload hiện chỉ chọn Estimate. Chế độ tự nhận diện có adapter riêng cho mẫu thực tế mô tả ở trên; các bảng khác dùng ánh xạ đã lưu.
+
+Workbook mẫu tải từ nút **Tải workbook mẫu** là bảng đơn giản dùng sheet `Estimate`, dòng tiêu đề 1 (khác adapter 3 dòng tiêu đề của file thực tế):
+
+| Cột | Trường |
+| --- | --- |
+| A / B | VSJP / VSVN |
+| C / D / E | Tiêu đề / người phụ trách / trạng thái |
+| F / G / H / I | Dev / Checklist / Run test / Fixbug (%) |
+| J / K / L | Est / Spent / Remain (giờ) |
+| M / N / O | Ngày dự kiến / thực tế / push |
+| P / Q | Ghi chú / dấu cập nhật đáng tin cậy |
+
+Trường `group` có thể ánh xạ thêm sang cột nhóm/version. Cấu hình có hai dạng:
+
+- **Cột ngang:** `stages.Dev.percent = "F"`, có thể ánh xạ riêng Est/Spent/Remain/ngày/ghi chú/người phụ trách cho từng công đoạn trong JSON. Các trường tổng ticket ở `columns` được giữ riêng.
+- **Nhiều dòng công đoạn:** ánh xạ `columns.stage`, `columns.percent`, `columns.est`, ... Các số/ngày của dòng này thuộc công đoạn, không tự cộng thành tổng ticket. Nếu một công đoạn có nhiều dòng, ánh xạ `columns.task_id` tới mã ổn định của phần việc để so sánh qua ngày. `stage_names` ánh xạ tên thực tế sang `Dev`, `Checklist`, `Run test`, `Fixbug`, ví dụ `{"開発":"Dev","チェック":"Checklist"}`.
+
+Các giả định cần đối chiếu workbook thật:
+
+- Ô có định dạng Excel `%` dùng giá trị phân số: `0.68` hiển thị `68%`. Chuỗi `68%` được đọc trực tiếp. Với ô số không có định dạng `%`, chọn **68 nghĩa là 68%** hoặc **0.68 nghĩa là 68%**; không đoán dựa trên độ lớn. Ô trống là `null`, không chuyển thành 0.
+- Ngày là ô ngày Excel hoặc chuỗi ISO (`2026-12-24`, `2026-12-24T09:00:00+07:00`). Chuỗi ngày mơ hồ theo locale phải được chuyển/định dạng trong workbook. Tách riêng expected/actual/push.
+- Công thức cần có cached value do Excel lưu. Thiếu kết quả hoặc lỗi ô được hiển thị để PM kiểm tra; backend không tự tính lại công thức.
+- Mã hỗ trợ `#8568`, `8568`, `VSJP-8568`, `VSVN:12001`; nhiều mã có thể phân cách bởi dấu phẩy, chấm phẩy, `/`, khoảng trắng hoặc xuống dòng. Mã trần nhận phía JP/VN theo cột ánh xạ.
+- Các dòng liên thông qua mã ticket là cùng một phần việc. Registry trong database giữ định danh khi lần sau chỉ còn một bên mã. Nếu mã nối nhiều định danh cũ, hiển thị cảnh báo thay vì đổi liên kết đã lưu. PM đối chiếu các dòng nguồn, sửa mapping/nguồn nếu cần, nhập lại, hoặc ghi kết quả xác minh trước khi chốt.
+- Ô merge theo chiều dọc dùng giá trị ô đầu vùng merge. Các ô trống bình thường không tự lấy mã của dòng phía trước. Dòng có dữ liệu nhưng không có mã xuất hiện trong cảnh báo thay vì bị bỏ qua âm thầm.
+- Nhiều dòng trùng công đoạn chưa có `task_id` hoặc metadata mâu thuẫn đều có cảnh báo và giữ dòng/ô gốc. Không tự lấy trung bình %, cộng giờ hay suy đoán dòng mới nhất.
+- Công đoạn hoàn toàn trống hoặc `N/A`/`-` không được coi là đang áp dụng. Cấu hình công đoạn bắt buộc áp dụng cho công đoạn thực sự có dữ liệu. Cần đối chiếu quy ước này với workbook thật, nhất là ticket có công đoạn bắt buộc chưa được điền.
+- Trạng thái nhận diện Done: Done/Closed/Resolved/完了/Đã hoàn thành; Pending: Pending/Blocked/保留/Chờ; chưa bắt đầu: New/Open/Not started/未着手/Chưa bắt đầu. Trạng thái khác được giữ nguyên và xem là đang làm. `Open` trong quy trình có nghĩa khác cần chuẩn hóa nguồn hoặc mở rộng `comparison.status_kind`.
+- Chỉ ánh xạ `updated_at` khi đó là dấu cập nhật đáng tin theo ticket/công đoạn. Timestamp tải Box không được dùng để kết luận member cập nhật hoặc quên cập nhật.
+
+## Luồng PM
+
+1. Chọn ngày báo cáo và bấm **Lấy tiến độ từ Box** hoặc **Nhập workbook**. Mỗi lần nhập thành công tăng revision, giữ ghi chú PM, đặt lại duyệt nội dung và kết quả xác minh do nguồn đã thay đổi. Bản nháp mới không thay đổi bản đã chốt.
+2. Mốc là bản đã chốt gần nhất **trước** ngày chọn. Backend tính chênh lệch từng công đoạn từ số gốc theo điểm phần trăm. Nếu thiếu một bên, hiển thị **Chưa có số để so sánh**. Không có thay đổi thì hiển thị **Chưa thấy thay đổi**. Timestamp cũ chỉ là mục cần PM xác nhận.
+3. Đối chiếu cảnh báo có lý do và giá trị gốc. Dev 100% + Testing là hợp lệ. Pending cần lý do. Done kiểm tra các công đoạn bắt buộc đang áp dụng. Remain 0 chỉ kiểm tra khi cấu hình nó mang nghĩa công sức còn lại để hoàn tất. PM ghi kết quả xác minh từng cảnh báo trước khi chốt.
+4. Mở ticket, ghim, đặt thứ tự nói, nhập tình hình/ảnh hưởng/bước tiếp theo/câu hỏi VI và JP, đánh dấu **PM duyệt nội dung cho khách** rồi **Lưu nháp**. Nội dung sửa tiếp cần duyệt lại. Codex không tự duyệt.
+5. **+ Việc cần theo dõi** lưu câu hỏi/quyết định, bên phụ trách, mốc và trạng thái trong database, độc lập bản báo cáo. Việc còn mở luôn xuất hiện ở kỳ sau, kể cả ticket không còn trong Excel. Chỉ đóng khi PM ghi kết quả; cũng có thể mở lại.
+6. Bấm **Chốt báo cáo**. Mỗi tài khoản/ngày chốt một lần; không ghi đè bản đã chốt. Ticket ghim phải có tóm tắt được duyệt. Số liệu, mốc, thứ tự và nội dung duyệt được chụp cố định.
+7. **Trình bày** mở lớp trình bày toàn màn hình của bản đã chốt. Chuyển VI/日本語; nhóm theo thứ tự yêu cầu, mỗi ticket một lần, Pending ghim vẫn giữ nhãn, Done mới ưu tiên đầu nhóm. Nhóm ít trao đổi mặc định thu gọn. Phần nguồn thô, cảnh báo, dấu cập nhật member, ghi chú riêng, việc theo dõi chưa biên tập và đề xuất AI không nằm trong response trình bày. Bản dịch chưa duyệt/không có hiển thị thông báo thiếu nội dung.
+8. Sau họp cập nhật kết quả việc theo dõi. Có thể tiếp tục biên tập bản nháp của ngày đã chốt; bản Trình bày vẫn giữ bản đã chốt. Chuẩn bị ngày kế tiếp bằng lần nhập mới.
+
+Hai tab sửa đồng thời được kiểm tra revision; API trả 409 khi dữ liệu đã thay đổi để tránh ghi đè. Khi điều hướng ngày hoặc chạy lấy/chốt/phân tích, màn hình lưu chỉnh sửa đang có trước. Nếu PM vừa chốt thêm một ngày cũ làm đổi mốc so sánh, thao tác chốt ngày sau tính lại diff từ dữ liệu đã lưu, đặt lại duyệt và yêu cầu tải lại để PM kiểm tra.
+
+## Codex CLI phía server
+
+Chạy theo `BackgroundTasks` như các tác vụ hiện có của repo, lưu trạng thái/input/output trong PostgreSQL. Không cần PM chạy CLI hay Node trên máy cá nhân. Tác vụ nhận snapshot nháp, diff và việc theo dõi còn mở; kết quả được validate JSON schema và mã ticket, gắn revision, hiển thị stale khi đầu vào thay đổi.
+
+Cấu hình môi trường backend:
+
+```dotenv
+CONTRACK_DAILY_CODEX_COMMAND=codex
+CONTRACK_DAILY_CODEX_MODEL=<model tài khoản được phép dùng>
+CONTRACK_DAILY_CODEX_TIMEOUT=300
+```
+
+`COMMAND` là một executable hoặc đường dẫn executable, không phải chuỗi lệnh shell. CLI cần hỗ trợ `exec --sandbox read-only --skip-git-repo-check --ephemeral --ignore-user-config --web-search disabled --no-subagents --output-schema --output-last-message`. Tác vụ chạy trong thư mục tạm, gửi dữ liệu qua stdin, dùng đăng nhập từ `CODEX_HOME` và bỏ qua cấu hình tool cá nhân; không đưa token Box vào prompt. Không thay provider khi CLI lỗi. CLI phải được cài và đăng nhập bởi tài khoản hệ điều hành chạy backend; timeout cho phép 30–1800 giây.
+
+Docker có file override để cài CLI trên server và lưu đăng nhập trong named volume:
+
+```bash
+# Đặt CONTRACK_DAILY_CODEX_MODEL trong .env của Compose, sau đó:
+docker compose -f docker-compose.yml -f deploy/daily-report.compose.yml up -d --build
+docker compose -f docker-compose.yml -f deploy/daily-report.compose.yml exec backend codex login --device-auth
+```
+
+CLI được pin `0.180.0` trong build arg `CONTRACK_CODEX_VERSION`; chỉ override khi đã kiểm tra CLI tương thích. Backend Dockerfile mặc định không cài CLI; bật bằng `CONTRACK_INSTALL_CODEX=true`. File override đã bật sẵn và thêm Node cần cho launcher. Mọi lần rebuild/deploy sau cần giữ cùng các file `-f` để duy trì cấu hình/volume. Worker Celery không chạy job này.
+
+Nếu chưa cấu hình CLI, nút phân tích được vô hiệu; PM vẫn nhập và chốt thủ công. Lỗi CLI/JSON/timeout lưu trạng thái failed. Job đang chạy khi process bị dừng được đánh dấu quá hạn sau timeout + 120 giây khi đọc trạng thái; không tự chạy lại. Có thể bấm phân tích lại. Đây là tác vụ hỗ trợ của một PM, chưa dùng durable queue cho khôi phục process.
+
+## Xác minh
+
+Backend: `PYTHONPATH=backend:backend/tests .venv/bin/python -m unittest discover -s backend/tests -p test_daily_report.py -v` (Windows dùng `.venv\Scripts\python.exe`, dấu `;` trong PYTHONPATH).
+
+Browser harness dùng **route/auth/UI thật**, database SQLite và bộ nhớ thay Redis, không kết nối account Box/Codex. Để tái chạy:
+
+```powershell
+npm.cmd --prefix frontend run build
+npm.cmd install --prefix .tmp/daily-report-tools --no-save --package-lock=false @playwright/test vue-tsc
+$env:PYTHONPATH='backend;backend/tests'
+.\.venv\Scripts\python.exe backend/tests/daily_report_harness.py
+# Terminal thứ hai, với Chrome đã cài:
+node frontend/tests/daily-report.browser.cjs
+```
+
+Harness cổng 8019, user `daily-pm`, mật khẩu test `DailyReport-test-123!`. Chỉ dùng harness cục bộ; khởi động lại để có database trắng trước khi chạy lại browser test. Có thể đặt `DAILY_TEST_BROWSER=msedge`, `DAILY_TEST_PYTHON`, `DAILY_TEST_URL` khi cần. Ảnh kiểm thử lưu trong `.tmp/daily-report-e2e/`, không commit.
+
+Các ca kiểm tra bao gồm hai kỳ và delta từng công đoạn; % giữ nguyên; Testing với Dev 100%; Pending ghim xuất hiện một lần; việc VSJP chuyển kỳ và ghi kết quả; nguồn thay đổi sau chốt; lỗi Box/Codex vẫn biên tập được. Backend kiểm tra thêm quyền 401/403, xung đột revision, dữ liệu trống/0, mã nhiều/thiếu bên, mapping lỗi, công thức thiếu cache, cảnh báo Done/Remain, ưu tiên Done mới và không lộ nội dung chưa duyệt.
+
+Kết quả tại workspace ngày 2026-12-24:
+
+- 28 kiểm thử Daily Report backend: đạt với file tạm thực tế được cung cấp. Bao gồm nhận diện mẫu 3 dòng tiêu đề, tách số tổng/công việc con, ô công thức trả rỗng, ngân sách công âm, so sánh khi đổi thứ tự công việc, upload chỉ đọc Estimate và không gọi Box, giữ bản đã lưu khi thiếu sheet Estimate, Box HTTP mô phỏng với version download và không gửi Authorization sang host redirect, Codex JSON thành công/lỗi và revision stale, mốc so sánh được chốt bổ sung, ghi chú PM khi ticket mất/xuất hiện lại.
+- 76 kiểm thử frontend: đạt, bao gồm kiểm tra VI/JP, thông báo động, giữ nguyên dữ liệu và lưu lựa chọn ngôn ngữ. Build Vite production: đạt.
+- Browser Chrome headless: đạt toàn bộ luồng đăng nhập → menu → nhập hai workbook → ghim/duyệt → việc theo dõi → chốt → trình bày VI/JP → lỗi Box/CLI → cập nhật sau chốt; không có lỗi runtime JavaScript. Không mock request frontend trong kiểm thử này.
+- Bộ hồi quy backend đã chạy 359 ca, đạt với 35 ca cần hạ tầng riêng được skip; sau đó các ca Daily Report bổ sung được chạy riêng như trên.
+- Kiểm tra `vue-tsc` toàn repo chưa đạt: lỗi ở `auth/LoginView.vue` và `document_translation/DocumentTranslationPage.vue`; không có lỗi kiểu được báo tại module Daily Report. Các file ngoài phạm vi đó được giữ nguyên.
+
+Phạm vi chưa xác minh với hạ tầng thật: các biến thể workbook ngoài file Estimate đã cung cấp; OAuth/quyền tải Box của PM; CLI/model đăng nhập thật; migration và build container trên PostgreSQL/Redis/Docker server. Hiện chỉ kiểm thử file tải lên theo yêu cầu; không cần kết nối Box.

@@ -1,0 +1,58 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const ts = require("typescript");
+
+function load(storage) {
+  const source = fs.readFileSync(path.join(__dirname, "../src/modules/daily_report/i18n.ts"), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 } });
+  const module = { exports: {} };
+  vm.runInNewContext(outputText, { module, exports: module.exports, localStorage: storage });
+  return module.exports;
+}
+
+test("Daily Report has VI/JP labels for preparation, review and presentation controls", () => {
+  const { translate } = load();
+  assert.equal(translate("vi", "Nhập workbook"), "Nhập workbook");
+  assert.equal(translate("jp", "Nhập workbook"), "Excelを読み込む");
+  assert.equal(translate("jp", "Ngày báo cáo"), "報告日");
+  assert.equal(translate("jp", "PM duyệt nội dung cho khách"), "お客様向け内容をPMが承認");
+  assert.equal(translate("jp", "Trình bày ↗"), "プレゼンテーション ↗");
+  assert.match(translate("jp", "Chưa thấy thay đổi"), /確認/);
+});
+
+test("Japanese validation messages keep the actual sheet, field and warning count", () => {
+  const { translate } = load();
+  assert.equal(translate("jp", "Không tìm thấy sheet: Estimate"), "シートが見つかりません：Estimate");
+  assert.equal(translate("jp", "Còn 3 cảnh báo cần PM ghi kết quả xác minh"), "PMの確認結果が必要な警告が3件あります");
+  assert.match(translate("jp", "Không đọc được percent; cần kiểm tra giá trị và định dạng ô"), /^進捗率/);
+  assert.match(translate("jp", "Value error, Record an outcome before closing a follow-up"), /結果を記録/);
+});
+
+test("translation leaves source text, ticket codes and numeric values intact", () => {
+  const { translate } = load();
+  for (const value of ["Estimate!F12", "VSJP #8568 / VSVN #12001", "68% → 76% (+8)", "Ghi chú thực tế: giữ nguyên tiến độ", "お客様の確認待ち"]) {
+    assert.equal(translate("jp", value), value);
+    assert.equal(translate("vi", value), value);
+  }
+});
+
+test("language choice persists using a Daily Report specific browser key", () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const { readReportLanguage, saveReportLanguage } = load(storage);
+  assert.equal(readReportLanguage(), "vi");
+  saveReportLanguage("jp");
+  assert.equal(readReportLanguage(), "jp");
+  assert.equal(values.get("contrack.daily-report.language"), "jp");
+  saveReportLanguage("vi");
+  assert.equal(readReportLanguage(), "vi");
+});
+
+test("disabled browser storage does not block language switching", () => {
+  const { readReportLanguage, saveReportLanguage } = load({ getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } });
+  assert.equal(readReportLanguage(), "vi");
+  assert.doesNotThrow(() => saveReportLanguage("jp"));
+});

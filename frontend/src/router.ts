@@ -39,6 +39,7 @@ const router = createRouter({
         { path: "confluence-preview", name: "confluence-preview", component: ConfluencePreviewPage, meta: { keepAlive: true } },
         { path: "document-translation", name: "document-translation", component: DocumentTranslationPage, meta: { keepAlive: true } },
         { path: "notes", name: "notes", component: NotesPage },
+        { path: "daily-report", name: "daily-report", component: () => import("./modules/daily_report/DailyReportPage.vue") },
         { path: "audit", name: "audit", component: AuditPage },
         { path: "contrack-environments", name: "contrack-environments", component: () => import("./modules/contrack_environments/ConTrackEnvironmentsPage.vue") },
         { path: "contrack-environments/masked-dump", name: "contrack-masked-dump", component: () => import("./modules/contrack_environments/MaskedDumpPage.vue") },

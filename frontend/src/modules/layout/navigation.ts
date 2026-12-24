@@ -24,7 +24,8 @@ const menuGroups: MenuGroup[] = [
       { routeName: "detail", label: "Ticket Detail", permission: "ticket_detail" },
       { routeName: "sync", label: "Sync Ticket", permission: "ticket_sync" },
       { routeName: "logtime", label: "Logtime", permission: "logtime" },
-      { routeName: "notes", label: "Notes", permission: "notes" }
+      { routeName: "notes", label: "Notes", permission: "notes" },
+      { routeName: "daily-report", label: "Daily Report", permission: "daily_report", worksWithoutRedmine: true }
     ]
   },
   {
@@ -63,7 +64,7 @@ const menuByRoute = new Map(
 
 const homeRouteOrder = [
   "detail", "sync", "pull-requests", "confluence-preview", "logtime", "notes", "audit",
-  "contrack-environments", "git-eol", "build-source", "document-translation"
+  "contrack-environments", "git-eol", "build-source", "document-translation", "daily-report"
 ];
 
 export function getMenuItem(routeName: unknown) {

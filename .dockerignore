@@ -1,4 +1,6 @@
 .git
+.tmp/daily-report-tools
+.tmp/daily-report-e2e
 .venv
 __pycache__
 *.pyc

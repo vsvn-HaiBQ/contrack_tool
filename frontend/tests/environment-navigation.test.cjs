@@ -46,7 +46,7 @@ test("admin gets the environment tool even when local tools are offline", () => 
   const admin = { role: "admin", permissions: [] };
   const offline = groupRoutes(navigation.visibleMenuGroups(admin, true, false));
   assert.deepEqual(offline, [
-    ["work", ["detail", "sync", "logtime", "notes"]],
+    ["work", ["detail", "sync", "logtime", "notes", "daily-report"]],
     ["development", ["pull-requests"]],
     ["documents", ["confluence-preview"]],
     ["operations", ["contrack-environments", "audit"]]
