@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 import errno
 import subprocess
+import ipaddress
 
 if __package__:
     from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
@@ -35,6 +36,7 @@ ERRORS = {
     'MASKED_HOST_UPDATE_REQUIRED': 'Update the backend image and the complete host helper set together.',
     'MASKED_REPOSITORY_CONFIG_INVALID': 'Configure an externally reachable svn:// URL and the managed repository directory.',
     'MASKED_DATABASE_CONFIG_INVALID': 'Configure PostgreSQL 16/17 and a locally available matching Docker image.',
+    'MASKED_DATABASE_ENDPOINT_INVALID': 'Cannot resolve a valid IPv4 address on the dedicated internal bridge. Check Docker network identity, subnet and host bridge access; no external network was attached.',
     'MASKED_POSTGRES_VERSION_UNSUPPORTED': 'The archive needs a newer PostgreSQL/pg_restore version. Configure a matching image.',
     'MASKED_DOCKER_UNAVAILABLE': 'The SSH runner user cannot contact the Docker daemon. Check that Docker is running and this user has Docker access.',
     'MASKED_POSTGRES_IMAGE_MISSING': 'The configured PostgreSQL image is not available locally. An administrator must pull/load that exact image on the Linux host before importing again.',
@@ -149,9 +151,15 @@ def _property(text, key, value):
     return pattern.sub(lambda m: m[1] + value + m[3], text, count=1)
 
 
-def demo_jdbc(original, jdbc, port, database, password):
+def demo_jdbc(original, jdbc, port, database, password, *, host='127.0.0.1'):
     """Keep unrelated configuration intact; replace credentials and URL as one staged file."""
-    url = f'jdbc:postgresql://127.0.0.1:{port}/{database}?ApplicationName=ConTrackDemo&sslmode=disable'
+    try:
+        host = str(ipaddress.IPv4Address(host))
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError()
+    except (ValueError, TypeError) as exc:
+        raise RunnerError('MASKED_DATABASE_ENDPOINT_INVALID') from exc
+    url = f'jdbc:postgresql://{host}:{port}/{database}?ApplicationName=ConTrackDemo&sslmode=disable'
     if jdbc['format'] == 'properties':
         key = jdbc['property']
         prefix = key[:-4] if key.endswith('.url') else ''
@@ -295,6 +303,8 @@ class MaskedRunner:
         log('mapping', 'Updated staging URLs, actual SVN revisions and missing selected file timestamps. Business IDs, tag versions and parsed product data retained.')
 
     def validate(self, db, environment, plan, *, initial=False):
+        # Re-resolve the same labelled container/network in case Docker restarted it.
+        environment['postgres'].update(db.connection_info())
         metadata = db.metadata()
         if self.schema_signature(metadata) != plan['schema_signature']:
             raise RunnerError('MASKED_DATABASE_CHANGED')
@@ -380,7 +390,8 @@ class MaskedRunner:
             raise RunnerError('MASKED_SOURCE_CHANGED')
         credentials = self.read(target_dir / 'credentials.json')
         staged = demo_jdbc(self.h.jdbc.read_text(encoding='utf-8'), self.h.config['jdbc'], environment['postgres']['port'],
-                           environment['database'], credentials['application_password'])
+                           environment['database'], credentials['application_password'],
+                           host=environment['postgres'].get('host', '127.0.0.1'))
         backup = inside(directory, 'backup')
         backup.mkdir(mode=0o700)
         saved = {'was_running': self.h.running(), 'had_war': self.h.target.exists(),
@@ -483,6 +494,7 @@ class MaskedRunner:
                     raise RunnerError('ARTIFACT_MISMATCH')
                 override = self.config.get('post_restore_sql_file')
                 if override:
+                    log('database_overrides', 'Applying the administrator-managed post-restore SQL to the staging database.')
                     script = Path(override)
                     if not script.is_absolute() or not script.is_file():
                         raise RunnerError('MASKED_DATABASE_CONFIG_INVALID')

@@ -76,7 +76,8 @@ Giới hạn upload backend mặc định 10 GiB; có thể thêm `masked_dump_m
 
 ## Cách lưu và cách ly
 
-- Mỗi dump có PostgreSQL container, internal Docker network và named volume riêng (`ct-md-<id>`). PostgreSQL chỉ publish vào loopback host, cổng ngẫu nhiên. Không mount host/customer directories hoặc Docker socket vào container PostgreSQL.
+- Mỗi dump có PostgreSQL container, internal Docker network và named volume riêng (`ct-md-<id>`). Tomcat chạy trên chính Linux Docker host kết nối tới IPv4 của container trên bridge nội bộ, cổng 5432. Không phụ thuộc cổng publish từ mạng `--internal`, không mount host/customer directories hoặc Docker socket vào container PostgreSQL.
+- Địa chỉ container được đọc lại và kiểm tra đúng container/network/subnet khi chuẩn bị và Validate/Activate. Docker Desktop, rootless Docker hoặc bridge gateway mode `isolated` không thuộc topology host Tomcat được hỗ trợ ở bản này. Sau thay đổi/hủy tạo lại network/container ngoài tool cần kiểm tra và kích hoạt lại đúng cặp môi trường.
 - Giới hạn container: 2 GiB RAM, 2 CPU, 512 PID; root filesystem read-only, `/tmp` và `/var/run/postgresql` là tmpfs. Không restore vào DB của tool hoặc `pg16` hiện có.
 - Mật khẩu ngẫu nhiên lưu riêng trong file quyền 600; không trả qua API/log/argv. JDBC dùng tài khoản demo không có quyền superuser. Dump owner/ACL/tablespace không áp dụng từ khách hàng.
 - SQL trong dump có thể được thực thi trong quá trình restore, vì vậy cần giữ container cách ly; masking không biến dump thành dữ liệu chỉ đọc. Container PostgreSQL không có đường ra mạng ngoài. Cấu hình integration của ứng dụng vẫn cần quản trị viên vô hiệu hóa trước khi kích hoạt.
@@ -119,9 +120,25 @@ Thay `postgres:16` nếu cấu hình dùng image khác. Container cũ `pg16` đa
 
 Log mới ghi loại exception, mã hệ điều hành hoặc timeout khi có, không ghi raw stderr, SQL, mật khẩu hay toàn bộ command arguments. Giữ job cũ để đối chiếu; sau khi sửa nguyên nhân và cập nhật source, nhập lại dump thành môi trường mới. Các bước trước Activate không chuyển JDBC/WAR của ứng dụng đang chạy.
 
-### Đã tới `restore` nhưng gặp `HOST_COMMAND_FAILED`
+### `HOST_COMMAND_FAILED` sau restore và cột PORTS trống
 
-Nếu log đã qua `database_wait`, `database_create` và tới `restore`, PostgreSQL đã khởi động và nhận lệnh. Khi đó cần lỗi PostgreSQL/pg_restore cụ thể; không kết luận đây là lỗi startup, WAR hoặc TLS.
+Các bản cũ để nhãn `restore` kéo dài qua cả bước tạo role, GRANT và đọc cổng Docker. Vì vậy nhãn này chưa chứng minh `pg_restore` thất bại. Một lỗi đã xác định: container chỉ gắn mạng `--internal` nhưng code lại đọc `.NetworkSettings.Ports["5432/tcp"][0].HostPort`. Docker có thể giữ yêu cầu PortBindings nhưng không tạo mapping cho container chỉ có internal network, khiến phép lấy phần tử đầu tiên thất bại và trả `HOST_COMMAND_FAILED`, mặc dù container/DB đang chạy.
+
+Kiểm chứng chỉ đọc:
+
+```bash
+docker ps -a --filter name=ct-md- --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+```
+
+Bản sửa giữ network nội bộ và dùng địa chỉ bridge của container, không thêm external network. Với bản sửa, **PORTS trống là bình thường**. Trạng thái được tách thành `restore`, `database_role`, `database_grants`, `database_ready`; bước `database_endpoint` kiểm tra IP/container/network trước khi restore. Vòng chờ cũng kiểm tra `pg_isready` qua TCP trước `SELECT 1`, tránh nhầm PostgreSQL tạm dùng Unix socket trong entrypoint với server cuối cùng.
+
+Sau khi cập nhật đồng bộ host helpers và backend image, chạy lại launcher rồi tạo môi trường mới từ dump. Giữ job cũ để đối chiếu; không tự xóa container/volume đang giữ DB cũ.
+
+Tham khảo: [Docker/Moby giải thích published port trên internal-only network](https://github.com/moby/moby/discussions/53256), [Docker về host truy cập bridge nội bộ](https://docs.docker.com/engine/network/port-publishing/).
+
+### Chẩn đoán lỗi PostgreSQL khi `pg_restore` thật sự thất bại
+
+Nếu log mới thất bại ngay trong `restore` với mã `MASKED_RESTORE_*`, cần lỗi PostgreSQL/pg_restore cụ thể để xác định phần dump không thể nạp. Các bước role, GRANT và endpoint đã có nhãn riêng.
 
 Bản mới lưu stderr tại `runs/masked-dumps/<environment-id>/restore.stderr.log` (quyền 600), và lưu chẩn đoán đã lọc trong `restore-diagnostic.json`. API/run.log chỉ trả loại lỗi và một số tên bảng/cột/ràng buộc/extension/role hợp lệ. Raw stderr có thể chứa câu SQL hoặc giá trị record nên không trả qua API hoặc yêu cầu người dùng gửi toàn bộ.
 

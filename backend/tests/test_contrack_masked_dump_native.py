@@ -86,14 +86,23 @@ class NativeMaskedTests(unittest.TestCase):
                         return 'local-test-image'
                     if argv[1:3] == ['run', '--rm']:
                         return run('pg_restore', ['--list'], kwargs.get('source'))
+                    if argv[1:3] == ['network', 'inspect']:
+                        environment_id = argv[-1].removeprefix('ct-md-').removesuffix('-net')
+                        environment_id = environment_id[:15].upper() + environment_id[15:]
+                        return json.dumps(unit.bridge_inspection(environment_id)[1])
                     if argv[1] in ('network', 'volume') or argv[1:3] == ['run', '-d']:
                         return 'new-resource'
                     if argv[1] == 'inspect':
-                        if 'HostPort' in argv[3]: return str(port)
-                        return argv[-1].removeprefix('ct-md-').upper()[:15] + argv[-1].removeprefix('ct-md-')[15:]
+                        environment_id = argv[-1].removeprefix('ct-md-')
+                        environment_id = environment_id[:15].upper() + environment_id[15:]
+                        if 'Networks' in argv[3]: return json.dumps(unit.bridge_inspection(environment_id)[0])
+                        return environment_id
                     if argv[1] == 'exec':
                         self.assertTrue(argv[3].startswith('ct-md-'))
                         tool, args = argv[4], argv[5:]
+                        if tool == 'pg_isready':
+                            # Route only to this native test cluster, never the machine's port 5432.
+                            args = [a for a in args if not a.startswith(('--host=', '--port='))]
                         return run(tool, [*connection[:4], *args], kwargs.get('source'), kwargs.get('capture', False), kwargs.get('stderr_file'))
                     raise AssertionError(argv)
                 host.command = command
@@ -164,7 +173,7 @@ class NativeMaskedTests(unittest.TestCase):
                     activated = action('activate')
                     self.assertEqual(activated['status'], 'SUCCESS', activated)
                     self.assertEqual(RuntimeStateService(self.settings).get_current_environment()['status'], 'RUNNING')
-                    self.assertIn(f'127.0.0.1:{port}/' + db, host.jdbc.read_text())
+                    self.assertIn(unit.PRIVATE_HOST + ':5432/' + db, host.jdbc.read_text())
                     self.assertNotIn('SECRET', host.jdbc.read_text())
                     self.assertTrue(self.s.detail(env_id)['is_active'])
                     rolled = action('rollback')

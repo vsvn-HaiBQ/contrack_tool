@@ -31,6 +31,16 @@ from app.modules.contrack_environments.state import EnvironmentLock, RuntimeStat
 
 ENV_ID = '20261224T010101-aaaaaaaaaaaa'
 SCOPE = {'project_id': 'p1', 'branch_uuid': 'b1'}
+PRIVATE_HOST = '172.29.0.2'
+
+
+def bridge_inspection(environment_id):
+    network = 'ct-md-' + environment_id.lower() + '-net'
+    network_id = 'network-' + environment_id.lower()
+    return ({network: {'IPAddress': PRIVATE_HOST, 'NetworkID': network_id}},
+            {'Id': network_id, 'Driver': 'bridge', 'Internal': True, 'Options': None,
+             'Labels': {'contrack.masked.environment': environment_id},
+             'IPAM': {'Config': [{'Subnet': '172.29.0.0/16'}]}})
 
 
 class ArchiveDiagnosticTests(unittest.TestCase):
@@ -350,6 +360,10 @@ class MaskedServiceCase(EnvironmentTestCase):
         changed = demo_jdbc(xml, {'format': 'xml_resource', 'resource_name': 'jdbc/ConTrack'}, 54321, 'ct_md_demo', 'new-secret')
         self.assertIn('<!--keep-->', changed)
         self.assertEqual(ET.fromstring(changed).findall('Resource')[1].get('url'), 'KEEP')
+        private = demo_jdbc(original, self.config['jdbc'], 5432, 'ct_md_demo', 'new-secret', host=PRIVATE_HOST)
+        self.assertIn(PRIVATE_HOST + ':5432/ct_md_demo', private)
+        with self.assertRaises(RunnerError):
+            demo_jdbc(original, self.config['jdbc'], 5432, 'ct_md_demo', 'new-secret', host='host/other?password=secret')
 
     def test_runtime_state_accepts_only_a_committed_masked_activation(self):
         directory, value = self.add_environment()
@@ -394,8 +408,14 @@ class MaskedServiceCase(EnvironmentTestCase):
             calls.append((argv, kwargs['source'].read() if kwargs.get('source') else None))
             if argv[1:4] == ['run', '--rm', '--network']:
                 return '; Dumped from database version: 16.3\n; Dumped by pg_dump version: 16.3\n1; 1259 16000 TABLE public file ct_admin\n2; 0 16000 TABLE DATA public file ct_admin\n'
+            if argv[1:3] == ['network', 'inspect']:
+                return json.dumps(bridge_inspection(ENV_ID)[1])
             if argv[1] == 'inspect':
-                return '54321' if 'HostPort' in argv[3] else ENV_ID
+                return json.dumps(bridge_inspection(ENV_ID)[0]) if 'Networks' in argv[3] else ENV_ID
+            if 'pg_isready' in argv:
+                if sum('pg_isready' in args for args, _ in calls) == 1:
+                    raise RunnerError('HOST_COMMAND_FAILED')  # Unix initdb server is up, final TCP server is not.
+                return ''
             if 'psql' in argv:
                 query = calls[-1][1].decode()
                 if query == 'SELECT 1':
@@ -409,6 +429,7 @@ class MaskedServiceCase(EnvironmentTestCase):
         with patch('app.modules.contrack_environments.masked_database.time.sleep'):
             info = db.restore(archive, lambda *_: None)
         self.assertEqual(sum(data == b'SELECT 1' for _args, data in calls), 2)
+        self.assertEqual(sum('pg_isready' in args for args, _ in calls), 3)
         credentials = read_yaml(folder / 'credentials.json')
         args = '\n'.join(' '.join(argv) for argv, _ in calls)
         self.assertNotIn('existing-pg', args)
@@ -418,11 +439,31 @@ class MaskedServiceCase(EnvironmentTestCase):
         start = next(argv for argv, _ in calls if argv[1:3] == ['run', '-d'])
         self.assertIn('--read-only', start)
         self.assertIn('no-new-privileges:true', start)
-        self.assertTrue(start[start.index('--publish') + 1].startswith('127.0.0.1:'))
+        self.assertNotIn('--publish', start, 'Internal-only networks must not depend on published host ports.')
+        self.assertNotIn('HostPort', args)
         self.assertIn('unless-stopped', start)
-        self.assertEqual(info['port'], 54321)
+        self.assertEqual(info['host'], PRIVATE_HOST)
+        self.assertEqual(info['port'], 5432)
         restore = next(argv for argv, _ in calls if 'pg_restore' in argv and 'exec' in argv)
         self.assertTrue({'--no-owner', '--no-privileges', '--no-tablespaces', '--exit-on-error', '--single-transaction'}.issubset(restore))
+
+    def test_private_endpoint_rejects_an_external_or_mismatched_network(self):
+        folder, environment = self.add_environment()
+        original_networks, original_meta = bridge_inspection(ENV_ID)
+        for change in ('external', 'foreign-label', 'wrong-subnet', 'extra-network', 'missing-ip'):
+            networks, metadata = copy.deepcopy(original_networks), copy.deepcopy(original_meta)
+            if change == 'external': metadata['Internal'] = False
+            elif change == 'foreign-label': metadata['Labels']['contrack.masked.environment'] = 'another-job'
+            elif change == 'wrong-subnet': metadata['IPAM']['Config'][0]['Subnet'] = '10.1.0.0/24'
+            elif change == 'extra-network': networks['bridge'] = {}
+            else: next(iter(networks.values()))['IPAddress'] = ''
+            def command(argv, **kwargs):
+                if argv[1:3] == ['network', 'inspect']: return json.dumps(metadata)
+                return json.dumps(networks) if 'Networks' in argv[3] else ENV_ID
+            self.host.command = command
+            with self.subTest(change=change), self.assertRaises(RunnerError) as caught:
+                MaskedDatabase(self.host, folder, environment).connection_info()
+            self.assertEqual(caught.exception.code, 'MASKED_DATABASE_ENDPOINT_INVALID')
 
     def test_archive_preflight_reports_missing_docker_image_and_list_timeout_before_allocating_db(self):
         folder, environment = self.add_environment()

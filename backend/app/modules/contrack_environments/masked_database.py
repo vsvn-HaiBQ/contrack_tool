@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import secrets
-import socket
+import ipaddress
 import time
 import tempfile
 import subprocess
@@ -150,6 +150,31 @@ class MaskedDatabase:
         if label != self.environment['id']:
             raise RunnerError('MASKED_DATABASE_IDENTITY_INVALID')
 
+    def connection_info(self):
+        """Linux host Tomcat reaches the dedicated internal bridge directly.
+
+        Docker need not publish a port for a container whose only network is internal.
+        Do not add an external network merely to obtain a host port mapping.
+        """
+        self.require_identity()
+        try:
+            networks = json.loads(self.docker(['inspect', '--format', '{{json .NetworkSettings.Networks}}', self.container], capture=True))
+            network = json.loads(self.docker(['network', 'inspect', '--format', '{{json .}}', self.network], capture=True))
+            if (set(networks) != {self.network} or network.get('Driver') != 'bridge' or network.get('Internal') is not True
+                    or network.get('Labels', {}).get(LABEL) != self.environment['id']
+                    or (network.get('Options') or {}).get('com.docker.network.bridge.gateway_mode_ipv4') == 'isolated'):
+                raise ValueError()
+            endpoint = networks[self.network]
+            address = ipaddress.IPv4Address(endpoint['IPAddress'])
+            subnets = [ipaddress.ip_network(item['Subnet']) for item in network['IPAM']['Config'] if item.get('Subnet')]
+            if (not endpoint.get('NetworkID') or endpoint['NetworkID'] != network['Id']
+                    or address.is_loopback or address.is_unspecified or address.is_multicast
+                    or not any(address in subnet for subnet in subnets if subnet.version == 4)):
+                raise ValueError()
+            return {'host': str(address), 'port': 5432, 'connection_type': 'internal_bridge'}
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise RunnerError('MASKED_DATABASE_ENDPOINT_INVALID') from exc
+
     def restore(self, archive, log):
         image = self.config.get('postgres_image', 'postgres:16')
         major = self.config.get('postgres_major', 16)
@@ -190,13 +215,9 @@ class MaskedDatabase:
         self.docker(['network', 'create', '--internal', '--label', LABEL + '=' + self.environment['id'], self.network])
         log('database_volume', 'Creating an isolated PostgreSQL data volume.')
         self.docker(['volume', 'create', '--label', LABEL + '=' + self.environment['id'], self.volume])
-        # Persist an explicit random loopback port so a container restart retains its JDBC endpoint.
-        with socket.socket() as reservation:
-            reservation.bind(('127.0.0.1', 0))
-            host_port = reservation.getsockname()[1]
         log('database_start', 'Starting the isolated PostgreSQL container.')
         self.docker(['run', '-d', '--pull=never', '--name', self.container, '--label', LABEL + '=' + self.environment['id'],
-            '--network', self.network, '--publish', f'127.0.0.1:{host_port}:5432', '--restart', 'unless-stopped', '--env-file', str(envfile),
+            '--network', self.network, '--restart', 'unless-stopped', '--env-file', str(envfile),
             '--mount', 'type=volume,src=' + self.volume + ',dst=/var/lib/postgresql/data',
             '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/var/run/postgresql',
             '--security-opt', 'no-new-privileges:true', '--pids-limit', '512', '--memory', '2g', '--cpus', '2', image])
@@ -205,6 +226,10 @@ class MaskedDatabase:
         deadline = time.monotonic() + 90
         while True:
             try:
+                # The Docker entrypoint briefly runs a Unix-socket-only temporary server.
+                # Require TCP readiness so we never restore into that server just before it stops.
+                self.pg_command('pg_isready', ['--host=127.0.0.1', '--port=5432', '--username=' + ADMIN,
+                    '--dbname=postgres', '--timeout=2'], timeout=10)
                 if self.sql('SELECT 1', database='postgres') == '1':
                     break
             except RunnerError:
@@ -212,24 +237,26 @@ class MaskedDatabase:
             if time.monotonic() >= deadline:
                 raise RunnerError('MASKED_POSTGRES_START_FAILED')
             time.sleep(1)
+        log('database_endpoint', 'Resolving the private PostgreSQL bridge address for the Linux Tomcat host.')
+        connection = self.connection_info()
         log('database_create', 'Creating the empty staging database.')
         self.pg_command('createdb', ['--no-password', '-U', ADMIN, '--template=template0', '--', self.database])
         log('restore', 'Restoring into a dedicated PostgreSQL container on an internal network.')
         self.restore_archive(archive)
         # Customer roles/credentials are not imported. The application gets a dedicated non-superuser role.
+        log('database_role', 'Creating the dedicated non-superuser application role.')
         password = literal(credentials['application_password'])
         self.sql('CREATE ROLE ' + qi(APP_USER) + ' LOGIN PASSWORD ' + password + '; GRANT CONNECT ON DATABASE '
                  + qi(self.database) + ' TO ' + qi(APP_USER))
+        log('database_grants', 'Granting the application role access to restored schemas, tables and sequences.')
         for schema in json.loads(self.sql("SELECT COALESCE(json_agg(nspname),'[]') FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'")):
             self.sql('GRANT USAGE,CREATE ON SCHEMA ' + qi(schema) + ' TO ' + qi(APP_USER)
                      + '; GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA ' + qi(schema) + ' TO ' + qi(APP_USER)
                      + '; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA ' + qi(schema) + ' TO ' + qi(APP_USER))
-        port = self.docker(['inspect', '--format', '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}', self.container], capture=True)
-        if not port.isdigit() or not 1 <= int(port) <= 65535:
-            raise RunnerError('MASKED_POSTGRES_PORT_INVALID')
-        info = {'container': self.container, 'network': self.network, 'volume': self.volume, 'port': int(port),
+        info = {'container': self.container, 'network': self.network, 'volume': self.volume, **connection,
                 'postgres_major': major, **versions}
         self.environment['postgres'] = info
+        log('database_ready', 'Restore and application grants completed; private PostgreSQL endpoint recorded.')
         return info
 
     def metadata(self):
