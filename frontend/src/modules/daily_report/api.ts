@@ -36,6 +36,7 @@ export type Editorial = {
   next_vi: string; next_jp: string; question_vi: string; question_jp: string;
 };
 export type Ticket = Stage & {
+  newly_done?: boolean;
   aliases: string[]; title: string; status: string | null; assignee: string | null; group: string | null;
   stages: Stage[]; notes?: string; notes_jp?: string; editorial?: Partial<Editorial>; update_state?: string;
   tasks?: { key: string; name: string; story?: string; source: string; notes?: string; notes_jp?: string; stages: Stage[] }[];

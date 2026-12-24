@@ -53,8 +53,18 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await setDay("2026-12-23");
     await upload("2026-12-23", "before");
     const pending = page.locator("tbody.ticket-record").filter({ hasText: "#8568" });
+    await expect(pending).toHaveAttribute("data-report-group", "pending");
+    await expect(pending.locator(".ticket-summary > td").first().locator(".ticket-star")).toHaveAttribute("aria-pressed", "false");
+    await pending.locator(".ticket-star").click();
+    await expect(pending).toHaveAttribute("data-report-group", "confirm");
+    await expect(page.locator("tbody.ticket-record").first()).toHaveAttribute("data-report-group", "confirm");
+    await expect(pending.locator(".ticket-star")).toHaveAttribute("aria-pressed", "true");
+    await expect(pending.locator(".ticket-body")).toHaveCount(0);
+    await pending.locator(".ticket-star").click();
+    await expect(pending).toHaveAttribute("data-report-group", "pending");
+    await expect(pending.locator(".status-label")).toHaveText("Pending");
+    await pending.locator(".ticket-star").click();
     await pending.locator(".ticket-toggle").click();
-    await pending.getByLabel("Ghim báo cáo chi tiết").check();
     await pending.locator(".editor-grid > div").first().getByLabel("Tình hình", { exact: true }).fill("Chờ VSJP quyết định phần bổ sung 40h");
     await pending.locator(".editor-grid > div").nth(1).getByLabel("状況", { exact: true }).fill("VSJPの追加40時間の判断待ち");
     await pending.getByLabel("Ghi chú riêng của PM").fill("PM PRIVATE browser test");
@@ -64,6 +74,8 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     const followSaved = response("2026-12-23/followups");
     await page.getByRole("button", { name: "Lưu việc theo dõi", exact: true }).click();
     await followSaved;
+    await expect(pending.locator(".ticket-star")).toHaveAttribute("aria-pressed", "true");
+    console.log("PASS first-column star moves Pending to confirm once, unstar restores Pending, save retains priority");
     const published = response("2026-12-23/publish");
     await page.getByRole("button", { name: "Chốt báo cáo", exact: true }).click();
     await published;
@@ -71,6 +83,8 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Trình bày ↗" }).click();
     const present = page.getByTestId("daily-presentation");
     await expectVisible(present);
+    assert.deepEqual(await present.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "done"]);
+    await expect(present.locator('.present-group[data-report-group="done"] > details')).not.toHaveAttribute("open");
     assert.equal(await present.locator("details.ticket").filter({ hasText: "JP:8568" }).count(), 1);
     assert.match(await present.locator(".present-group").first().innerText(), /Pending/);
     assert.ok(!(await present.innerText()).includes("PM PRIVATE"));
@@ -142,6 +156,19 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await expectVisible(frozen.getByText("— → 68%", { exact: true }));
     assert.ok(!(await frozen.innerText()).includes("95%"));
     console.log("PASS post-finalization import keeps original 68% in customer presentation");
+    // Old immutable snapshots still use the original six group keys.
+    await page.getByRole("button", { name: "Về chuẩn bị", exact: true }).click();
+    await page.route("**/daily-reports/2026-12-23/presentation", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const groups = data.groups;
+      await route.fulfill({ response, json: { ...data, groups: { detail: groups.confirm, updated: groups.active, pending: groups.pending, unchanged: [], done: groups.done, new: [] } } });
+    });
+    await page.getByRole("button", { name: "Trình bày ↗" }).click();
+    await expect(page.getByTestId("daily-presentation").locator(".present-group")).toHaveCount(6);
+    await expect(page.getByTestId("daily-presentation").locator(".group-title").first()).toContainText("Cần báo cáo chi tiết");
+    await expectVisible(page.getByTestId("daily-presentation").getByText("— → 68%", { exact: true }));
+    console.log("PASS legacy six-group published snapshot remains viewable");
     assert.deepEqual(errors, []);
     console.log("PASS no browser runtime errors");
   } catch (error) {

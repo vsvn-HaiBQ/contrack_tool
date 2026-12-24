@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.modules.daily_report.schemas import SourceConfig, default_config
 from app.modules.daily_report.sample import sample_bytes
 from app.modules.daily_report.workbook import identifiers, read_workbook
+from app.modules.daily_report.comparison import presentation
 
 
 def workbook_with(changes, dev=0.68):
@@ -71,7 +72,8 @@ class DailyReportWebTests(unittest.TestCase):
         created = self.client.post(f"{self.root}/2026-12-23/followups", json=follow)
         self.assertEqual(created.status_code, 201, created.text)
         published = self.publish("2026-12-23")
-        self.assertEqual(published["groups"]["detail"][0]["status"], "Pending")
+        self.assertEqual(list(published["groups"]), ["confirm", "active", "pending", "done"])
+        self.assertEqual(published["groups"]["confirm"][0]["status"], "Pending")
         all_tickets = [t for group in published["groups"].values() for t in group]
         self.assertEqual(sum(t["key"] == key for t in all_tickets), 1)
         self.assertNotIn("PM PRIVATE", json.dumps(published))
@@ -95,10 +97,25 @@ class DailyReportWebTests(unittest.TestCase):
         self.upload("2026-12-23", sample_bytes(0.95))
         frozen = self.client.get(f"{self.root}/2026-12-23/presentation").json()
         self.assertEqual(frozen, published)
-        self.assertEqual(frozen["groups"]["detail"][0]["stages"][0]["percent"], 68)
+        self.assertEqual(frozen["groups"]["confirm"][0]["stages"][0]["percent"], 68)
         # Later finalized days are never used as a baseline for earlier dates.
         past = self.upload("2026-12-22")
         self.assertIsNone(past["draft"]["baseline_date"])
+
+    def test_star_priority_persists_and_removing_it_restores_pending_group(self):
+        report = self.upload("2026-12-24")
+        key = report["draft"]["tickets"][0]["key"]
+        report["draft"]["editorials"][key] = {"pinned": True, "approved": True, "summary_vi": "Chờ quyết định"}
+        self.save("2026-12-24", report)
+        reloaded = self.read("2026-12-24")
+        self.assertTrue(reloaded["draft"]["editorials"][key]["pinned"])
+        self.assertEqual(presentation(reloaded["draft"])["groups"]["confirm"][0]["key"], key)
+        reloaded["draft"]["editorials"][key]["pinned"] = False
+        self.save("2026-12-24", reloaded)
+        published = self.publish("2026-12-24")
+        self.assertEqual(published["groups"]["confirm"], [])
+        self.assertEqual(published["groups"]["pending"][0]["key"], key)
+        self.assertEqual(published["groups"]["pending"][0]["status"], "Pending")
 
     def test_unchanged_does_not_imply_missed_update_and_testing_dev_100_is_valid(self):
         self.upload("2026-12-23")
@@ -305,6 +322,31 @@ class DailyReportWebTests(unittest.TestCase):
         result = self.publish("2026-12-24")
         self.assertEqual(result["groups"]["done"][0]["aliases"][0], "JP:8569")
         self.assertNotIn("UNAPPROVED SECRET", json.dumps(result))
+
+
+class ReportGroupingTests(unittest.TestCase):
+    def test_group_order_priority_override_and_stable_in_group_order(self):
+        statuses = ["Done", "New", "保留", "Testing", "Pending", "Closed", "In Progress", "Done"]
+        tickets = [{"key": str(i), "aliases": [f"JP:{i}"], "status": status, "stages": [], "newly_done": i == 7}
+                   for i, status in enumerate(statuses)]
+        edits = {"0": {"pinned": True, "position": 2}, "4": {"pinned": True, "position": 1}}
+        draft = {"report_date": "2026-12-24", "tickets": tickets, "editorials": edits}
+        groups = presentation(draft)["groups"]
+        self.assertEqual(list(groups), ["confirm", "active", "pending", "done"])
+        self.assertEqual([t["key"] for t in groups["confirm"]], ["4", "0"])
+        self.assertEqual([t["key"] for t in groups["active"]], ["3", "6", "1"])
+        self.assertEqual([t["key"] for t in groups["pending"]], ["2"])
+        self.assertEqual([t["key"] for t in groups["done"]], ["7", "5"])
+        self.assertEqual(sum(map(len, groups.values())), len(tickets))
+        # Source status and source order are never changed by priority selection.
+        self.assertEqual(groups["confirm"][0]["status"], "Pending")
+        self.assertEqual([t["key"] for t in draft["tickets"]], list(map(str, range(8))))
+        edits["4"]["pinned"] = False
+        edits["0"]["pinned"] = False
+        groups = presentation(draft)["groups"]
+        self.assertEqual(groups["confirm"], [])
+        self.assertEqual([t["key"] for t in groups["pending"]], ["2", "4"])
+        self.assertEqual([t["key"] for t in groups["done"]], ["7", "5", "0"])
 
 
 class WorkbookTests(unittest.TestCase):

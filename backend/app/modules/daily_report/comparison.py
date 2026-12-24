@@ -83,20 +83,32 @@ def compare(snapshot, baseline, report_date, remain_is_effort=True):
     return data
 
 
-GROUPS = ["detail", "updated", "pending", "unchanged", "done", "new"]
+GROUPS = ["confirm", "active", "pending", "done"]
+
+
+def report_group(ticket, edit):
+    if edit.get("pinned"):
+        return "confirm"
+    kind = status_kind(ticket.get("status"))
+    return kind if kind in {"pending", "done"} else "active"
+
+
+def report_sort_key(ticket, editorials):
+    edit = editorials.get(ticket["key"], {})
+    group = report_group(ticket, edit)
+    section_rank = int(not ticket.get("newly_done")) if group == "done" else int(status_kind(ticket.get("status")) == "new") if group == "active" else 0
+    return GROUPS.index(group), section_rank, edit.get("position", 0)
 
 
 def presentation(draft):
     groups = {name: [] for name in GROUPS}
-    for ticket in draft.get("tickets", []):
-        edit = draft.get("editorials", {}).get(ticket["key"], {})
-        kind = status_kind(ticket.get("status"))
-        group = "detail" if edit.get("pinned") else "done" if kind == "done" else "pending" if kind == "pending" else "new" if kind == "new" else "updated" if ticket.get("changes") or ticket.get("is_new") else "unchanged"
+    editorials = draft.get("editorials", {})
+    for ticket in sorted(draft.get("tickets", []), key=lambda t: report_sort_key(t, editorials)):
+        edit = editorials.get(ticket["key"], {})
+        group = report_group(ticket, edit)
         # Explicit allowlist: source notes, raw rows, warnings and AI never reach customers.
         safe = {k: deepcopy(ticket.get(k)) for k in ("key", "aliases", "title", "group", "status", "assignee", "percent", "previous_percent", "delta", "est", "spent", "remain", "expected_date", "actual_date", "push_date", "expected_push_date", "newly_done")}
         safe["stages"] = [{k: s.get(k) for k in ("key", "name", "percent", "previous_percent", "delta", "est", "spent", "remain", "remain_kind", "expected_date", "actual_date", "push_date", "expected_push_date")} for s in ticket["stages"]]
         safe["editorial"] = {k: v for k, v in edit.items() if k not in {"internal_note", "approved"}} if edit.get("approved") else {}
         groups[group].append(safe)
-    for group, tickets in groups.items():
-        tickets.sort(key=lambda t: ((t.get("editorial") or {}).get("position", 0) if group == "detail" else (0 if t.get("newly_done") else 1), " ".join(t["aliases"])))
     return {"report_date": draft["report_date"], "baseline_date": draft.get("baseline_date"), "source": draft.get("source"), "groups": groups}

@@ -4,6 +4,8 @@ No live Box/Codex accounts are used. Can also serve the real Vue build for brows
 """
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import FastAPI, HTTPException
@@ -40,7 +42,8 @@ def inet_sqlite(type_, compiler, **kw):
 
 class WebHarness:
     def __init__(self, url="sqlite://"):
-        self.engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        pool = {"poolclass": StaticPool} if url == "sqlite://" else {}
+        self.engine = create_engine(url, connect_args={"check_same_thread": False}, **pool)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         tables = [Role, User, Version, UserSettings, SystemSetting, BoxIntegrationSetting, AuditLog,
                   DailyReportSource, DailyReport, DailyTicketAlias, DailyFollowUp, DailyAnalysisJob]
@@ -56,6 +59,9 @@ class WebHarness:
         self.patches.enter_context(patch.object(session_store, "set", lambda k, v: self.tokens.update({k: v})))
         self.patches.enter_context(patch.object(session_store, "get", lambda k: self.tokens.get(k)))
         self.patches.enter_context(patch.object(session_store, "delete", lambda k: self.tokens.pop(k, None)))
+        cache = {}
+        cache_client = SimpleNamespace(get=cache.get, setex=lambda k, ttl, v: cache.update({k: v}))
+        self.patches.enter_context(patch.object(session_store, "_client", lambda: cache_client))
         self.patches.enter_context(patch("app.modules.daily_report.analysis.SessionLocal", self.sessions))
         # PostgreSQL-only settings DDL is already covered by the created SQLite table.
         self.patches.enter_context(patch("app.modules.settings.service.ensure_system_settings", lambda db: None))
@@ -89,8 +95,10 @@ if __name__ == "__main__":
     # Exercise real background failure from the web, without contacting a provider.
     settings.daily_codex_command = "contrack-test-missing-codex"
     settings.daily_codex_model = "test-only-no-provider"
-    harness = WebHarness()
-    try:
-        uvicorn.run(harness.app, host="127.0.0.1", port=8019)
-    finally:
-        harness.close()
+    # Browser startup makes concurrent requests: each needs its own SQLite connection.
+    with TemporaryDirectory(prefix="contrack-daily-report-test-") as temp:
+        harness = WebHarness(f"sqlite:///{Path(temp) / 'reports.db'}")
+        try:
+            uvicorn.run(harness.app, host="127.0.0.1", port=8019)
+        finally:
+            harness.close()

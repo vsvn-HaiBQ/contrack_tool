@@ -5,6 +5,7 @@ import { dailyApi, emptyEditorial, type Editorial, type FollowUp, type Presentat
 import TicketProgress from "./TicketProgress.vue";
 import TaskProgress from "./TaskProgress.vue";
 import TicketReportTable from "./TicketReportTable.vue";
+import { compareReportTickets, reportGroups, reportGroupLabels } from "./grouping";
 import { translate, readReportLanguage, saveReportLanguage } from "./i18n";
 import { boxApi } from "../box/api";
 import { apiBackendBase, apiBoxOAuthCallbackPath } from "../../shared/runtimeConfig";
@@ -31,9 +32,11 @@ const search = ref("");
 let poll: number | undefined;
 const stages = ["Dev", "Checklist", "Run test", "Fixbug", "Study & Est", "Test"];
 const fieldLabels: Record<string, string> = { jp: "VSJP", vn: "VSVN", title: "Tiêu đề", group: "Nhóm / version", assignee: "Phụ trách", status: "Trạng thái", stage: "Công đoạn (dạng nhiều dòng)", task_id: "Mã công đoạn ổn định", percent: "% tổng / công đoạn", est: "Est", spent: "Spent", remain: "Remain", expected_date: "Ngày dự kiến", actual_date: "Ngày thực tế", push_date: "Ngày push", updated_at: "Dấu cập nhật đáng tin cậy", notes: "Ghi chú" };
-const groupLabels: Record<string, [string, string]> = { detail: ["Cần báo cáo chi tiết", "詳細報告"], updated: ["Có cập nhật", "更新あり"], pending: ["Pending", "保留"], unchanged: ["Chưa thay đổi", "変更なし"], done: ["Đã hoàn thành", "完了"], new: ["Chưa bắt đầu", "未着手"] };
-const groupOrder = Object.keys(groupLabels);
-const tickets = computed(() => (report.value?.draft.tickets ?? []).filter(t => `${t.aliases.join(" ")} ${t.title} ${t.assignee || ""}`.toLowerCase().includes(search.value.toLowerCase())).sort((a, b) => Number(edit(b).pinned) - Number(edit(a).pinned) || edit(a).position - edit(b).position));
+const legacyGroupLabels: Record<string, [string, string]> = { detail: ["Cần báo cáo chi tiết", "詳細報告"], updated: ["Có cập nhật", "更新あり"], pending: ["Pending", "保留"], unchanged: ["Chưa thay đổi", "変更なし"], done: ["Đã hoàn thành", "完了"], new: ["Chưa bắt đầu", "未着手"] };
+const currentGrouping = computed(() => !!presentation.value && "confirm" in presentation.value.groups);
+const groupOrder = computed(() => currentGrouping.value ? reportGroups : Object.keys(legacyGroupLabels));
+const groupLabel = (group: string) => currentGrouping.value ? tMessage(reportGroupLabels[group as keyof typeof reportGroupLabels]) : legacyGroupLabels[group][language.value === "vi" ? 0 : 1];
+const tickets = computed(() => (report.value?.draft.tickets ?? []).filter(t => `${t.aliases.join(" ")} ${t.title} ${t.assignee || ""}`.toLowerCase().includes(search.value.toLowerCase())).sort((a, b) => compareReportTickets(a, b, report.value!.draft.editorials)));
 const unresolved = computed(() => report.value?.draft.issues.filter(i => !report.value?.draft.acknowledgements[i.id]?.trim()).length ?? 0);
 const pinned = computed(() => report.value?.draft.tickets.filter(t => edit(t).pinned).length ?? 0);
 const analysisActive = computed(() => report.value?.jobs.some(j => ["queued", "running"].includes(j.status)) ?? false);
@@ -48,6 +51,7 @@ function apply(data: Report) {
   dirty.value = false;
 }
 function changed(t?: Ticket) { dirty.value = true; if (t) edit(t).approved = false; }
+function togglePriority(t: Ticket) { edit(t).pinned = !edit(t).pinned; changed(); }
 async function run(action: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true; error.value = ""; notice.value = "";
@@ -126,10 +130,10 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
 <template>
   <main v-if="presentation" class="daily presentation" :lang="language === 'vi' ? 'vi' : 'ja'" data-testid="daily-presentation">
     <header class="present-head"><div><p class="eyebrow">{{ tMessage("CONTRACK · DAILY REPORT") }}</p><h1>{{ presentation.report_date }}</h1><p>{{ text('So với bản đã chốt ngày', '比較対象の確定日') }} {{ presentation.baseline_date || text('Chưa có', 'なし') }}</p></div><div class="toolbar"><button data-testid="daily-language-toggle" @click="language = language === 'vi' ? 'jp' : 'vi'">{{ language === 'vi' ? '日本語' : 'Tiếng Việt' }}</button><button @click="presentation = null">{{ text('Về chuẩn bị', '準備に戻る') }}</button></div></header>
-    <section v-for="group in groupOrder" :key="group" class="present-group">
-      <details :open="['detail', 'updated', 'pending'].includes(group)">
-        <summary class="group-title">{{ groupLabels[group][language === 'vi' ? 0 : 1] }} <span class="count">{{ presentation.groups[group].length }}</span></summary>
-        <details v-for="t in presentation.groups[group]" :key="t.key" class="ticket" :open="group === 'detail'" :data-ticket-key="t.key">
+    <section v-for="group in groupOrder" :key="group" class="present-group" :data-report-group="group">
+      <details :open="['confirm', 'active', 'pending', 'detail', 'updated'].includes(group)">
+        <summary class="group-title">{{ groupLabel(group) }} <span class="count">{{ presentation.groups[group].length }}</span></summary>
+        <details v-for="t in presentation.groups[group]" :key="t.key" class="ticket" :open="['confirm', 'detail'].includes(group)" :data-ticket-key="t.key">
           <summary class="ticket-heading"><span class="codes">{{ t.aliases.join(' / ') }}</span><strong>{{ t.title }}</strong><span class="badge" :class="{ pending: ['pending','blocked','保留'].includes((t.status || '').toLowerCase()) }">{{ t.status || '—' }}</span><span class="muted">{{ t.assignee }}</span></summary>
           <div class="ticket-body"><TicketProgress :ticket="t" :language="language" />
             <div v-if="t.editorial" class="narrative"><div v-for="(labels, field) in { summary: ['Tình hình', '状況'], impact: ['Ảnh hưởng', '影響'], next: ['Bước tiếp theo', '次のアクション'], question: ['Cần khách xác nhận', 'お客様への確認事項'] }" :key="field"><h3>{{ labels[language === 'vi' ? 0 : 1] }}</h3><p>{{ t.editorial[`${field}_${language}` as keyof Editorial] || text('Chưa có nội dung được duyệt', '承認済みの翻訳なし') }}</p></div></div>
@@ -168,7 +172,7 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
     </section>
 
     <template v-if="report">
-      <div class="stats"><div><span>{{ tMessage("Ticket trong nguồn") }}</span><strong>{{ report.draft.tickets.length }}</strong></div><div><span>{{ tMessage("Ghim báo cáo") }}</span><strong>{{ pinned }}</strong></div><div><span>{{ tMessage("Cần xác minh") }}</span><strong>{{ unresolved }}</strong></div><div><span>{{ tMessage("Việc còn mở") }}</span><strong>{{ report.followups.filter(f => f.status === 'open').length }}</strong></div></div>
+      <div class="stats"><div><span>{{ tMessage("Ticket trong nguồn") }}</span><strong>{{ report.draft.tickets.length }}</strong></div><div><span>{{ tMessage("Ưu tiên confirm") }}</span><strong>{{ pinned }}</strong></div><div><span>{{ tMessage("Cần xác minh") }}</span><strong>{{ unresolved }}</strong></div><div><span>{{ tMessage("Việc còn mở") }}</span><strong>{{ report.followups.filter(f => f.status === 'open').length }}</strong></div></div>
       <section v-if="report.draft.issues.length || report.draft.missing_tickets?.length" class="panel"><details :open="unresolved > 0"><summary><strong>{{ tMessage("Kiểm tra nguồn & số liệu") }}</strong> <span class="count">{{ unresolved }}</span></summary>
         <p class="muted">{{ tMessage("Mỗi cảnh báo cần kết quả xác minh của PM trước khi chốt. Phần này chỉ dùng khi chuẩn bị.") }}</p>
         <div v-for="warning in report.draft.issues" :key="warning.id" class="warning"><strong>{{ tMessage(warning.reason) }}</strong><p class="muted">{{ warning.source }} · {{ warning.ticket_key ? codes(warning.ticket_key) : '' }}</p><pre>{{ json(warning.raw) }}</pre><label>{{ tMessage("Kết quả xác minh / quyết định của PM") }}<input v-model="report.draft.acknowledgements[warning.id]" :placeholder='tMessage("Ghi lý do, kết quả đối chiếu hoặc cách xử lý…")' @input="changed()" /></label></div>
@@ -185,10 +189,10 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
 
       <section><div class="section-head ticket-list-head"><div><h2>{{ tMessage("Tiến độ & nội dung báo cáo") }}</h2><p class="muted">{{ tMessage("% giữ nguyên chỉ có nghĩa là chưa thấy thay đổi; PM đối chiếu dấu cập nhật nếu nguồn có.") }}</p></div><input v-model="search" type="search" :aria-label='tMessage("Tìm ticket")' :placeholder='tMessage("Tìm mã, tiêu đề, người phụ trách…")' /></div>
         <div v-if="!report.draft.tickets.length" class="panel empty"><h2>{{ tMessage("Bắt đầu báo cáo ngày") }} {{ day }}</h2><p>{{ tMessage("Nhập file Excel có sheet Estimate để kiểm thử. Ánh xạ cột trong Cấu hình nguồn cần khớp với file bạn cung cấp.") }}</p><button @click="configOpen = true">{{ tMessage("Mở cấu hình nguồn") }}</button></div>
-        <TicketReportTable v-if="report.draft.tickets.length" :key="loadedDay" :tickets="tickets" :editorials="report.draft.editorials" :language="language">
+        <TicketReportTable v-if="report.draft.tickets.length" :key="loadedDay" :tickets="tickets" :editorials="report.draft.editorials" :language="language" :searching="!!search.trim()" @toggle-priority="togglePriority">
           <template #detail="{ ticket: t }">
           <div class="ticket-body"><TicketProgress :ticket="t" :language="language" /><TaskProgress :tasks="t.tasks || []" :language="language" /><p v-for="(check, index) in t.update_checks" :key="index" class="alert">{{ tMessage(check.reason) }} · {{ check.stage }} {{ check.assignee }} · {{ check.updated_at }}</p><details v-if="t.changes?.length"><summary>{{ t.changes.length }} {{ tMessage("thay đổi trong nguồn") }}</summary><p v-for="(change, index) in t.changes" :key="index" class="change-line">{{ change.task }} {{ change.stage }} {{ tMessage(fieldLabels[change.field] || change.field) }}: {{ change.before ?? '—' }} → {{ change.after ?? '—' }}</p></details><p v-if="t.notes" class="source-note"><strong>{{ tMessage("Ghi chú nguồn:") }}</strong> {{ t.notes }}</p><p v-if="t.notes_jp" class="source-note" lang="ja"><strong>{{ tMessage('Ghi chú nguồn (JP):') }}</strong> {{ t.notes_jp }}</p>
-            <div class="editor-toolbar toolbar"><label class="check"><input v-model="edit(t).pinned" type="checkbox" @change="changed()" />{{ tMessage("Ghim báo cáo chi tiết") }}</label><label>{{ tMessage("Thứ tự nói") }}<input v-model.number="edit(t).position" type="number" min="0" max="100000" @input="changed()" /></label><label class="check approved"><input v-model="edit(t).approved" type="checkbox" @change="changed()" />{{ tMessage("PM duyệt nội dung cho khách") }}</label><button @click="beginFollowup(t)">{{ tMessage("+ Việc cần theo dõi") }}</button></div>
+            <div class="editor-toolbar toolbar"><label>{{ tMessage("Thứ tự nói") }}<input v-model.number="edit(t).position" type="number" min="0" max="100000" @input="changed()" /></label><label class="check approved"><input v-model="edit(t).approved" type="checkbox" @change="changed()" />{{ tMessage("PM duyệt nội dung cho khách") }}</label><button @click="beginFollowup(t)">{{ tMessage("+ Việc cần theo dõi") }}</button></div>
             <div class="editor-grid"><div v-for="lang in ['vi', 'jp'] as const" :key="lang"><h3>{{ lang === 'vi' ? 'Tiếng Việt' : '日本語' }}</h3><label v-for="(labels, field) in { summary: 'Tình hình', impact: 'Ảnh hưởng', next: 'Bước tiếp theo', question: 'Cần khách xác nhận' }" :key="field">{{ translate(lang, labels) }}<textarea v-model="edit(t)[`${field}_${lang}` as 'summary_vi']" rows="2" @input="changed(t)" /></label></div></div>
             <label class="internal-note">{{ tMessage("Ghi chú riêng của PM") }}<textarea v-model="edit(t).internal_note" rows="2" @input="changed()" /></label><details><summary>{{ tMessage("Đối chiếu dòng / ô gốc") }}</summary><pre>{{ json(t.rows) }}</pre></details>
           </div>
