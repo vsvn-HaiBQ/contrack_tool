@@ -195,8 +195,15 @@ class RuntimeStateService:
             run_id = value.get("run_id", "")
             if not re.fullmatch(r"\d{8}T\d{6}-[a-f0-9]{12}", run_id):
                 return {**value, "status": "UNKNOWN"}
-            state = read_yaml(contained(self.settings.path("runs"), run_id) / "state.yaml")
-            if not state or state.get("status") != "READY":
+            masked = value.get("operation_mode") == "masked_dump"
+            history = contained(self.settings.path("runs"), "masked-dumps") if masked else self.settings.path("runs")
+            state = read_yaml(contained(history, run_id) / "state.yaml")
+            committed = bool(state and state.get("status") == ("SUCCESS" if masked else "READY"))
+            if masked:
+                committed = bool(committed and state.get("action") == "activate"
+                    and state.get("environment_id") == value.get("masked_environment_id")
+                    and state.get("working_database") == value.get("database"))
+            if not committed:
                 return {**value, "status": "SWITCHING" if EnvironmentLock.busy(self.settings.path("lock")) else "UNKNOWN"}
         return value
 

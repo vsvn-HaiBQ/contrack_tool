@@ -56,7 +56,10 @@ Frontend:
 ## Run with Docker
 
 ```bash
-docker compose up --build
+docker compose up -d
+
+``` Dành cho sửa code build lại
+docker compose up -d --build
 ```
 
 The backend image builds the frontend and local-server release artifacts inside Docker, then copies them into the Python runtime image. A clean Linux server does not need a pre-existing `build_output` directory before running Docker Compose.

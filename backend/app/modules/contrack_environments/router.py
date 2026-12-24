@@ -12,10 +12,12 @@ from .state import EnvironmentLock
 from .war_deployment import DeployWarRequest, WarDeploymentService
 from .version_switch import SwitchVersionRequest, VersionSwitchService
 from .sample_api import router as sample_router
+from .masked_api import router as masked_router
 
 router = APIRouter(prefix="/contrack-environments", tags=["contrack-environments"],
                    dependencies=[Depends(require_menu_permission("contrack_environments"))])
 router.include_router(sample_router)
+router.include_router(masked_router)
 
 
 def get_service():

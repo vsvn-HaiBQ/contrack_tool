@@ -72,6 +72,7 @@ class EnvironmentSettings(BaseModel):
     health_url: str = "http://127.0.0.1:8080/contrack/"
     command_timeout: int = Field(default=900, ge=1, le=7200)
     health_timeout: int = Field(default=120, ge=1, le=600)
+    masked_dump_max_bytes: int = Field(default=10 * 1024**3, ge=1024, le=100 * 1024**3)
     # An agent on the physical Tool host; never infer this from browser/container localhost.
     resource_agent_url: str = ""
     resource_agent_token: SecretStr = SecretStr("")

@@ -1,0 +1,193 @@
+"""Quarantined PostgreSQL restore. Never restores customer archives into the tool cluster."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import secrets
+import socket
+import time
+import tempfile
+
+if __package__:
+    from .host_runner import RunnerError, atomic, save_json
+    from .sample_profile import literal, qi
+    from .sample_runner import SCHEMA_SQL
+else:
+    from host_runner import RunnerError, atomic, save_json
+    from sample_profile import literal, qi
+    from sample_runner import SCHEMA_SQL
+
+ADMIN = 'ct_masked_admin'
+APP_USER = 'contrack_demo'
+LABEL = 'contrack.masked.environment'
+
+
+class MaskedDatabase:
+    def __init__(self, host, directory, environment):
+        self.h, self.directory, self.environment = host, directory, environment
+        self.config = host.config.get('masked_dumps', {})
+        self.database = environment['database']
+        token = environment['id'].lower()
+        self.container = 'ct-md-' + token
+        self.network = self.container + '-net'
+        self.volume = self.container + '-data'
+        if self.container == host.pg['container']:
+            raise RunnerError('MASKED_DATABASE_IDENTITY_INVALID')
+
+    def docker(self, args, **kwargs):
+        return self.h.command(['docker', *args], **kwargs)
+
+    def pg_command(self, tool, args, **kwargs):
+        # Adapter used by the existing SQL inspector/audit; all calls remain inside this container.
+        return self.docker(['exec', '-i', self.container, tool, *args], **kwargs)
+
+    def sql(self, query, *, database=None):
+        # SQL can contain the generated role password. Feed an anonymous temporary file,
+        # never --command/argv, and discard it as soon as psql exits.
+        with tempfile.TemporaryFile(dir=self.directory) as source:
+            source.write(query.encode('utf-8'))
+            source.seek(0)
+            return self.pg_command('psql', ['-X', '-qAt', '--no-password', '-U', ADMIN,
+                '--set=ON_ERROR_STOP=1', '--dbname=' + (database or self.database), '--file=-'],
+                source=source, capture=True, timeout=self.h.config.get('command_timeout', 1800))
+
+    def require_identity(self):
+        label = self.docker(['inspect', '--format', '{{index .Config.Labels "' + LABEL + '"}}', self.container], capture=True)
+        if label != self.environment['id']:
+            raise RunnerError('MASKED_DATABASE_IDENTITY_INVALID')
+
+    def restore(self, archive, log):
+        image = self.config.get('postgres_image', 'postgres:16')
+        major = self.config.get('postgres_major', 16)
+        if major not in (16, 17) or not isinstance(image, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:@-]{0,250}', image):
+            raise RunnerError('MASKED_DATABASE_CONFIG_INVALID')
+        with archive.open('rb') as source:
+            toc = self.docker(['run', '--rm', '--network', 'none', '-i', '--entrypoint', 'pg_restore', image, '--list'],
+                              source=source, capture=True, timeout=300)
+        (self.directory / 'archive-list.txt').write_text(toc, encoding='utf-8')
+        source_version = re.search(r'Dumped from database version:\s*([^\r\n]+)', toc)
+        dump_version = re.search(r'Dumped by pg_dump version:\s*([^\r\n]+)', toc)
+        for match in (source_version, dump_version):
+            if match and int(re.match(r'\d+', match[1])[0]) > major:
+                raise RunnerError('MASKED_POSTGRES_VERSION_UNSUPPORTED')
+        if (not re.search(r'^\d+;\s+\d+\s+\d+\s+TABLE DATA\b', toc, flags=re.M)
+                or not re.search(r'^\d+;\s+\d+\s+\d+\s+TABLE\s+(?!DATA\b)', toc, flags=re.M)):
+            raise RunnerError('MASKED_FULL_DUMP_REQUIRED')
+        credentials = {'admin_password': secrets.token_hex(24), 'application_password': secrets.token_hex(24)}
+        save_json(self.directory / 'credentials.json', credentials)
+        envfile = self.directory / 'postgres.env'
+        atomic(envfile, ('POSTGRES_USER=' + ADMIN + '\nPOSTGRES_DB=postgres\nPOSTGRES_PASSWORD='
+                        + credentials['admin_password'] + '\n').encode())
+        # These are new, per-environment resources. No host/customer paths are mounted in PostgreSQL.
+        self.docker(['network', 'create', '--internal', '--label', LABEL + '=' + self.environment['id'], self.network])
+        self.docker(['volume', 'create', '--label', LABEL + '=' + self.environment['id'], self.volume])
+        # Persist an explicit random loopback port so a container restart retains its JDBC endpoint.
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            host_port = reservation.getsockname()[1]
+        self.docker(['run', '-d', '--name', self.container, '--label', LABEL + '=' + self.environment['id'],
+            '--network', self.network, '--publish', f'127.0.0.1:{host_port}:5432', '--restart', 'unless-stopped', '--env-file', str(envfile),
+            '--mount', 'type=volume,src=' + self.volume + ',dst=/var/lib/postgresql/data',
+            '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/var/run/postgresql',
+            '--security-opt', 'no-new-privileges:true', '--pids-limit', '512', '--memory', '2g', '--cpus', '2', image])
+        self.require_identity()
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                if self.sql('SELECT 1', database='postgres') == '1':
+                    break
+            except RunnerError:
+                pass
+            if time.monotonic() >= deadline:
+                raise RunnerError('MASKED_POSTGRES_START_FAILED')
+            time.sleep(1)
+        self.pg_command('createdb', ['--no-password', '-U', ADMIN, '--template=template0', '--', self.database])
+        log('restore', 'Restoring into a dedicated PostgreSQL container on an internal network.')
+        with archive.open('rb') as source:
+            self.pg_command('pg_restore', ['--no-password', '-U', ADMIN, '--exit-on-error', '--single-transaction',
+                '--no-owner', '--no-privileges', '--no-tablespaces', '--dbname=' + self.database], source=source,
+                timeout=self.h.config.get('command_timeout', 1800))
+        # Customer roles/credentials are not imported. The application gets a dedicated non-superuser role.
+        password = literal(credentials['application_password'])
+        self.sql('CREATE ROLE ' + qi(APP_USER) + ' LOGIN PASSWORD ' + password + '; GRANT CONNECT ON DATABASE '
+                 + qi(self.database) + ' TO ' + qi(APP_USER))
+        for schema in json.loads(self.sql("SELECT COALESCE(json_agg(nspname),'[]') FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'")):
+            self.sql('GRANT USAGE,CREATE ON SCHEMA ' + qi(schema) + ' TO ' + qi(APP_USER)
+                     + '; GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA ' + qi(schema) + ' TO ' + qi(APP_USER)
+                     + '; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA ' + qi(schema) + ' TO ' + qi(APP_USER))
+        port = self.docker(['inspect', '--format', '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}', self.container], capture=True)
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            raise RunnerError('MASKED_POSTGRES_PORT_INVALID')
+        info = {'container': self.container, 'network': self.network, 'volume': self.volume, 'port': int(port),
+                'postgres_major': major, 'source_version': source_version[1] if source_version else None,
+                'dump_version': dump_version[1] if dump_version else None}
+        self.environment['postgres'] = info
+        return info
+
+    def metadata(self):
+        self.require_identity()
+        metadata = json.loads(self.sql(SCHEMA_SQL))
+        public = {t['name']: t for t in metadata if t['schema'] == 'public'}
+        required = {
+            'project': {'project_id'}, 'branch': {'project_id', 'branch_uuid'},
+            'repository_setting': {'project_id', 'repository_uuid', 'repository', 'repository_uri'},
+            'branch_in_repository': {'project_id', 'branch_uuid', 'repository_uuid', 'branch_in_reporitory_path', 'base_revision'},
+            'file': {'project_id', 'branch_uuid', 'file_uuid', 'repository_uuid', 'repository_path', 'created_at', 'revision'},
+            'product': {'project_id', 'branch_uuid', 'product_uuid', 'file_uuid'},
+            'tree': {'project_id', 'branch_uuid', 'product_uuid', 'file_uuid', 'tree_uuid', 'domain_uuid'}}
+        for name, columns in required.items():
+            table = public.get(name)
+            if not table or table['kind'] != 'r' or not columns.issubset(c['name'] for c in table['columns']):
+                raise RunnerError('MASKED_CONTRACK_SCHEMA_UNSUPPORTED', field='public.' + name)
+        created = next(c for c in public['file']['columns'] if c['name'] == 'created_at')
+        if created['type'] not in ('date', 'timestamp', 'timestamptz') or created['generated']:
+            raise RunnerError('MASKED_FILE_TIMESTAMP_UNSUPPORTED')
+        return metadata
+
+    def rows(self, table, fields, *, where='TRUE', limit=10001):
+        # Identifier lists are fixed by our caller; imported identifiers are quoted separately.
+        query = "SELECT COALESCE(json_agg(x),'[]'::json)::text FROM (SELECT " + fields + ' FROM public.' + qi(table)
+        query += ' WHERE ' + where + ' ORDER BY 1,2 LIMIT ' + str(limit) + ') x'
+        rows = json.loads(self.sql(query))
+        if len(rows) >= limit:
+            raise RunnerError('MASKED_INVENTORY_LIMIT_EXCEEDED', field=table)
+        rows.sort(key=lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False))
+        return rows
+
+    def inventory(self, metadata, scopes=None):
+        tables = {t['name']: t for t in metadata if t['schema'] == 'public'}
+        def active(table):
+            return '"removed" IS NOT TRUE' if any(c['name'] == 'removed' for c in tables[table]['columns']) else 'TRUE'
+        names = lambda table, column, fallback: qi(column) + '::text' if any(c['name'] == column for c in tables[table]['columns']) else qi(fallback) + '::text'
+        projects = self.rows('project', 'project_id::text, ' + names('project', 'project_name', 'project_id') + ' AS project_name', limit=2001)
+        branches = self.rows('branch', 'project_id::text,branch_uuid::text,' + names('branch', 'branch_name', 'branch_uuid') + ' AS branch_name', where=active('branch'), limit=2001)
+        by_project = {p['project_id']: p['project_name'] for p in projects}
+        for branch in branches:
+            branch['project_name'] = by_project.get(branch['project_id'], branch['project_id'])
+        repositories = self.rows('repository_setting', 'project_id::text,repository_uuid::text,repository::text,'
+            + names('repository_setting', 'repo_name', 'repository_uuid') + ' AS repo_name', limit=2001)
+        bindings = self.rows('branch_in_repository', 'project_id::text,branch_uuid::text,repository_uuid::text,branch_in_reporitory_path::text,base_revision::text', limit=10001)
+        selected = scopes if scopes is not None else branches
+        where = self.scope_sql(selected)
+        files = self.rows('file', 'project_id::text,branch_uuid::text,file_uuid::text,repository_uuid::text,repository_path::text,revision::text,'
+            + self.valid_timestamp('created_at') + ' AS created_at_valid', where=where, limit=self.config.get('max_files', 10000) + 1)
+        return {'projects': projects, 'scopes': branches, 'repositories': repositories, 'bindings': bindings, 'files': files}
+
+    @staticmethod
+    def scope_sql(scopes, alias=''):
+        prefix = alias + '.' if alias else ''
+        return '(' + ' OR '.join('(' + prefix + 'project_id::text=' + literal(s['project_id']) + ' AND '
+            + prefix + 'branch_uuid::text=' + literal(s['branch_uuid']) + ')' for s in scopes) + ')' if scopes else 'FALSE'
+
+    @staticmethod
+    def valid_timestamp(column):
+        col = qi(column)
+        return '(' + col + " IS NOT NULL AND isfinite(" + col + ") AND " + col + ">='0001-01-01' AND " + col + "<'10000-01-01')"
+
+    def grant_app_ownership(self):
+        # Hibernate may run schema updates; ownership is transferred only after all restore code has run.
+        # The app remains non-superuser and has no CREATEDB/CREATEROLE privileges.
+        for table in json.loads(self.sql("SELECT COALESCE(json_agg(json_build_object('schema',n.nspname,'name',c.relname,'kind',c.relkind) ORDER BY CASE WHEN c.relkind='S' THEN 1 ELSE 0 END,n.nspname,c.relname),'[]') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','S','v','m') AND n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'")):
+            kind = {'S': 'SEQUENCE', 'v': 'VIEW', 'm': 'MATERIALIZED VIEW'}.get(table['kind'], 'TABLE')
+            self.sql('ALTER ' + kind + ' ' + qi(table['schema']) + '.' + qi(table['name']) + ' OWNER TO ' + qi(APP_USER))

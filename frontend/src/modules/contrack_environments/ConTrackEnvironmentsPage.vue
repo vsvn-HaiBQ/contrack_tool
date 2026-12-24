@@ -218,6 +218,10 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
 
 <template>
   <main class="mx-auto w-full max-w-7xl space-y-5 p-4 sm:p-6">
+    <nav aria-label="Luồng tái tạo ConTrack" class="flex flex-wrap gap-2 text-sm">
+      <span aria-current="page" class="rounded-lg bg-blue-600 px-4 py-2 text-white">Từ collection / DB sample</span>
+      <RouterLink :to="{ name: 'contrack-masked-dump' }" class="rounded-lg border px-4 py-2">Từ DB đã masking</RouterLink>
+    </nav>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-2xl font-semibold">ConTrack</h1>
@@ -321,7 +325,8 @@ onBeforeUnmount(() => { disposed = true; ++detailRequest; if (timer) clearTimeou
       </form>
     </section>
 
-    <DataSamplesPanel v-if="switchMode && catalog?.enabled" :environment="current" :busy="busy" @updated="refresh(true)" />
+    <p v-if="current?.operation_mode === 'masked_dump'" class="rounded-xl bg-blue-50 p-4 text-sm">Môi trường hiện tại được restore từ DB masking. Quản lý repository và khôi phục trong <RouterLink :to="{ name: 'contrack-masked-dump' }" class="underline">Từ DB đã masking</RouterLink>.</p>
+    <DataSamplesPanel v-if="switchMode && catalog?.enabled && current?.operation_mode !== 'masked_dump'" :environment="current" :busy="busy" @updated="refresh(true)" />
 
     <section class="rounded-2xl border border-neutral-200 bg-white p-5">
       <h2 class="mb-4 text-lg font-semibold">Run history</h2>

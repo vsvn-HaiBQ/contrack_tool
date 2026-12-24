@@ -35,6 +35,8 @@ class SampleService:
     def ready(self):
         self.enabled()
         current = self.runtime.get_current_environment()
+        if current and current.get('operation_mode') == 'masked_dump':
+            raise EnvironmentError('This environment was restored from a masked DB. Manage it in the masked-dump workflow.', 'SAMPLE_ENVIRONMENT_NOT_READY', 409)
         if not current or current.get('status') != 'RUNNING' or not current.get('database'):
             raise EnvironmentError('Switch an environment successfully before building sample data.', 'SAMPLE_ENVIRONMENT_NOT_READY', 409)
         return current
@@ -318,7 +320,7 @@ class SampleService:
                 # full timestamp so two quick attempts are ordered correctly.
                 if previous is None or (timestamp(attempt['created_at']), attempt['run_id']) > (timestamp(previous['created_at']), previous['run_id']):
                     dataset['latest_validation'] = attempt
-        return {'enabled': True, 'ready': bool(current and current.get('status') == 'RUNNING'),
+        return {'enabled': True, 'ready': bool(current and current.get('status') == 'RUNNING' and current.get('operation_mode') != 'masked_dump'),
                 'busy': EnvironmentLock.busy(self.settings.path('lock')), 'profiles': profiles,
                 'datasets': datasets, 'jobs': jobs, 'switch_profile': self.switch_profile(current)}
 

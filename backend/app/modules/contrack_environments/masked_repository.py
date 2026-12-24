@@ -1,0 +1,260 @@
+"""Non-executable repository plans and isolated SVN materialization for masked dumps."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+from urllib.parse import quote, urlsplit
+import xml.etree.ElementTree as ET
+
+if __package__:
+    from .host_runner import RunnerError, atomic, inside, save_json, sha256
+    from .masked_fixtures import FIXTURE_VERSION, SUPPORTED, collision_key, document, relative_path
+else:
+    from host_runner import RunnerError, atomic, inside, save_json, sha256
+    from masked_fixtures import FIXTURE_VERSION, SUPPORTED, collision_key, document, relative_path
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def scope_key(row):
+    return str(row.get('project_id', '')), str(row.get('branch_uuid', ''))
+
+
+def repository_key(row):
+    return str(row.get('project_id', '')), str(row.get('repository_uuid', ''))
+
+
+def public_base(value):
+    uri = urlsplit(value)
+    if (uri.scheme != 'svn' or not uri.hostname or uri.username or uri.password or uri.query or uri.fragment
+            or uri.hostname.lower() == 'localhost' or uri.hostname.startswith('127.') or uri.hostname == '::1'
+            or any(ord(c) < 33 for c in value) or '..' in uri.path.split('/')):
+        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID')
+    return value.rstrip('/')
+
+
+def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_files=10000):
+    base_url = public_base(base_url)
+    selected = {scope_key(s) for s in scopes}
+    available = {scope_key(s) for s in inventory['scopes']}
+    if not selected or not selected.issubset(available) or len(scopes) != len(selected):
+        raise RunnerError('MASKED_SCOPE_INVALID')
+    issues, warnings, repositories, nodes, bindings = [], [], [], {}, []
+    repo_index = {}
+    for repo in inventory['repositories']:
+        key = repository_key(repo)
+        if key in repo_index:
+            issues.append('Duplicate repository_setting identity: ' + str(key))
+            continue
+        target = 'repo-' + digest(key)[:20]
+        item = {**repo, 'key': target, 'target_url': base_url + '/' + environment_id + '/' + target,
+                'selected': False, 'files': 0}
+        repo_index[key] = item
+        repositories.append(item)
+    branch_map = {}
+    for binding in inventory['bindings']:
+        if scope_key(binding) not in selected:
+            continue
+        key = (*scope_key(binding), str(binding.get('repository_uuid', '')))
+        branch_map.setdefault(key, []).append(binding)
+    for key, choices in sorted(branch_map.items()):
+        if len(choices) != 1:
+            issues.append('Ambiguous branch_in_repository mapping: ' + str(key) + '; rows were retained.')
+            continue
+        source = choices[0]
+        repo = repo_index.get(repository_key(source))
+        if not repo:
+            issues.append('branch_in_repository references a missing repository: ' + str(key))
+            continue
+        repo['selected'] = True
+        if repo.get('repository') != 'Subversion':
+            issues.append('Unsupported repository type for ' + repo['key'] + ': ' + str(repo.get('repository')))
+        try:
+            path = relative_path(source.get('branch_in_reporitory_path'), folder=True)
+        except ValueError as exc:
+            issues.append('Invalid branch path for ' + repo['key'] + ': ' + str(exc))
+            continue
+        bindings.append({**source, 'path': path, 'repository_key': repo['key']})
+    binding_index = {(*scope_key(b), str(b.get('repository_uuid', ''))): b for b in bindings}
+    files = [f for f in inventory['files'] if scope_key(f) in selected]
+    if len(files) > max_files:
+        issues.append(f'Selected scope exceeds the configured {max_files} file limit.')
+    repaired_timestamps = 0
+    seen_file_ids = set()
+    for file in files:
+        file_key = (*scope_key(file), str(file.get('file_uuid', '')))
+        if file_key in seen_file_ids:
+            issues.append('Duplicate file identity: ' + str(file_key))
+            continue
+        seen_file_ids.add(file_key)
+        key = (*scope_key(file), str(file.get('repository_uuid', '')))
+        binding = binding_index.get(key)
+        if not binding:
+            issues.append('File has no unique branch/repository mapping: ' + str(file_key))
+            continue
+        try:
+            path = relative_path(file.get('repository_path'))
+        except ValueError as exc:
+            issues.append('Invalid file path for ' + str(file_key) + ': ' + str(exc))
+            continue
+        if Path(path).suffix.lower() not in SUPPORTED:
+            issues.append('No valid demo document template: ' + path)
+            continue
+        target_path = '/'.join(p for p in (binding['path'], path) if p)
+        node_key = binding['repository_key'] + '/' + collision_key(target_path)
+        # One physical file can contain multiple logical products. Never allocate by tree row.
+        labels = ['File ID: ' + str(file['file_uuid'])]
+        data = document(path, labels)
+        node = nodes.get(node_key)
+        ref = {k: file[k] for k in ('project_id', 'branch_uuid', 'file_uuid', 'repository_uuid')}
+        if node:
+            if node['path'] != target_path or node['file_uuid'] != file['file_uuid'] or node['sha256'] != hashlib.sha256(data).hexdigest():
+                issues.append('Conflicting physical file mapping: ' + binding['repository_key'] + '/' + target_path)
+                continue
+            node['references'].append(ref)
+        else:
+            nodes[node_key] = {'repository_key': binding['repository_key'], 'path': target_path, 'file_path': path,
+                'file_uuid': file['file_uuid'], 'labels': labels, 'sha256': hashlib.sha256(data).hexdigest(),
+                'bytes': len(data), 'references': [ref]}
+        if not file.get('created_at_valid', False):
+            repaired_timestamps += 1
+    # File-vs-directory and Windows case/normalization conflicts, including empty branch roots.
+    node_paths = {(n['repository_key'], collision_key(n['path'])) for n in nodes.values()}
+    directory_spellings = {}
+    for key, path in [*((n['repository_key'], n['path']) for n in nodes.values()),
+                       *((b['repository_key'], b['path'] + '/__branch__') for b in bindings if b['path'])]:
+        parts = path.split('/')
+        for i in range(1, len(parts)):
+            parent = '/'.join(parts[:i])
+            identity = key, collision_key(parent)
+            if identity in node_paths:
+                issues.append('A file is also required as a directory: ' + key + '/' + parent)
+            if identity in directory_spellings and directory_spellings[identity] != parent:
+                issues.append('Conflicting directory case/Unicode spelling: ' + key + '/' + parent)
+            directory_spellings[identity] = parent
+    omitted = len(available - selected)
+    if omitted:
+        warnings.append(f'{omitted} branches remain in the restored DB without prepared demo files. Only selected scopes are ready for testing.')
+    if repaired_timestamps:
+        warnings.append(f'{repaired_timestamps} selected file.created_at values will be repaired; valid source timestamps are retained.')
+    warnings += ['Document contents are synthetic. Original contents and SVN history are unavailable.',
+                 'Parsing rules, product XML, element positions and parsed hashes are retained. Parse/jump compatibility requires a ConTrack client test.',
+                 'All customer repository URLs are replaced in the staging DB. Unprepared repositories use an unreachable .invalid address.']
+    plan = {'environment_id': environment_id, 'fixture_version': FIXTURE_VERSION, 'scopes': scopes,
+        'repositories': repositories, 'bindings': bindings, 'nodes': sorted(nodes.values(), key=lambda n: (n['repository_key'], n['path'])),
+        'issues': sorted(set(issues)), 'warnings': warnings,
+        'summary': {'branches': len(selected), 'repositories': sum(r['selected'] for r in repositories),
+                    'file_records': len(files), 'physical_files': len(nodes), 'timestamp_repairs': repaired_timestamps,
+                    'unprepared_branches': omitted}}
+    plan['signature'] = digest({'inventory': inventory, 'plan': plan})
+    return plan
+
+
+class SVNRepositories:
+    def __init__(self, root, config, command=None):
+        self.root, self.config = root, config
+        self.storage = inside(root, config.get('repositories_root', 'runtime/repositories/masked-dumps'))
+        forbidden = [root / p for p in ('catalog', 'runs', 'runtime/server', 'runtime/current', 'runtime/databases')]
+        if any(self.storage.resolve().is_relative_to(p.resolve()) or p.resolve().is_relative_to(self.storage.resolve()) for p in forbidden):
+            raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID')
+        self.command = command or self._command
+
+    @staticmethod
+    def _command(args):
+        environment = dict(os.environ)
+        if os.name == 'posix':
+            # Forced SSH commands can otherwise inherit the C locale and reject Japanese paths.
+            environment['LC_ALL'] = 'C.UTF-8'
+        result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1800, check=False, env=environment)
+        if result.returncode:
+            raise RunnerError('MASKED_SVN_OPERATION_FAILED')
+        return result.stdout
+
+    def provision(self, directory, plan, log):
+        target = inside(self.storage, plan['environment_id'])
+        target.mkdir(parents=True, exist_ok=True, mode=0o755)
+        local = inside(directory, 'repository-content')
+        local.mkdir(exist_ok=True, mode=0o700)
+        reports = []
+        for repo in plan['repositories']:
+            if not repo['selected']:
+                continue
+            key = repo['key']
+            path, content = inside(target, key), inside(local, key)
+            content.mkdir(exist_ok=True, mode=0o700)
+            expected = [n for n in plan['nodes'] if n['repository_key'] == key]
+            for branch in (b for b in plan['bindings'] if b['repository_key'] == key):
+                if branch['path']:
+                    inside(content, branch['path']).mkdir(parents=True, exist_ok=True)
+            for node in expected:
+                file = inside(content, node['path'])
+                file.parent.mkdir(parents=True, exist_ok=True)
+                atomic(file, document(node['file_path'], node['labels']), 0o644)
+                if sha256(file) != node['sha256']:
+                    raise RunnerError('MASKED_FIXTURE_CHANGED')
+            marker = inside(target, key + '.json')
+            identity = {'plan_signature': plan['signature'], 'repository_key': key}
+            if marker.exists():
+                if json.loads(marker.read_text()) != identity:
+                    raise RunnerError('MASKED_REPOSITORY_CONFLICT')
+            elif path.exists():
+                raise RunnerError('MASKED_REPOSITORY_CONFLICT')
+            else:
+                # Marker is outside the SVN repository and records ownership before first creation.
+                save_json(marker, identity)
+            if not path.exists():
+                self.command(['svnadmin', 'create', str(path)])
+                passwd = self.config.get('svn_password_file')
+                conf = '[general]\nanon-access = read\nauth-access = ' + ('write' if passwd else 'none') + '\n'
+                if passwd:
+                    password_path = Path(passwd)
+                    if not password_path.is_absolute() or not password_path.is_file() or any(c in passwd for c in '\r\n'):
+                        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID')
+                    conf += 'password-db = ' + str(password_path) + '\n'
+                atomic(path / 'conf/svnserve.conf', conf.encode(), 0o600)
+            youngest = self.command(['svnlook', 'youngest', str(path)]).decode().strip()
+            if youngest == '0' and (expected or any(b['path'] for b in plan['bindings'] if b['repository_key'] == key)):
+                self.command(['svn', 'import', str(content), path.as_uri(), '--non-interactive', '--no-ignore',
+                              '--no-auto-props', '-m', 'ConTrack synthetic demo ' + plan['environment_id']])
+            report = self.inspect_repository(path, repo['target_url'], expected)
+            reports.append({'repository_key': key, **report})
+            log('repository', key + ': ' + str(len(expected)) + ' physical files verified.')
+        return reports
+
+    def inspect_repository(self, path, public_url, expected):
+        # A literal trailing @ disambiguates filenames containing SVN peg-revision syntax.
+        local = ET.fromstring(self.command(['svn', 'info', '--xml', '--non-interactive', path.as_uri() + '@']))
+        remote = ET.fromstring(self.command(['svn', 'info', '--xml', '--non-interactive', public_url + '@']))
+        uuid = local.findtext('.//repository/uuid')
+        if not uuid or remote.findtext('.//repository/uuid') != uuid:
+            raise RunnerError('MASKED_REPOSITORY_ENDPOINT_MISMATCH')
+        revision = self.command(['svnlook', 'youngest', str(path)]).decode().strip()
+        files = []
+        for node in expected:
+            data = self.command(['svnlook', 'cat', str(path), node['path']])
+            if hashlib.sha256(data).hexdigest() != node['sha256']:
+                raise RunnerError('MASKED_REPOSITORY_CONTENT_CHANGED')
+            url = public_url + '/' + '/'.join(quote(p, safe='') for p in node['path'].split('/'))
+            info = ET.fromstring(self.command(['svn', 'info', '--xml', '--non-interactive', url + '@']))
+            entry = info.find('entry')
+            commit = info.find('.//commit')
+            if entry is None or entry.get('kind') != 'file' or commit is None:
+                raise RunnerError('MASKED_REPOSITORY_FILE_MISSING')
+            files.append({'path': node['path'], 'revision': int(commit.get('revision')), 'sha256': node['sha256']})
+        return {'uuid': uuid, 'revision': int(revision), 'url': public_url, 'files': files}
+
+    def validate(self, plan, previous):
+        reports = []
+        target = inside(self.storage, plan['environment_id'])
+        for repo in (r for r in plan['repositories'] if r['selected']):
+            report = self.inspect_repository(inside(target, repo['key']), repo['target_url'],
+                [n for n in plan['nodes'] if n['repository_key'] == repo['key']])
+            reports.append({'repository_key': repo['key'], **report})
+        if reports != previous:
+            raise RunnerError('MASKED_REPOSITORY_CHANGED')
+        return reports

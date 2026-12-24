@@ -67,6 +67,7 @@ const homeRouteOrder = [
 ];
 
 export function getMenuItem(routeName: unknown) {
+  if (routeName === "contrack-masked-dump") return menuByRoute.get("contrack-environments");
   return typeof routeName === "string" ? menuByRoute.get(routeName) : undefined;
 }
 

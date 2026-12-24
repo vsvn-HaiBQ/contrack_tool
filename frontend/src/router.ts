@@ -41,6 +41,7 @@ const router = createRouter({
         { path: "notes", name: "notes", component: NotesPage },
         { path: "audit", name: "audit", component: AuditPage },
         { path: "contrack-environments", name: "contrack-environments", component: () => import("./modules/contrack_environments/ConTrackEnvironmentsPage.vue") },
+        { path: "contrack-environments/masked-dump", name: "contrack-masked-dump", component: () => import("./modules/contrack_environments/MaskedDumpPage.vue") },
       ]
     }
   ]

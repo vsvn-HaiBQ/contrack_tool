@@ -1,0 +1,371 @@
+"""Masked-dump boundaries, physical mappings and actual SVN fixtures (synthetic data only)."""
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+import zipfile
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from test_contrack_environments import EnvironmentTestCase
+from test_contrack_version_switch import LocalBridge
+from app.modules.contrack_environments.config import EnvironmentError
+from app.modules.contrack_environments.host_runner import HostRunner, RunnerError, save_json, sha256
+from app.modules.contrack_environments.masked_database import MaskedDatabase
+from app.modules.contrack_environments.masked_fixtures import SUPPORTED, document, relative_path
+from app.modules.contrack_environments.masked_repository import SVNRepositories, make_repository_plan
+from app.modules.contrack_environments.masked_runner import MASKED_PROTOCOL, MaskedRunner, demo_jdbc, masked_fingerprint
+from app.modules.contrack_environments.masked_service import MaskedDumpService
+from app.modules.contrack_environments.state import EnvironmentLock, RuntimeStateService, read_yaml, write_yaml
+
+ENV_ID = '20261224T010101-aaaaaaaaaaaa'
+SCOPE = {'project_id': 'p1', 'branch_uuid': 'b1'}
+
+
+def inventory():
+    return {'projects': [{'project_id': 'p1', 'project_name': 'Demo'}], 'scopes': [SCOPE, {'project_id': 'p1', 'branch_uuid': 'b2'}],
+        'repositories': [{'project_id': 'p1', 'repository_uuid': 'r1', 'repository': 'Subversion', 'repo_name': 'Demo repo'},
+                         {'project_id': 'p1', 'repository_uuid': 'r2', 'repository': 'Git', 'repo_name': 'Not selected'}],
+        'bindings': [{**SCOPE, 'repository_uuid': 'r1', 'branch_in_reporitory_path': 'branches/demo'}],
+        'files': [{**SCOPE, 'file_uuid': 'f1', 'repository_uuid': 'r1', 'repository_path': 'docs/要件 @ demo.xlsx', 'created_at_valid': False}]}
+
+
+class RepositoryPlanTests(unittest.TestCase):
+    def plan(self, data=None):
+        return make_repository_plan(data or inventory(), [SCOPE], 'svn://demo.internal:3690', ENV_ID)
+
+    def test_paths_mapping_counts_and_deterministic_content(self):
+        data = inventory()
+        plan = self.plan(data)
+        self.assertEqual(plan['issues'], [])
+        self.assertEqual(plan['summary']['physical_files'], 1)
+        self.assertEqual(plan['summary']['timestamp_repairs'], 1)
+        self.assertEqual(plan['nodes'][0]['path'], 'branches/demo/docs/要件 @ demo.xlsx')
+        self.assertEqual(plan['nodes'][0]['references'], [{**SCOPE, 'file_uuid': 'f1', 'repository_uuid': 'r1'}])
+        self.assertEqual(plan['signature'], self.plan(data)['signature'])
+        self.assertEqual(data, inventory(), 'Planning must not mutate input.')
+        self.assertEqual(len(plan['repositories']), 2, 'Keep unselected/empty repository inventory.')
+        self.assertFalse(plan['repositories'][1]['selected'])
+
+    def test_duplicate_physical_path_is_not_silently_deduplicated_by_file_uuid(self):
+        data = inventory()
+        data['files'].append({**data['files'][0], 'file_uuid': 'another-file'})
+        self.assertIn('Conflicting physical file mapping', '\n'.join(self.plan(data)['issues']))
+
+    def test_ambiguous_binding_is_blocked_without_removing_rows(self):
+        data = inventory()
+        data['bindings'].append({**data['bindings'][0], 'branch_in_reporitory_path': 'tags/release'})
+        self.assertIn('Ambiguous branch_in_repository', '\n'.join(self.plan(data)['issues']))
+        self.assertEqual(len(data['bindings']), 2)
+
+    def test_unsupported_repository_type_and_document_are_explicit(self):
+        data = inventory()
+        data['repositories'][0]['repository'] = 'Git'
+        data['files'][0]['repository_path'] = 'file.pptx'
+        messages = '\n'.join(self.plan(data)['issues'])
+        self.assertIn('Unsupported repository type', messages)
+        self.assertIn('No valid demo document template', messages)
+
+    def test_path_traversal_windows_names_and_case_conflicts(self):
+        for path in ('../x.xlsx', '/x.xlsx', 'C:/x.xlsx', 'a//b.xlsx', 'NUL.xlsx', 'a./x.xlsx', '.svn/x.xlsx', 'x\x00.xlsx'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                relative_path(path)
+        data = inventory()
+        data['files'][0]['repository_path'] = 'Readme.txt'
+        data['files'].append({**data['files'][0], 'file_uuid': 'f2', 'repository_path': 'README.txt'})
+        self.assertIn('Conflicting physical', '\n'.join(self.plan(data)['issues']))
+
+    def test_file_directory_collision_is_blocked(self):
+        data = inventory()
+        data['files'][0]['repository_path'] = 'folder.txt'
+        data['files'].append({**data['files'][0], 'file_uuid': 'f2', 'repository_path': 'folder.txt/child.txt'})
+        self.assertIn('also required as a directory', '\n'.join(self.plan(data)['issues']))
+
+    def test_directory_case_conflict_is_blocked_even_with_distinct_filenames(self):
+        data = inventory()
+        data['files'][0]['repository_path'] = 'Docs/a.txt'
+        data['files'].append({**data['files'][0], 'file_uuid': 'f2', 'repository_path': 'docs/b.txt'})
+        self.assertIn('directory case/Unicode', '\n'.join(self.plan(data)['issues']))
+
+    def test_scope_and_public_url_boundaries(self):
+        for url in ('svn://127.0.0.1', 'svn://user:secret@host', 'https://host', 'svn://host/../original'):
+            with self.subTest(url=url), self.assertRaises(RunnerError):
+                make_repository_plan(inventory(), [SCOPE], url, ENV_ID)
+        with self.assertRaises(RunnerError):
+            make_repository_plan(inventory(), [{'project_id': 'other', 'branch_uuid': 'b1'}], 'svn://demo', ENV_ID)
+
+    def test_documents_are_deterministic_real_containers_and_xml(self):
+        for suffix in SUPPORTED:
+            with self.subTest(suffix=suffix):
+                result = document('demo' + suffix, ['Product A', 'Product B'])
+                self.assertEqual(result, document('demo' + suffix, ['Product A', 'Product B']))
+                if suffix in ('.docx', '.xlsx'):
+                    with zipfile.ZipFile(io.BytesIO(result)) as archive:
+                        self.assertIsNone(archive.testzip())
+                        for name in archive.namelist():
+                            ET.fromstring(archive.read(name))
+                elif suffix == '.pdf':
+                    self.assertTrue(result.startswith(b'%PDF-'))
+                    offset = int(result.split(b'startxref\n')[1].splitlines()[0])
+                    self.assertTrue(result[offset:].startswith(b'xref\n'))
+                elif suffix == '.json':
+                    self.assertTrue(json.loads(result)['synthetic'])
+                elif suffix == '.xml':
+                    ET.fromstring(result)
+
+
+class MaskedHost(HostRunner):
+    def __init__(self, config):
+        super().__init__(config)
+        self.active = True
+        self.events = []
+        self.fail_health = False
+
+    def running(self): return self.active
+    def port_open(self): return self.active
+
+    def sql(self, database, query):
+        if query == 'SELECT 1':
+            return '1'
+        raise AssertionError('Existing PostgreSQL must not receive masked DB queries: ' + query)
+
+    def check(self):
+        value = super().check()
+        value['masked_dumps'] = {'enabled': True, 'protocol': MASKED_PROTOCOL,
+            'fingerprint': masked_fingerprint(Path(__file__).parents[1] / 'app/modules/contrack_environments')}
+        return value
+
+    def command(self, argv, **kwargs):
+        if argv == self.config['start_command']:
+            self.active = True
+            self.events.append('start')
+        elif argv == self.config['stop_command']:
+            self.active = False
+            self.events.append('stop')
+        else:
+            raise AssertionError(argv)
+
+    def health(self, database=None):
+        self.events.append(('health', database))
+        if database and self.fail_health:
+            raise RunnerError('APPLICATION_HEALTH_FAILED')
+
+
+class MaskedServiceCase(EnvironmentTestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory
+        workspace_tmp = Path(__file__).parents[2] / '.tmp'
+        workspace_tmp.mkdir(exist_ok=True)
+        with patch.object(tempfile, 'TemporaryDirectory', lambda *a, **kw: temporary(*a, dir=workspace_tmp, **kw)):
+            super().setUp()
+        self.settings = self.settings.model_copy(update={'operation_mode': 'switch_version'})
+        server = self.settings.path('server')
+        for folder in ('bin', 'conf', 'webapps/app'):
+            (server / folder).mkdir(parents=True, exist_ok=True)
+        (server / 'conf/server.xml').write_text('<Server/>')
+        (server / 'webapps/app.war').write_bytes(b'previous WAR')
+        (server / 'webapps/app/original.txt').write_text('previous exploded')
+        (server / 'conf/application.properties').write_text('hibernate.connection.url=jdbc:postgresql://original/customer\nhibernate.connection.username=original\nhibernate.connection.password=SECRET\n')
+        folder = self.root / 'catalog/wars/5.2.0/release'
+        manifest = read_yaml(folder / 'manifest.yaml')
+        manifest['artifact']['file'] = 'app.war'
+        write_yaml(folder / 'manifest.yaml', manifest)
+        (folder / 'app.war').write_bytes(b'new WAR')
+        self.config = {'root': str(self.root), 'postgres': {'container': 'existing-pg', 'user': 'postgres'},
+            'jdbc': {'file': 'runtime/server/conf/application.properties', 'format': 'properties', 'property': 'hibernate.connection.url'},
+            'start_command': ['start-demo'], 'stop_command': ['stop-demo'], 'stop_timeout': 0,
+            'health_url': 'http://localhost:8080/app/', 'masked_dumps': {'enabled': True,
+                'public_url': 'svn://demo.internal:3690', 'tree_files_query_mode': 'user_tag'}}
+        self.host = MaskedHost(self.config)
+        self.s = MaskedDumpService(self.settings, LocalBridge(self.host))
+
+    def add_environment(self, name='Demo', status='ANALYZED', environment_id=ENV_ID):
+        folder = self.s.job_dir(environment_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        value = {'id': environment_id, 'name': name, 'filename': 'customer.dump', 'bytes': 20, 'status': status,
+            'database': 'ct_md_' + environment_id.lower().replace('-', '_'), 'created_at': '2026-12-24T01:01:01Z'}
+        save_json(folder / 'environment.json', value)
+        return folder, value
+
+    def test_upload_is_streamed_header_checked_limited_and_not_using_input_path(self):
+        with self.assertRaises(EnvironmentError):
+            self.s.import_dump(io.BytesIO(b'not postgres'), 'input.dump', 'Demo', 'qa')
+        self.assertFalse(EnvironmentLock.busy(self.settings.path('lock')))
+        self.s.settings = self.settings.model_copy(update={'masked_dump_max_bytes': 1024})
+        with self.assertRaises(EnvironmentError) as caught:
+            self.s.import_dump(io.BytesIO(b'PGDMP' + b'x' * 2000), 'input.dump', 'Demo', 'qa')
+        self.assertEqual(caught.exception.status_code, 413)
+        self.s.settings = self.settings
+        state, lock = self.s.import_dump(io.BytesIO(b'PGDMP' + b'x' * 100), '../../customer.dump', 'Demo', 'qa')
+        try:
+            value = self.s.get_environment(state['environment_id'])
+            self.assertEqual(value['filename'], 'customer.dump')
+            self.assertEqual(value['bytes'], 105)
+            self.assertTrue(EnvironmentLock.busy(self.settings.path('lock')))
+            with self.assertRaises(EnvironmentError):
+                self.s.import_dump(io.BytesIO(b'PGDMP'), 'other.dump', 'Other', 'qa')
+        finally:
+            lock.release()
+        self.assertEqual(self.s.get_job(state['run_id'])['status'], 'INTERRUPTED')
+        restored = MaskedDumpService(self.settings, self.s.runner).detail(state['environment_id'])
+        self.assertEqual(restored['job']['run_id'], state['run_id'])
+        self.assertEqual(restored['job']['status'], 'INTERRUPTED', 'A reload must retain a job that never reached the host.')
+
+    def test_overview_retains_history_when_disabled_and_limits_to_five(self):
+        for index in range(7):
+            self.add_environment(environment_id=f'20261224T01010{index}-aaaaaaaaaaaa')
+        self.s.settings = self.settings.model_copy(update={'enabled': False})
+        result = self.s.overview()
+        self.assertFalse(result['enabled'])
+        self.assertEqual(result['total'], 7)
+        self.assertEqual(len(result['items']), 5)
+        self.assertEqual(len(self.s.overview(5)['items']), 2)
+
+    def test_catalog_failure_does_not_hide_saved_environments(self):
+        self.add_environment()
+        (self.root / 'catalog/wars/5.2.0/release/manifest.yaml').write_text('invalid: [yaml')
+        result = self.s.overview()
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['items'][0]['id'], ENV_ID)
+        self.assertTrue(result['catalog_error'])
+
+    def test_server_requires_valid_plan_and_matching_war_schema(self):
+        folder, value = self.add_environment(status='PLANNED')
+        value.update(plan_job_id=ENV_ID, schema_version='5.2.0')
+        save_json(folder / 'environment.json', value)
+        save_json(folder / 'plan.json', {'issues': []})
+        with self.assertRaises(EnvironmentError) as caught:
+            self.s.begin('prepare', {'environment_id': ENV_ID, 'plan_id': ENV_ID, 'war_id': 'WAR-510-release'}, 'qa')
+        self.assertEqual(caught.exception.code, 'SCHEMA_MISMATCH')
+        value['status'] = 'ANALYZED'
+        save_json(folder / 'environment.json', value)
+        with self.assertRaises(EnvironmentError):
+            self.s.begin('activate', {'environment_id': ENV_ID}, 'qa')
+
+    def test_jdbc_replacement_is_atomic_as_text_and_preserves_unrelated_properties(self):
+        original = self.host.jdbc.read_text() + 'other.password=KEEP\n'
+        result = demo_jdbc(original, self.config['jdbc'], 54321, 'ct_md_demo', 'new-secret')
+        self.assertIn('127.0.0.1:54321/ct_md_demo', result)
+        self.assertIn('hibernate.connection.username=contrack_demo', result)
+        self.assertIn('hibernate.connection.password=new-secret', result)
+        self.assertIn('other.password=KEEP', result)
+        self.assertNotIn('original/customer', result)
+        with self.assertRaises(RunnerError):
+            demo_jdbc('hibernate.connection.url=jdbc:postgresql://old/db\n', self.config['jdbc'], 1, 'db', 'secret')
+        xml = '<Context><!--keep--><Resource name="jdbc/ConTrack" url="old" username="u" password="p"/><Resource name="other" url="KEEP"/></Context>'
+        changed = demo_jdbc(xml, {'format': 'xml_resource', 'resource_name': 'jdbc/ConTrack'}, 54321, 'ct_md_demo', 'new-secret')
+        self.assertIn('<!--keep-->', changed)
+        self.assertEqual(ET.fromstring(changed).findall('Resource')[1].get('url'), 'KEEP')
+
+    def test_runtime_state_accepts_only_a_committed_masked_activation(self):
+        directory, value = self.add_environment()
+        current = {'status': 'RUNNING', 'operation_mode': 'masked_dump', 'run_id': ENV_ID,
+                   'masked_environment_id': ENV_ID, 'database': value['database']}
+        self.settings.path('current').mkdir(parents=True)
+        save_json(self.settings.path('current') / 'version.yaml', current)
+        save_json(directory / 'state.yaml', {'status': 'RUNNING', 'action': 'activate', 'environment_id': ENV_ID,
+            'working_database': value['database']})
+        self.assertEqual(RuntimeStateService(self.settings).get_current_environment()['status'], 'UNKNOWN')
+        state = read_yaml(directory / 'state.yaml')
+        save_json(directory / 'state.yaml', {**state, 'status': 'SUCCESS'})
+        self.assertEqual(RuntimeStateService(self.settings).get_current_environment()['status'], 'RUNNING')
+        save_json(directory / 'state.yaml', {**state, 'status': 'SUCCESS', 'action': 'prepare'})
+        self.assertEqual(RuntimeStateService(self.settings).get_current_environment()['status'], 'UNKNOWN')
+
+    def test_api_permissions_schema_and_path_boundaries(self):
+        from app.modules.contrack_environments.router import router
+        from app.modules.contrack_environments.masked_api import service
+        app = FastAPI()
+        app.include_router(router, prefix='/api')
+        app.dependency_overrides[service] = lambda: self.s
+        client = TestClient(app)
+        base = '/api/contrack-environments/masked-dumps'
+        for method, url, kwargs in [('get', base, {}), ('post', base + '/import', {'data': {'name': 'Demo'}, 'files': {'file': ('input.dump', b'PGDMP')}}),
+                                    ('post', base + '/activate', {'json': {'environment_id': ENV_ID}})]:
+            self.assertEqual(getattr(client, method)(url, **kwargs).status_code, 401)
+        for route in router.routes:
+            for dependency in route.dependant.dependencies:
+                if dependency.call is not service:
+                    app.dependency_overrides[dependency.call] = lambda: SimpleNamespace(username='qa')
+        self.assertEqual(client.post(base + '/plan', json={'environment_id': ENV_ID, 'scopes': [SCOPE], 'sql': 'DROP DATABASE postgres'}).status_code, 422)
+        self.assertEqual(client.get(base + '/jobs/not-an-id').status_code, 400)
+        self.assertEqual(client.post(base + '/import', data={'name': 'Demo'}, files={'file': ('input.dump', b'invalid')}).status_code, 400)
+
+    def test_restore_contract_isolated_resources_and_secrets_never_enter_argv(self):
+        folder, environment = self.add_environment()
+        archive = folder / 'input.dump'
+        archive.write_bytes(b'PGDMPsynthetic')
+        calls = []
+        def command(argv, **kwargs):
+            calls.append((argv, kwargs['source'].read() if kwargs.get('source') else None))
+            if argv[1:4] == ['run', '--rm', '--network']:
+                return '; Dumped from database version: 16.3\n; Dumped by pg_dump version: 16.3\n1; 1259 16000 TABLE public file ct_admin\n2; 0 16000 TABLE DATA public file ct_admin\n'
+            if argv[1] == 'inspect':
+                return '54321' if 'HostPort' in argv[3] else ENV_ID
+            if 'psql' in argv:
+                query = calls[-1][1].decode()
+                return '1' if query == 'SELECT 1' else '["public"]' if 'json_agg(nspname)' in query else ''
+            return ''
+        self.host.command = command
+        db = MaskedDatabase(self.host, folder, environment)
+        info = db.restore(archive, lambda *_: None)
+        credentials = read_yaml(folder / 'credentials.json')
+        args = '\n'.join(' '.join(argv) for argv, _ in calls)
+        self.assertNotIn('existing-pg', args)
+        self.assertNotIn(credentials['admin_password'], args)
+        self.assertNotIn(credentials['application_password'], args)
+        self.assertTrue(any(argv[1:4] == ['network', 'create', '--internal'] for argv, _ in calls))
+        start = next(argv for argv, _ in calls if argv[1:3] == ['run', '-d'])
+        self.assertIn('--read-only', start)
+        self.assertIn('no-new-privileges:true', start)
+        self.assertTrue(start[start.index('--publish') + 1].startswith('127.0.0.1:'))
+        self.assertIn('unless-stopped', start)
+        self.assertEqual(info['port'], 54321)
+        restore = next(argv for argv, _ in calls if 'pg_restore' in argv and 'exec' in argv)
+        self.assertTrue({'--no-owner', '--no-privileges', '--no-tablespaces', '--exit-on-error', '--single-transaction'}.issubset(restore))
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ('svn', 'svnadmin', 'svnlook')), 'Subversion CLI is required')
+class ActualSVNTests(unittest.TestCase):
+    def test_materialize_validate_retry_and_detect_changed_bytes(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parents[2] / '.tmp') as temporary:
+            root = Path(temporary).resolve()
+            job = root / 'job'
+            job.mkdir()
+            config = {'public_url': 'svn://demo.internal:3690'}
+            data = inventory()
+            if os.name == 'nt':
+                # Installed svnlook.exe uses an ANSI argv entrypoint; Linux supports raw UTF-8 paths.
+                data['files'][0]['repository_path'] = 'docs/requirements @ demo.xlsx'
+            plan = make_repository_plan(data, [SCOPE], config['public_url'], ENV_ID)
+            original = SVNRepositories._command
+            def local_endpoint(args):
+                # Only the network boundary is translated. Actual SVN creates, commits, lists and reads bytes.
+                translated = [str(a).replace('svn://demo.internal:3690/' + ENV_ID,
+                    (root / 'runtime/repositories/masked-dumps' / ENV_ID).as_uri()) for a in args]
+                result = subprocess.run(translated, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+                return result.stdout
+            manager = SVNRepositories(root, config, local_endpoint)
+            report = manager.provision(job, plan, lambda *_: None)
+            self.assertEqual(report[0]['revision'], 1)
+            self.assertEqual(report[0]['files'][0]['revision'], 1)
+            self.assertEqual(report, manager.provision(job, plan, lambda *_: None), 'Retry must not add a second revision.')
+            repo = root / 'runtime/repositories/masked-dumps' / ENV_ID / plan['repositories'][0]['key']
+            youngest = original(['svnlook', 'youngest', str(repo)]).decode().strip()
+            self.assertEqual(youngest, '1')
+            with zipfile.ZipFile(io.BytesIO(original(['svnlook', 'cat', str(repo), plan['nodes'][0]['path']]))) as archive:
+                self.assertIn('xl/workbook.xml', archive.namelist())
+            original(['svn', 'mkdir', repo.as_uri() + '/added-later', '-m', 'external change', '--non-interactive'])
+            with self.assertRaises(RunnerError) as caught:
+                manager.validate(plan, report)
+            self.assertEqual(caught.exception.code, 'MASKED_REPOSITORY_CHANGED')

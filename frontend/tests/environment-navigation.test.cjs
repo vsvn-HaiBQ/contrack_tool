@@ -92,3 +92,12 @@ test("a local-only role lands on Settings while the local server is down", async
   await router.push("/build-source");
   assert.equal(router.currentRoute.value.name, "settings");
 });
+
+test("masked dump deep links share ConTrack permission and work without Redmine keys", async () => {
+  const allowed = createTestRouter({ role: "qa", permissions: ["contrack_environments"] }, { hasRedmineKeys: false });
+  await allowed.router.push("/contrack-environments/masked-dump");
+  assert.equal(allowed.router.currentRoute.value.name, "contrack-masked-dump");
+  const denied = createTestRouter({ role: "qa", permissions: ["ticket_detail"] });
+  await denied.router.push("/contrack-environments/masked-dump");
+  assert.equal(denied.router.currentRoute.value.name, "detail");
+});

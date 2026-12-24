@@ -1,0 +1,14 @@
+{
+  "masked_dumps": {
+    "enabled": true,
+    "postgres_image": "postgres:16",
+    "postgres_major": 16,
+    "repositories_root": "runtime/repositories/masked-dumps",
+    "public_url": "svn://10.166.136.7:3690",
+    "application_url": "",
+    "max_files": 10000,
+    "tree_files_query_mode": "unknown",
+    "svn_password_file": "",
+    "post_restore_sql_file": ""
+  }
+}

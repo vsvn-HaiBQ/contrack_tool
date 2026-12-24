@@ -1,0 +1,175 @@
+"""Opt-in real PostgreSQL + SVN test. A fresh local PG cluster emulates Docker exec only.
+
+No existing database/server is contacted. Set CT_MASKED_PG_BIN to installed PostgreSQL binaries.
+Docker's resource/isolation arguments have separate unit contract tests.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import test_contrack_masked_dump as unit
+from test_contrack_version_switch import LocalBridge
+from app.modules.contrack_environments.host_runner import RunnerError, save_json
+from app.modules.contrack_environments.masked_database import ADMIN
+from app.modules.contrack_environments.masked_repository import SVNRepositories
+from app.modules.contrack_environments.masked_runner import MaskedRunner
+from app.modules.contrack_environments.masked_service import MaskedDumpService
+from app.modules.contrack_environments.state import RuntimeStateService, read_yaml
+
+PG_BIN = os.environ.get('CT_MASKED_PG_BIN')
+
+
+@unittest.skipUnless(PG_BIN and all(shutil.which(t) for t in ('svn', 'svnadmin', 'svnlook')), 'Set CT_MASKED_PG_BIN and install SVN to run native integration')
+class NativeMaskedTests(unittest.TestCase):
+    def setUp(self):
+        self.case = unit.MaskedServiceCase()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.root, self.settings, self.host = self.case.root, self.case.settings, self.case.host
+
+    def test_native_restore_mapping_activation_failure_recovery_and_explicit_rollback(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parents[2] / '.tmp') as temporary:
+            directory = Path(temporary).resolve()
+            data = directory / 'pgdata'
+            flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            def run(tool, args, source=None, capture=True):
+                if tool == 'pg_ctl':
+                    # Windows postmaster can inherit pipe handles from pg_ctl. A real file
+                    # avoids communicate() waiting for the lifetime of the background server.
+                    output_path = directory / 'pg-ctl-output.log'
+                    with output_path.open('ab') as output:
+                        result = subprocess.run([str(Path(PG_BIN) / tool), *args], stdin=source,
+                            stdout=output, stderr=output, timeout=120, creationflags=flags)
+                    if result.returncode:
+                        self.fail('pg_ctl: ' + output_path.read_text(errors='replace'))
+                    return ''
+                result = subprocess.run([str(Path(PG_BIN) / tool), *args], stdin=source,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, creationflags=flags)
+                if result.returncode:
+                    self.fail(tool + ': ' + result.stderr.decode('utf-8', errors='replace'))
+                return result.stdout.decode('utf-8').strip() if capture else None
+            run('initdb', ['-D', str(data), '-U', ADMIN, '-A', 'trust', '--encoding=UTF8', '--locale=C'])
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            run('pg_ctl', ['-D', str(data), '-l', str(directory / 'postgres.log'), '-o', f'-h 127.0.0.1 -p {port}', '-w', 'start'])
+            try:
+                connection = ['-h', '127.0.0.1', '-p', str(port), '-U', ADMIN]
+                run('createdb', [*connection, 'synthetic_source'])
+                fixture = (Path(__file__).parent / 'fixtures/contrack_masked_demo.sql').read_text(encoding='utf-8')
+                if os.name == 'nt':
+                    fixture = fixture.replace('仕様', 'requirements')
+                script = directory / 'fixture.sql'
+                script.write_text(fixture, encoding='utf-8')
+                run('psql', [*connection, '-X', '--set=ON_ERROR_STOP=1', '-d', 'synthetic_source', '-f', str(script)])
+                archive = directory / 'source.dump'
+                run('pg_dump', [*connection, '-Fc', '-f', str(archive), 'synthetic_source'])
+                host = self.host
+                original_command = host.command
+                docker_calls = []
+                def command(argv, **kwargs):
+                    if argv[0] != 'docker':
+                        return original_command(argv, **kwargs)
+                    docker_calls.append(argv)
+                    if argv[1:3] == ['run', '--rm']:
+                        return run('pg_restore', ['--list'], kwargs.get('source'))
+                    if argv[1] in ('network', 'volume') or argv[1:3] == ['run', '-d']:
+                        return 'new-resource'
+                    if argv[1] == 'inspect':
+                        if 'HostPort' in argv[3]: return str(port)
+                        return argv[-1].removeprefix('ct-md-').upper()[:15] + argv[-1].removeprefix('ct-md-')[15:]
+                    if argv[1] == 'exec':
+                        self.assertTrue(argv[3].startswith('ct-md-'))
+                        tool, args = argv[4], argv[5:]
+                        return run(tool, [*connection[:4], *args], kwargs.get('source'), kwargs.get('capture', False))
+                    raise AssertionError(argv)
+                host.command = command
+                self.s = MaskedDumpService(self.settings, LocalBridge(host))
+                actual_svn = SVNRepositories._command
+                def svn_command(args):
+                    prefix = 'svn://demo.internal:3690/'
+                    translated = [str(a).replace(prefix, (self.root / 'runtime/repositories/masked-dumps').as_uri() + '/') for a in args]
+                    return actual_svn(translated)
+                with patch.object(SVNRepositories, '_command', staticmethod(svn_command)):
+                    with archive.open('rb') as source:
+                        state, lock = self.s.import_dump(source, 'masked.dump', 'Native demo', 'qa')
+                    self.s.execute(state, lock)
+                    env_id = state['environment_id']
+                    env_dir = self.s.job_dir(env_id)
+                    environment = self.s.detail(env_id)
+                    self.assertEqual(environment['status'], 'ANALYZED', environment)
+                    self.assertEqual(environment['summary']['files'], 3)
+                    db = self.s.get_environment(env_id)['database']
+                    def sql(query, database=db):
+                        return run('psql', [*connection, '-X', '-qAt', '-d', database, '-c', query])
+                    def action(name, **payload):
+                        job, lock = self.s.begin(name, {'environment_id': env_id, **payload}, 'qa')
+                        self.s.execute(job, lock)
+                        return self.s.get_job(job['run_id'])
+                    # A valid historical tag is retained; the verified WAR query uses user_tag.
+                    sql("INSERT INTO tree SELECT project_id,branch_uuid,'tag-tree',domain_uuid,product_uuid,file_uuid,repository_uuid,tree_path,'tag-1' FROM tree WHERE tree_uuid='tree1'; INSERT INTO user_tag VALUES('p1','b1','r1','viewer','tag-1')")
+                    sql("INSERT INTO product VALUES('p1','b1','orphan','missing-file','orphan',NULL,NULL)")
+                    blocked = action('plan', scopes=[unit.SCOPE])
+                    self.assertTrue(any('orphan' in issue for issue in blocked['result']['plan']['issues']))
+                    sql("DELETE FROM product WHERE product_uuid='orphan'")
+                    planned = action('plan', scopes=[unit.SCOPE])
+                    self.assertEqual(planned['status'], 'SUCCESS', planned)
+                    self.assertEqual(planned['result']['plan']['issues'], [])
+                    prepared = action('prepare', plan_id=planned['run_id'], war_id='WAR-520-release')
+                    self.assertEqual(prepared['status'], 'SUCCESS', prepared)
+                    self.assertEqual(self.s.detail(env_id)['status'], 'READY')
+                    self.assertEqual(sql("SELECT count(*) FROM file WHERE project_id='p1' AND created_at IS NULL"), '0')
+                    self.assertEqual(sql("SELECT count(*) FROM file WHERE project_id='p2' AND created_at IS NULL"), '1')
+                    self.assertEqual(sql("SELECT created_at::date FROM file WHERE file_uuid='f2'"), '2019-01-01')
+                    self.assertEqual(sql("SELECT created_at::date FROM file WHERE file_uuid='f1'"), '2020-01-02')
+                    self.assertEqual(sql("SELECT count(*) FROM product WHERE xml LIKE 'KEEP_XML_%' AND file_hash LIKE 'KEEP_HASH_%'"), '3')
+                    self.assertEqual(sql("SELECT count(*) FROM tree WHERE tag_uuid='tag-1'"), '1')
+                    sql('BEGIN; SET LOCAL ROLE contrack_demo; ALTER TABLE project ADD COLUMN client_smoke text; INSERT INTO demo_sequence_check(value) VALUES (\'app role insert\'); ROLLBACK')
+                    self.assertEqual(sql('SELECT count(DISTINCT revision) FROM file WHERE project_id=\'p1\''), '1')
+                    self.assertEqual(sql("SELECT base_revision FROM branch_in_repository WHERE project_id='p1'"), '1')
+                    self.assertTrue(sql("SELECT repository_uri FROM repository_setting WHERE project_id='p2'").startswith('https://unprepared.invalid/'))
+                    self.assertEqual(sql("SELECT count(*) FROM file WHERE created_at IS NULL", database='synthetic_source'), '2')
+                    self.assertEqual(sql("SELECT repository_uri FROM repository_setting WHERE project_id='p1'", database='synthetic_source'), 'svn://customer.invalid/repo')
+                    original_jdbc = host.jdbc.read_bytes()
+                    original_war = host.target.read_bytes()
+                    # Drift is detected before touching Tomcat.
+                    sql("UPDATE file SET revision=999 WHERE file_uuid='f2'")
+                    events = len(host.events)
+                    drift = action('activate')
+                    self.assertEqual(drift['error']['code'], 'MASKED_DATABASE_CHANGED')
+                    self.assertEqual(len(host.events), events)
+                    sql("UPDATE file SET revision=1 WHERE file_uuid='f2'")
+                    host.fail_health = True
+                    failed = action('activate')
+                    self.assertEqual(failed['status'], 'FAILED', failed)
+                    self.assertEqual(host.jdbc.read_bytes(), original_jdbc)
+                    self.assertEqual(host.target.read_bytes(), original_war)
+                    self.assertTrue((host.exploded / 'original.txt').exists())
+                    self.assertEqual(self.s.detail(env_id)['status'], 'READY')
+                    # Health executes on a copied host with the isolated PG identity.
+                    host.fail_health = False
+                    activated = action('activate')
+                    self.assertEqual(activated['status'], 'SUCCESS', activated)
+                    self.assertEqual(RuntimeStateService(self.settings).get_current_environment()['status'], 'RUNNING')
+                    self.assertIn(f'127.0.0.1:{port}/' + db, host.jdbc.read_text())
+                    self.assertNotIn('SECRET', host.jdbc.read_text())
+                    self.assertTrue(self.s.detail(env_id)['is_active'])
+                    rolled = action('rollback')
+                    self.assertEqual(rolled['status'], 'SUCCESS', rolled)
+                    self.assertEqual(host.jdbc.read_bytes(), original_jdbc)
+                    self.assertEqual(host.target.read_bytes(), original_war)
+                    self.assertTrue((host.exploded / 'original.txt').exists())
+                    self.assertFalse(self.s.detail(env_id)['is_active'])
+                    self.assertEqual(len(self.s.overview()['items']), 1)
+                    self.assertTrue(any('--internal' in args for args in docker_calls))
+                    self.assertFalse(any('existing-pg' in args for args in docker_calls))
+            finally:
+                run('pg_ctl', ['-D', str(data), '-m', 'immediate', '-w', 'stop'])

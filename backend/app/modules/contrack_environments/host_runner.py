@@ -512,6 +512,13 @@ class HostRunner:
         return sorted(matches, key=lambda path: path.name)
 
     def check(self):
+        if __package__:
+            from .masked_runner import capabilities as masked_capabilities
+        else:
+            try:
+                from masked_runner import capabilities as masked_capabilities
+            except ImportError:
+                masked_capabilities = lambda _config: {"enabled": False}
         ports = self.http_connector_ports()
         if ports is not None and self.server_port not in ports:
             raise RunnerError("HOST_CONFIGURATION_INVALID", field="server_port")
@@ -527,6 +534,7 @@ class HostRunner:
                 "http_connector_ports": ports,
                 "data_samples_protocol": sampling_protocol(Path(__file__).parent),
                 "sampling_helper_fingerprint": sampling_helper_fingerprint(Path(__file__).parent, __file__),
+                "masked_dumps": masked_capabilities(self.config),
                 "uid": os.getuid() if hasattr(os, "getuid") else 0,
                 "gid": os.getgid() if hasattr(os, "getgid") else 0}
 
@@ -538,14 +546,17 @@ class HostRunner:
             # Never start a delayed SSH command after the backend has released its orchestration lock.
             if not is_locked(lock):
                 raise RunnerError("ORCHESTRATOR_NOT_LOCKED")
-            directory = inside(inside(self.root, self.layout["runs"]), run_id)
-            sample_job = False
-            if not directory.exists():
-                directory = inside(inside(inside(self.root, self.layout["runs"]), "data-samples"), run_id)
-                sample_job = True
+            runs = inside(self.root, self.layout["runs"])
+            candidates = [(inside(runs, run_id), "switch_version"),
+                          (inside(inside(runs, "data-samples"), run_id), "data_sample"),
+                          (inside(inside(runs, "masked-dumps"), run_id), "masked_dump")]
+            matches = [(path, mode) for path, mode in candidates if path.is_dir()]
+            if len(matches) != 1:
+                raise RunnerError("INVALID_REQUEST")
+            directory, mode = matches[0]
             request = json.loads((directory / "host-request.json").read_text(encoding="utf-8"))
             recipe, state = request["recipe"], request["state"]
-            if sample_job != (state.get("operation_mode") == "data_sample"):
+            if mode != state.get("operation_mode"):
                 raise RunnerError("INVALID_REQUEST")
             if state["run_id"] != run_id or not DB_NAME.fullmatch(state["working_database"]):
                 raise RunnerError("INVALID_REQUEST")
@@ -554,7 +565,13 @@ class HostRunner:
             # An exclusive marker prevents replaying a stale SSH request, even after a crash.
             with (directory / "host-started").open("x") as marker:
                 marker.write(stamp())
-            if sample_job:
+            if mode == "masked_dump":
+                if __package__:
+                    from .masked_runner import MaskedRunner
+                else:
+                    from masked_runner import MaskedRunner
+                return MaskedRunner(self).execute(directory, request, state)
+            if mode == "data_sample":
                 if __package__:
                     from .sample_runner import SampleRunner
                 else:

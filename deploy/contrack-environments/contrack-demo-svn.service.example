@@ -1,0 +1,16 @@
+[Unit]
+Description=ConTrack synthetic demo SVN repositories
+After=network.target
+
+[Service]
+Type=simple
+User=vsvndev
+Group=vsvndev
+ExecStart=/usr/bin/svnserve --daemon --foreground --listen-host=0.0.0.0 --listen-port=3690 --root=/home/vsvndev/Contrack-Recreate/contrack-env/runtime/repositories/masked-dumps
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
