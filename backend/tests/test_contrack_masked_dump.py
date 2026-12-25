@@ -639,22 +639,31 @@ class MaskedServiceCase(EnvironmentTestCase):
 
 @unittest.skipUnless(all(shutil.which(t) for t in ('svn', 'svnadmin', 'svnlook')), 'Subversion CLI is required')
 class ActualSVNTests(unittest.TestCase):
-    def conversion_case(self):
+    def conversion_case(self, *, pending_repository=False):
         case = MaskedServiceCase()
         case.setUp()
         self.addCleanup(case.doCleanups)
         folder, environment = case.add_environment(status='BUILD_FAILED')
         data = inventory()
         data['files'][0]['repository_path'] = 'docs/demo.txt'
+        if pending_repository:
+            data['repositories'][1]['repository'] = 'Subversion'
+            data['bindings'].append({**SCOPE, 'repository_uuid': 'r2', 'branch_in_reporitory_path': 'branches/later'})
         plan = make_repository_plan(data, [SCOPE], case.config['masked_dumps']['public_url'], ENV_ID)
         manager = SVNRepositories(case.root, case.config['masked_dumps'])
         original = manager._command
         def local(args):
+            if pending_repository and args[:2] == ['svn', 'info'] and any(str(a).startswith('svn://') for a in args):
+                raise MaskedSVNError(args, b'svn: E160043: Unsupported FS format\n', 1)
             prefix = 'svn://demo.internal:3690/' + ENV_ID
             target = (manager.storage / ENV_ID).as_uri()
             return original([str(a).replace(prefix, target) for a in args])
         manager.command = local
-        manager.provision(folder, plan, lambda *_: None)
+        if pending_repository:
+            with self.assertRaises(MaskedSVNError):
+                manager.provision(folder, plan, lambda *_: None)
+        else:
+            manager.provision(folder, plan, lambda *_: None)
         plan_id, job_id = '20261225T080000-aaaaaaaaaaaa', '20261225T090133-feab1e58346d'
         for run in (plan_id, job_id):
             case.s.job_dir(run).mkdir()
@@ -726,6 +735,52 @@ class ActualSVNTests(unittest.TestCase):
             converter.convert_job(case.config, job_id)
         self.assertTrue(source.is_dir())
         self.assertEqual(converter.identity(source), before)
+        self.assertEqual((source / 'db/format').read_text().splitlines()[0], '8')
+
+    def test_conversion_handles_repositories_not_reached_before_endpoint_failure(self):
+        case, folder, plan, source, job_id, converter = self.conversion_case(pending_repository=True)
+        pending_key = plan['repositories'][1]['key']
+        pending_path = source.parent / pending_key
+        self.assertFalse(pending_path.exists())
+        self.assertFalse((source.parent / (pending_key + '.json')).exists())
+        before = converter.identity(source)
+        saved_state = (folder / 'environment.json').read_bytes()
+        report = converter.convert_job(case.config, job_id)
+        self.assertEqual([r['status'] for r in report], ['CONVERTED_TO_FORMAT_7', 'NOT_CREATED_YET'])
+        self.assertEqual(report[1]['next_action'], 'CREATE_ON_RETRY')
+        self.assertEqual(report[1]['repository'], str(pending_path))
+        self.assertEqual(converter.identity(source), before)
+        self.assertFalse(pending_path.exists(), 'Conversion must not create an empty repository or marker for a later repo.')
+        self.assertFalse((source.parent / (pending_key + '.json')).exists())
+        self.assertEqual((folder / 'environment.json').read_bytes(), saved_state)
+        manager = SVNRepositories(case.root, case.config['masked_dumps'])
+        original = manager._command
+        prefix = 'svn://demo.internal:3690/' + ENV_ID
+        manager.command = lambda args: original([str(a).replace(prefix, (manager.storage / ENV_ID).as_uri()) for a in args])
+        ready = manager.provision(folder, plan, lambda *_: None)
+        self.assertEqual(len(ready), 2)
+        self.assertEqual(converter.identity(source), before)
+        self.assertEqual((pending_path / 'db/format').read_text().splitlines()[0], '7')
+        self.assertEqual(original(['svnlook', 'youngest', str(pending_path)]).strip(), b'1')
+
+    def test_conversion_does_not_skip_a_missing_repository_with_an_existing_marker(self):
+        case, folder, plan, source, job_id, converter = self.conversion_case()
+        saved = source.with_name(source.name + '.saved')
+        self.assertTrue(source.resolve().is_relative_to(case.root.resolve()))
+        self.assertTrue(saved.resolve().is_relative_to(case.root.resolve()))
+        source.rename(saved)
+        with self.assertRaisesRegex(ValueError, 'ownership marker exists') as caught:
+            converter.convert_job(case.config, job_id)
+        self.assertIn(str(source), str(caught.exception))
+        self.assertFalse(source.exists())
+        self.assertTrue(saved.is_dir())
+
+    def test_conversion_reports_the_expected_storage_directory_when_it_is_missing(self):
+        case, folder, plan, source, job_id, converter = self.conversion_case()
+        case.config['masked_dumps']['repositories_root'] = 'runtime/repositories/other-location'
+        with self.assertRaisesRegex(ValueError, 'Environment repository directory is missing') as caught:
+            converter.convert_job(case.config, job_id)
+        self.assertIn('other-location', str(caught.exception))
         self.assertEqual((source / 'db/format').read_text().splitlines()[0], '8')
 
     def test_materialize_validate_retry_and_detect_changed_bytes(self):

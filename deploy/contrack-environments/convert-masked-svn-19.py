@@ -141,29 +141,53 @@ def convert_job(config, job_id):
         plan = read(inside(runs, checked_id(environment['plan_job_id'])) / 'plan.json')
         if plan.get('environment_id') != environment.get('id') or plan.get('issues'):
             raise ValueError('A valid unchanged plan for this environment is required.')
-        selected = []
+        selected, pending = [], []
+        parent = inside(manager.storage, environment['id'])
+        if not parent.is_dir():
+            raise ValueError('Environment repository directory is missing: ' + str(parent)
+                + '. Check host-switch.json root/repositories_root and the job environment ID.')
         for repo in plan['repositories']:
             if not repo['selected']:
                 continue
             key = repo['key']
             if not re.fullmatch(r'repo-[a-f0-9]{20}', key):
                 raise ValueError('Invalid managed repository key.')
-            parent = inside(manager.storage, environment['id'])
             source = inside(parent, key)
-            if source.is_symlink() or not source.is_dir():
-                raise ValueError('Expected an ordinary existing repository directory.')
-            marker = read(inside(parent, key + '.json'))
+            marker_path = inside(parent, key + '.json')
+            try:
+                source_status = source.lstat()
+            except FileNotFoundError:
+                source_status = None
+            try:
+                marker_status = marker_path.lstat()
+            except FileNotFoundError:
+                marker_status = None
+            if source_status is None:
+                if marker_status is not None:
+                    raise ValueError('Repository directory is missing but its ownership marker exists: '
+                        + str(source) + '. Inspect conversion backups/journal; the repository was not recreated.')
+                # Provision stops at the first failed endpoint. Later repositories
+                # can legitimately have neither a directory nor an ownership marker.
+                pending.append({'repository': str(source), 'status': 'NOT_CREATED_YET',
+                    'next_action': 'CREATE_ON_RETRY', 'url': repo['target_url']})
+                continue
+            if not stat.S_ISDIR(source_status.st_mode):
+                raise ValueError('Expected an ordinary repository directory: ' + str(source))
+            if marker_status is None or not stat.S_ISREG(marker_status.st_mode):
+                raise ValueError('Repository ownership marker is missing or invalid: ' + str(marker_path))
+            marker = read(marker_path)
             if marker != {'plan_signature': plan['signature'], 'repository_key': key}:
                 raise ValueError('Repository marker does not match this plan; nothing was converted.')
             selected.append((source, [n for n in plan['nodes'] if n['repository_key'] == key], repo['target_url']))
         if not selected:
-            raise ValueError('The failed plan has no selected managed repositories.')
+            raise ValueError('No existing planned repositories were found in ' + str(parent)
+                + '. Check the configured storage and job before converting; no repository was created.')
         maintenance = inside(runs, 'svn-compat19-backups')
         if maintenance.resolve().is_relative_to(manager.storage.resolve()):
             raise ValueError('Backup storage must not be published by svnserve.')
         maintenance.mkdir(mode=0o700, exist_ok=True)
         os.chmod(maintenance, 0o700)
-        return [convert_one(root, source, nodes, maintenance) | {'url': url} for source, nodes, url in selected]
+        return [convert_one(root, source, nodes, maintenance) | {'url': url} for source, nodes, url in selected] + pending
 
 
 def main():

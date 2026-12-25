@@ -80,7 +80,11 @@ Script thực hiện:
 3. Giữ `conf/`, `hooks/`; kiểm tra format 7, UUID, revision, cây thư mục, checksum file theo kế hoạch và `svnadmin verify`.
 4. Đặt repo tương thích về đúng đường dẫn cũ. Repo gốc, dump và nhật ký chuyển được giữ riêng, ngoài vùng SVN đang công bố.
 
-Kết quả thành công có `"ok": true`, mỗi repo có `"status": "CONVERTED_TO_FORMAT_7"` hoặc `"ALREADY_FORMAT_7"`, cùng `"database_changed": false`. Trường `url` trả đúng URL từ kế hoạch để copy vào lệnh kiểm tra ở bước 5.
+Kết quả thành công có `"ok": true`, mỗi repo đã tồn tại có `"status": "CONVERTED_TO_FORMAT_7"` hoặc `"ALREADY_FORMAT_7"`, cùng `"database_changed": false`. Trường `url` trả đúng URL từ kế hoạch để copy vào lệnh kiểm tra ở bước 5.
+
+Nếu kế hoạch có nhiều repo, Build có thể đã dừng tại endpoint của repo đầu tiên nên các repo phía sau chưa được tạo. Script báo `NOT_CREATED_YET` / `CREATE_ON_RETRY` khi cả thư mục và marker của repo đó đều chưa tồn tại; đây là trạng thái chờ, không phải lỗi. Script chỉ chuyển repo đã có, còn tool sẽ tạo các repo còn lại theo format 7 khi bấm Thử lại. Không chạy `svn info` cho các repo `NOT_CREATED_YET` trước khi Build tiếp tục.
+
+Nếu có marker nhưng thiếu thư mục repo, hoặc không tìm thấy bất kỳ repo nào của kế hoạch, script vẫn dừng và in đường dẫn cần kiểm tra để phân biệt cấu hình storage sai hoặc lần chuyển bị gián đoạn. Không tự tạo repo rỗng để che trường hợp này.
 
 Backup nằm dưới `contrack-env/runs/masked-dumps/svn-compat19-backups/`. Mỗi lần chuyển có `conversion.json`, repository gốc, file dump và log riêng. Giữ backup cho đến khi client đã kiểm tra thành công; không gửi dump/raw log lên chat. Script yêu cầu vùng repo và backup cùng filesystem để thay thư mục bằng rename. Nếu bị ngắt cứng lúc `SWAPPING`, quản trị viên đối chiếu journal và khôi phục repo gốc về `source` nếu đường dẫn source đang trống trước khi thử lại tool. Lỗi rename thông thường được script thử khôi phục tự động.
 
