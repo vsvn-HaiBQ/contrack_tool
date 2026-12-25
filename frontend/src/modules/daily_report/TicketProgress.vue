@@ -3,7 +3,8 @@ import type { Stage } from "./api";
 import { translate } from "./i18n";
 const props = withDefaults(defineProps<{ ticket: { stages: Stage[] } & Partial<Stage>; language: "vi" | "jp"; showTotal?: boolean }>(), { showTotal: true });
 const val = (value: unknown) => value === null || value === undefined || value === "" ? "—" : String(value);
-const pct = (value: number | null | undefined) => value === null || value === undefined ? "—" : value === 0 ? translate(props.language, "Chưa tiến hành") : `${value}%`;
+const pct = (value: number | null | undefined) => value === null || value === undefined ? "—" : value === 0 ? translate(props.language, "Chưa tiến hành") : `${Math.round(value)}%`;
+const delta = (value: number | null | undefined) => value == null ? translate(props.language, "Chưa có số để so sánh") : `${Math.round(value) > 0 ? "+" : ""}${Math.round(value)} ${props.language === "vi" ? "điểm %" : "ポイント"}`;
 const date = (value: string | null | undefined) => value ? value.slice(0, 10) : "—";
 </script>
 
@@ -14,10 +15,10 @@ const date = (value: string | null | undefined) => value ? value.slice(0, 10) : 
       <tbody>
         <tr v-for="stage in ticket.stages" :key="stage.key">
           <td><strong>{{ translate(language, stage.name) }}</strong><small v-if="stage.remain_kind === 'budget'" class="budget">{{ language === 'vi' ? 'Remain: ngân sách còn lại' : 'Remain：残予算工数' }}</small></td><td>{{ pct(stage.previous_percent) }} → {{ pct(stage.percent) }}</td>
-          <td :class="{ positive: stage.delta != null && stage.delta > 0 }">{{ stage.delta == null ? (language === 'vi' ? 'Chưa có số để so sánh' : '比較データなし') : `${stage.delta > 0 ? '+' : ''}${stage.delta} ${language === 'vi' ? 'điểm %' : 'ポイント'}` }}</td>
+          <td :class="{ positive: stage.delta != null && stage.delta > 0 }">{{ delta(stage.delta) }}</td>
           <td>{{ val(stage.est) }} / {{ val(stage.spent) }} / {{ val(stage.remain) }}</td><td>{{ date(stage.expected_date) }}</td><td>{{ date(stage.actual_date) }}</td><td>{{ date(stage.expected_push_date) }}</td><td>{{ date(stage.push_date) }}</td>
         </tr>
-        <tr v-if="showTotal"><td>{{ language === 'vi' ? 'Ticket' : 'チケット' }}</td><td>{{ pct(ticket.previous_percent) }} → {{ pct(ticket.percent) }}</td><td>{{ ticket.delta == null ? (language === 'vi' ? 'Chưa có số để so sánh' : '比較データなし') : `${ticket.delta > 0 ? '+' : ''}${ticket.delta} ${language === 'vi' ? 'điểm %' : 'ポイント'}` }}</td><td>{{ val(ticket.est) }} / {{ val(ticket.spent) }} / {{ val(ticket.remain) }}</td><td>{{ date(ticket.expected_date) }}</td><td>{{ date(ticket.actual_date) }}</td><td>{{ date(ticket.expected_push_date) }}</td><td>{{ date(ticket.push_date) }}</td></tr>
+        <tr v-if="showTotal"><td>{{ language === 'vi' ? 'Ticket' : 'チケット' }}</td><td>{{ pct(ticket.previous_percent) }} → {{ pct(ticket.percent) }}</td><td>{{ delta(ticket.delta) }}</td><td>{{ val(ticket.est) }} / {{ val(ticket.spent) }} / {{ val(ticket.remain) }}</td><td>{{ date(ticket.expected_date) }}</td><td>{{ date(ticket.actual_date) }}</td><td>{{ date(ticket.expected_push_date) }}</td><td>{{ date(ticket.push_date) }}</td></tr>
       </tbody>
     </table>
   </div>

@@ -44,8 +44,8 @@ const progressColumns = computed(() => {
 const colspan = computed(() => 9 + progressColumns.value.length);
 const progressCount = (ticket: Ticket, name: string) => name === "__total" ? 1 : ticket.stages.filter(stage => stage.name === name).length;
 const progress = (ticket: Ticket, name: string) => name === "__total" ? ticket : progressCount(ticket, name) === 1 ? ticket.stages.find(stage => stage.name === name) : undefined;
-const percent = (value: number | null | undefined) => value == null ? "—" : value === 0 ? tr("Chưa tiến hành") : `${new Intl.NumberFormat(props.language === "jp" ? "ja-JP" : "vi-VN", { maximumFractionDigits: 2 }).format(value)}%`;
-const delta = (value: number | null | undefined) => value == null ? tr("Chưa có số để so sánh") : `${value > 0 ? "+" : ""}${value} ${props.language === "vi" ? "điểm %" : "ポイント"}`;
+const percent = (value: number | null | undefined) => value == null ? "—" : value === 0 ? tr("Chưa tiến hành") : `${new Intl.NumberFormat(props.language === "jp" ? "ja-JP" : "vi-VN", { maximumFractionDigits: 0 }).format(value)}%`;
+const delta = (value: number | null | undefined) => value == null ? tr("Chưa có số để so sánh") : `${Math.round(value) > 0 ? "+" : ""}${Math.round(value)} ${props.language === "vi" ? "điểm %" : "ポイント"}`;
 const summary = (ticket: Ticket) => editorial(ticket)?.[props.language === "vi" ? "summary_vi" : "summary_jp"] || "";
 const comparisons = (ticket: Ticket) => progressColumns.value
   .map(name => ({ name, value: progress(ticket, name) }))
