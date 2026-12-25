@@ -19,6 +19,8 @@ test("Daily Report has VI/JP labels for preparation, review and presentation con
   assert.equal(translate("jp", "Nhập workbook"), "Excelを読み込む");
   assert.equal(translate("jp", "Ngày báo cáo"), "報告日");
   assert.equal(translate("jp", "PM duyệt nội dung cho khách"), "お客様向け内容をPMが承認");
+  assert.equal(translate("jp", "Duyệt toàn bộ"), "すべて承認");
+  assert.equal(translate("jp", "Đã duyệt và lưu toàn bộ ticket của ngày báo cáo."), "報告日のすべてのチケットを承認・保存しました。");
   assert.equal(translate("jp", "Trình bày ↗"), "プレゼンテーション ↗");
   assert.equal(translate("jp", "Báo cáo đã chốt"), "確定済み報告");
   assert.equal(translate("jp", "Người lập"), "作成者");

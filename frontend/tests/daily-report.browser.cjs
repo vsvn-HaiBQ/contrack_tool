@@ -113,7 +113,24 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await pending.locator(".editor-grid > div").first().getByLabel("Tình hình", { exact: true }).fill("Chờ VSJP quyết định phần bổ sung 40h");
     await pending.locator(".editor-grid > div").nth(1).getByLabel("状況", { exact: true }).fill("VSJPの追加40時間の判断待ち");
     await pending.getByLabel("Ghi chú riêng của PM").fill("PM PRIVATE browser test");
-    await pending.getByLabel("PM duyệt nội dung cho khách").check();
+    // Bulk approval covers the full report, even with only one search result visible.
+    await page.getByLabel("Tìm ticket", { exact: true }).fill("8568");
+    await expect(page.locator('tbody.ticket-record')).toHaveCount(1);
+    const approvedResponse = response("2026-12-23/draft", "PUT");
+    await page.getByRole("button", { name: "Duyệt toàn bộ", exact: true }).click();
+    const approvedReport = await (await approvedResponse).json();
+    assert.ok(approvedReport.draft.tickets.length > 1);
+    assert.ok(approvedReport.draft.tickets.every(ticket => approvedReport.draft.editorials[ticket.key].approved));
+    await expect(page.getByRole("button", { name: "Duyệt toàn bộ", exact: true })).toBeDisabled();
+    await expect(pending.getByLabel("PM duyệt nội dung cho khách")).toBeChecked();
+    await pending.locator(".editor-grid > div").first().getByLabel("Tình hình", { exact: true }).fill("Chờ VSJP quyết định phần bổ sung 40h (đã rà soát)");
+    await expect(pending.getByLabel("PM duyệt nội dung cho khách")).not.toBeChecked();
+    await pending.locator(".editor-grid > div").first().getByLabel("Tình hình", { exact: true }).fill("Chờ VSJP quyết định phần bổ sung 40h");
+    const reapproved = response("2026-12-23/draft", "PUT");
+    await page.getByRole("button", { name: "Duyệt toàn bộ", exact: true }).click();
+    await reapproved;
+    await page.getByLabel("Tìm ticket", { exact: true }).fill("");
+    console.log("PASS bulk approval persists all tickets despite search; editing content requires approval again");
     await pending.getByRole("button", { name: "+ Việc cần theo dõi" }).click();
     await page.getByLabel("Câu hỏi / quyết định cần chốt").fill("VSJP xác nhận phần bổ sung 40h?");
     const followSaved = response("2026-12-23/followups");
@@ -132,7 +149,10 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
       assert.equal(await color(present.locator(`.group-title[data-report-tone="${tone}"]`)), expected);
     }
     const presentedPending = present.locator('details.ticket').filter({ hasText: 'JP:8568' });
+    await expect(presentedPending).not.toHaveAttribute('open');
     await openTicket(presentedPending.getByRole('link', { name: 'Mở ticket trên Redmine JP:8568', exact: true }), jpTicket(8568));
+    await expect(presentedPending).not.toHaveAttribute('open');
+    await presentedPending.locator(':scope > summary').click();
     await expect(presentedPending).toHaveAttribute('open');
     console.log('PASS consistent group/status colors; JP/VN ticket links open correct Redmine tabs without changing report expansion');
     assert.deepEqual(await present.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "new", "done"]);
@@ -161,6 +181,12 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await setDay("2026-12-24");
     await upload("2026-12-24", "after");
     const nextPending = page.locator("tbody.ticket-record").filter({ hasText: "#8568" });
+    await expect(nextPending.locator('.ticket-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(nextPending.locator('.ticket-body')).toHaveCount(0);
+    await expect(nextPending.locator('.report-comparison')).toContainText('2026-12-23 → 2026-12-24');
+    await expect(nextPending.locator('.report-comparison')).toContainText('Dev: 68% → 76%');
+    await expect(nextPending.locator('.review-label')).toHaveText('Chưa duyệt');
+    await nextPending.locator('.ticket-toggle').click();
     const nextPendingBody = nextPending.locator(".ticket-body");
     await expectVisible(nextPendingBody.getByText("68% → 76%", { exact: true }));
     await expectVisible(nextPendingBody.getByText("+8 điểm %", { exact: true }));
@@ -215,6 +241,8 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Trình bày ↗" }).click();
     await expectVisible(page.getByTestId("daily-presentation"));
     const frozen = page.getByTestId("daily-presentation").locator("details.ticket").filter({ hasText: "JP:8568" });
+    await expect(frozen).not.toHaveAttribute('open');
+    await frozen.locator(':scope > summary').click();
     await expectVisible(frozen.getByText("— → 68%", { exact: true }));
     assert.ok(!(await frozen.innerText()).includes("95%"));
     console.log("PASS post-finalization import keeps original 68% in customer presentation");
@@ -233,6 +261,7 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Trình bày ↗" }).click();
     await expect(page.getByTestId("daily-presentation").locator(".present-group")).toHaveCount(4);
     await expect(page.getByTestId("daily-presentation").locator('.present-group[data-report-group="active"] details.ticket')).toHaveCount(2);
+    await frozen.locator(':scope > summary').click();
     await expectVisible(page.getByTestId("daily-presentation").getByText("— → 68%", { exact: true }));
     await page.getByRole("button", { name: "Về chuẩn bị", exact: true }).click();
     legacyMode = "six";
@@ -240,6 +269,7 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await expect(page.getByTestId("daily-presentation").locator(".present-group")).toHaveCount(6);
     await expect(page.getByTestId("daily-presentation").locator(".group-title").first()).toContainText("Cần báo cáo chi tiết");
     await expect(page.getByTestId("daily-presentation").locator('.present-group[data-report-group="new"] > details')).not.toHaveAttribute("open");
+    await frozen.locator(':scope > summary').click();
     await expectVisible(page.getByTestId("daily-presentation").getByText("— → 68%", { exact: true }));
     console.log("PASS legacy four-group and six-group published snapshots keep their saved groups");
     await page.getByRole("button", { name: "Về chuẩn bị", exact: true }).click();
@@ -265,6 +295,9 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await expect(member).toHaveURL(/\/daily-report\/published$/);
     await expect(readonly.getByLabel("Báo cáo đã chốt", { exact: true }).locator("option")).toHaveCount(1);
     await expect(readonly.locator(".report-meta")).toContainText("daily-pm");
+    const readerPending = readonly.locator('details.ticket').filter({ hasText: 'JP:8568' });
+    await expect(readerPending).not.toHaveAttribute('open');
+    await readerPending.locator(':scope > summary').click();
     await expectVisible(readonly.getByText("Chờ VSJP quyết định phần bổ sung 40h", { exact: true }));
     await expectVisible(readonly.getByText("— → 68%", { exact: true }));
     const readerLink = readonly.getByRole('link', { name: 'Mở ticket trên Redmine JP:8568', exact: true });
@@ -278,6 +311,8 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await member.screenshot({ path: path.join(artifacts, "readonly-jp.png"), fullPage: true });
     await member.goto(`${base}/daily-report`);
     await expect(member).toHaveURL(/\/daily-report\/published$/);
+    await expect(readerPending).not.toHaveAttribute('open');
+    await readerPending.locator(':scope > summary').click();
     await expectVisible(readonly.getByText("VSJPの追加40時間の判断待ち", { exact: true }));
     assert.deepEqual(forbiddenReaderRequests, []);
     await memberContext.close();

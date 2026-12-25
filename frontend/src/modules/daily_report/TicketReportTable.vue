@@ -10,6 +10,8 @@ const props = defineProps<{
   tickets: Ticket[];
   editorials: Record<string, Editorial>;
   language: ReportLanguage;
+  baselineDate?: string | null;
+  reportDate?: string;
   searching?: boolean;
 }>();
 const emit = defineEmits<{ (event: "toggle-priority", ticket: Ticket): void }>();
@@ -18,7 +20,7 @@ const collapsed = ref<Partial<Record<ReportGroup, boolean>>>({ done: true });
 watch(() => props.searching, searching => { if (searching) collapsed.value = {}; });
 const tr = (message: string) => translate(props.language, message);
 const editorial = (ticket: Ticket) => props.editorials[ticket.key];
-const isExpanded = (ticket: Ticket) => expanded.value[ticket.key] ?? Boolean(editorial(ticket)?.pinned);
+const isExpanded = (ticket: Ticket) => expanded.value[ticket.key] ?? false;
 const toggle = (ticket: Ticket) => { expanded.value[ticket.key] = !isExpanded(ticket); };
 const group = (ticket: Ticket) => ticketGroup(ticket, editorial(ticket));
 const counts = computed(() => Object.fromEntries(reportGroups.map(name => [name, props.tickets.filter(ticket => group(ticket) === name).length])));
@@ -45,6 +47,9 @@ const progress = (ticket: Ticket, name: string) => name === "__total" ? ticket :
 const percent = (value: number | null | undefined) => value == null ? "—" : value === 0 ? tr("Chưa tiến hành") : `${new Intl.NumberFormat(props.language === "jp" ? "ja-JP" : "vi-VN", { maximumFractionDigits: 2 }).format(value)}%`;
 const delta = (value: number | null | undefined) => value == null ? tr("Chưa có số để so sánh") : `${value > 0 ? "+" : ""}${value} ${props.language === "vi" ? "điểm %" : "ポイント"}`;
 const summary = (ticket: Ticket) => editorial(ticket)?.[props.language === "vi" ? "summary_vi" : "summary_jp"] || "";
+const comparisons = (ticket: Ticket) => progressColumns.value
+  .map(name => ({ name, value: progress(ticket, name) }))
+  .filter(item => item.value?.previous_percent != null);
 </script>
 
 <template>
@@ -102,6 +107,10 @@ const summary = (ticket: Ticket) => editorial(ticket)?.[props.language === "vi" 
             </template>
           </td>
           <td class="summary-cell">
+            <div v-if="baselineDate && comparisons(ticket).length" class="report-comparison">
+              <span class="comparison-dates">{{ tr('Trước → Hiện tại') }}<br />{{ baselineDate }} → {{ reportDate }}</span>
+              <span v-for="item in comparisons(ticket)" :key="item.name" class="comparison-phase">{{ item.name === '__total' ? tr('Tiến độ chung') : tr(item.name) }}: {{ percent(item.value?.previous_percent) }} → <strong>{{ percent(item.value?.percent) }}</strong></span>
+            </div>
             <span v-if="summary(ticket)" class="summary-preview">{{ summary(ticket) }}</span>
             <span v-else class="cell-note">{{ tr('Chưa có tóm tắt') }}</span>
             <span class="review-label dr-tone" :data-report-tone="editorial(ticket)?.approved ? 'done' : 'pending'" :class="{ approved: editorial(ticket)?.approved }">{{ tr(editorial(ticket)?.approved ? 'Đã duyệt' : 'Chưa duyệt') }}</span>
@@ -134,6 +143,7 @@ thead th{position:sticky;top:0;z-index:2;background:#f4f7fb;font-size:11px;font-
 .status-label{display:inline-block;border:1px solid var(--dr-border);border-radius:5px;background:var(--dr-bg);color:var(--dr-ink);padding:3px 7px;font-size:11px;font-weight:650;white-space:normal}
 .progress-column{text-align:center}.progress-values{display:block;font-variant-numeric:tabular-nums;white-space:normal;font-size:11px;line-height:1.7;color:#63748f}.progress-values strong{display:inline-block;white-space:nowrap;color:#2d425e;font-weight:650}.progress-delta{display:block;font-size:10px;line-height:1.5;color:#8b97a9;margin-top:4px}.progress-delta.positive{color:#21825f;font-weight:600}
 .summary-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.6}.review-label{display:inline-block;margin-top:7px;padding:1px 5px;border:1px solid var(--dr-border);border-radius:4px;background:var(--dr-bg);font-size:10px;color:var(--dr-ink)}
+.report-comparison{margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #e3e9f1;font-size:11px;line-height:1.65;font-variant-numeric:tabular-nums}.comparison-dates{display:block;color:#718198;font-size:10px;margin-bottom:4px}.comparison-phase{display:block;color:#475569}.comparison-phase strong{color:#1d4ed8;white-space:nowrap}
 .ticket-toggle{display:flex;align-items:center;justify-content:center;gap:5px;border:1px solid #dae3ef;border-radius:6px;background:white;color:#43618d;padding:6px 7px;font-size:10px;white-space:nowrap;cursor:pointer;width:100%}.ticket-toggle:hover{background:#eff4fc}
 .ticket-editor>td{padding:0;border-bottom:1px solid #d5dfed;background:#f8faff}.no-matches{text-align:center;padding:32px;color:#7a879a}
 </style>

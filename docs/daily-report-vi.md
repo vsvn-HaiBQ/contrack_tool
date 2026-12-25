@@ -120,6 +120,12 @@ Mã VSJP/VSVN là liên kết mở ticket trong tab mới trên đúng Redmine J
 
 Hai tab sửa đồng thời được kiểm tra revision; API trả 409 khi dữ liệu đã thay đổi để tránh ghi đè. Khi điều hướng ngày hoặc chạy lấy/chốt/phân tích, màn hình lưu chỉnh sửa đang có trước. Nếu PM vừa chốt thêm một ngày cũ làm đổi mốc so sánh, thao tác chốt ngày sau tính lại diff từ dữ liệu đã lưu, đặt lại duyệt và yêu cầu tải lại để PM kiểm tra.
 
+Chi tiết từng ticket mặc định thu gọn, bao gồm ticket Ưu tiên confirm, trong bảng chuẩn bị, Trình bày và báo cáo chỉ xem. Bấm sao giữ trạng thái thu/mở đang chọn; mở báo cáo ngày khác trở về mặc định thu gọn.
+
+Nút **Duyệt toàn bộ / すべて承認** cạnh ô tìm kiếm duyệt và lưu toàn bộ ticket của ngày đang chuẩn bị, kể cả ticket đang bị lọc hoặc nằm trong nhóm thu gọn. Quyền dùng theo quyền chỉnh sửa Daily Report (admin, PM, PA và role được cấp quyền). Có thể duyệt riêng từng ticket như trước; sửa nội dung hoặc nhập lại nguồn cần duyệt lại. Duyệt toàn bộ vẫn yêu cầu ticket ghim có tóm tắt trước khi chốt.
+
+Với ticket khớp bản đã chốt trước đó, cột **Nội dung báo cáo** hiển thị thêm **% trước → hiện tại** theo công đoạn và ngày so sánh, ngay khi chi tiết đang thu gọn. Ví dụ báo cáo ngày 24 dùng số đã chốt ngày 23: **Dev: 68% → 76%**. Nếu ngày trước không chốt, dùng ngày đã chốt gần nhất trước ngày báo cáo; chỉ đánh dấu duyệt trong nháp chưa tạo mốc. Không suy diễn % thiếu hoặc cộng/trung bình công đoạn trùng tên.
+
 ## Codex CLI phía server
 
 Chạy theo `BackgroundTasks` như các tác vụ hiện có của repo, lưu trạng thái/input/output trong PostgreSQL. Không cần PM chạy CLI hay Node trên máy cá nhân. Tác vụ nhận snapshot nháp, diff và việc theo dõi còn mở; kết quả được validate JSON schema và mã ticket, gắn revision, hiển thị stale khi đầu vào thay đổi.

@@ -18,11 +18,11 @@ const groupTone = (group: string) => legacyTones[group] || group;
 </script>
 
 <template>
-  <div class="report-groups">
+  <div :key="report.report_date" class="report-groups">
     <section v-for="group in groupOrder" :key="group" class="present-group" :data-report-group="group">
       <details :open="(currentGrouping ? ['confirm', 'active', 'pending', 'new'] : ['detail', 'updated', 'pending']).includes(group)">
         <summary class="group-title dr-tone" :data-report-tone="groupTone(group)">{{ groupLabel(group) }} <span class="count">{{ report.groups[group].length }}</span></summary>
-        <details v-for="ticket in report.groups[group]" :key="ticket.key" class="ticket" :open="['confirm', 'detail'].includes(group)" :data-ticket-key="ticket.key">
+        <details v-for="ticket in report.groups[group]" :key="ticket.key" class="ticket" :data-ticket-key="ticket.key">
           <summary class="ticket-heading"><TicketLinks :aliases="ticket.aliases" :language="language" /><strong>{{ ticket.title }}</strong><span class="badge dr-tone" :data-report-tone="ticket.status ? statusKind(ticket.status) : 'neutral'">{{ ticket.status || '—' }}</span><span class="muted">{{ ticket.assignee }}</span></summary>
           <div class="ticket-body"><TicketProgress :ticket="ticket" :language="language" />
             <div v-if="ticket.editorial" class="narrative"><div v-for="(labels, field) in { summary: ['Tình hình', '状況'], impact: ['Ảnh hưởng', '影響'], next: ['Bước tiếp theo', '次のアクション'], question: ['Cần khách xác nhận', 'お客様への確認事項'] }" :key="field"><h3>{{ labels[language === 'vi' ? 0 : 1] }}</h3><p>{{ ticket.editorial[`${field}_${language}` as keyof Editorial] || (language === 'vi' ? 'Chưa có nội dung được duyệt' : '承認済みの翻訳なし') }}</p></div></div>

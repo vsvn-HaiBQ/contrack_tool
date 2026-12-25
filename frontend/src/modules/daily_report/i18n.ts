@@ -47,6 +47,8 @@ export const japanese: Record<string, string> = {
   "Nháp": "下書き",
   "Lấy tiến độ từ Box": "Boxから進捗を取得",
   "Lưu nháp": "下書きを保存",
+  "Duyệt toàn bộ": "すべて承認",
+  "Đã duyệt và lưu toàn bộ ticket của ngày báo cáo.": "報告日のすべてのチケットを承認・保存しました。",
   "Chốt báo cáo": "報告を確定",
   "Bản nháp r": "下書き r",
   "Nháp r": "下書き r",
