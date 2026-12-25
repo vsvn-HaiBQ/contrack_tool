@@ -15,6 +15,8 @@ const groupOrder = computed(() => currentGrouping.value ? reportGroups.filter(gr
 const groupLabel = (group: string) => currentGrouping.value ? translate(props.language, reportGroupLabels[group as keyof typeof reportGroupLabels]) : legacyLabels[group][props.language === "vi" ? 0 : 1];
 const legacyTones: Record<string, string> = { detail: "confirm", updated: "active", unchanged: "new" };
 const groupTone = (group: string) => legacyTones[group] || group;
+const narrativeFields = ["summary_vi", "summary_jp", "impact_vi", "impact_jp", "next_vi", "next_jp", "question_vi", "question_jp"] as const;
+const hasNarrative = (editorial?: Partial<Editorial>) => narrativeFields.some(field => editorial?.[field]?.trim());
 </script>
 
 <template>
@@ -25,7 +27,7 @@ const groupTone = (group: string) => legacyTones[group] || group;
         <details v-for="ticket in report.groups[group]" :key="ticket.key" class="ticket" :data-ticket-key="ticket.key">
           <summary class="ticket-heading"><TicketLinks :aliases="ticket.aliases" :language="language" /><strong>{{ ticket.title }}</strong><span class="badge dr-tone" :data-report-tone="ticket.status ? statusKind(ticket.status) : 'neutral'">{{ ticket.status || '—' }}</span><span class="muted">{{ ticket.assignee }}</span></summary>
           <div class="ticket-body"><TicketProgress :ticket="ticket" :language="language" />
-            <div v-if="ticket.editorial" class="narrative"><div v-for="(labels, field) in { summary: ['Tình hình', '状況'], impact: ['Ảnh hưởng', '影響'], next: ['Bước tiếp theo', '次のアクション'], question: ['Cần khách xác nhận', 'お客様への確認事項'] }" :key="field"><h3>{{ labels[language === 'vi' ? 0 : 1] }}</h3><p>{{ ticket.editorial[`${field}_${language}` as keyof Editorial] || (language === 'vi' ? 'Chưa có nội dung được duyệt' : '承認済みの翻訳なし') }}</p></div></div>
+            <div v-if="ticket.editorial && hasNarrative(ticket.editorial)" class="narrative"><div v-for="(labels, field) in { summary: ['Tình hình', '状況'], impact: ['Ảnh hưởng', '影響'], next: ['Bước tiếp theo', '次のアクション'], question: ['Cần khách xác nhận', 'お客様への確認事項'] }" :key="field"><h3>{{ labels[language === 'vi' ? 0 : 1] }}</h3><p>{{ ticket.editorial[`${field}_${language}` as keyof Editorial] || (language === 'vi' ? 'Chưa có nội dung được duyệt' : '承認済みの翻訳なし') }}</p></div></div>
           </div>
         </details>
       </details>

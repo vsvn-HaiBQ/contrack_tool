@@ -228,7 +228,6 @@ export const japanese: Record<string, string> = {
   "Ngày này đã chốt; bản đã chốt được giữ nguyên": "この日の報告は確定済みです。確定版は変更されません",
   "Lấy dữ liệu trước khi chốt": "確定前にデータを読み込んでください",
   "Mốc so sánh vừa thay đổi. Đã tính lại chênh lệch từ dữ liệu đã lưu; tải lại để PM kiểm tra và duyệt trước khi chốt": "比較対象が変更されました。保存済みデータから差分を再計算しました。再読み込み後、PMが確認・承認してから確定してください",
-  "Ticket ghim cần tóm tắt được PM duyệt trước khi chốt": "先頭に固定するチケットには、確定前にPMが承認した要約が必要です",
   "Lấy dữ liệu trước khi phân tích": "分析前にデータを読み込んでください",
   "Server chưa cấu hình CONTRACK_DAILY_CODEX_COMMAND và CONTRACK_DAILY_CODEX_MODEL": "サーバーでCONTRACK_DAILY_CODEX_COMMANDとCONTRACK_DAILY_CODEX_MODELを設定してください",
   "Đang có tác vụ phân tích; đợi kết quả hoặc tải lại khi tác vụ quá hạn": "分析処理が進行中です。完了を待つか、タイムアウト後に再読み込みしてください",
@@ -265,6 +264,7 @@ export function translate(language: ReportLanguage, message: string): string {
   if (Object.prototype.hasOwnProperty.call(japanese, message)) return japanese[message];
   if (message.startsWith("Value error, ")) return translate(language, message.slice(13));
   const patterns: [RegExp, (match: RegExpMatchArray) => string][] = [
+    [/^Ticket ưu tiên chưa được PM duyệt \(bấm Duyệt toàn bộ\): (.+)$/, m => `優先チケットがPM未承認です。「すべて承認」を押してください：${m[1]}`],
     [/^Không tìm thấy sheet: (.+)$/, m => `シートが見つかりません：${m[1]}`],
     [/^Nhiều sheet cùng tên sau khi chuẩn hóa: (.+)$/, m => `正規化後に同名のシートが複数あります：${m[1]}`],
     [/^Mã ticket không hợp lệ: (.+)$/, m => `チケット番号が不正です：${m[1]}`],

@@ -168,10 +168,13 @@ def publish(db, user_id, day, revision):
         row.draft, row.revision = draft, row.revision + 1
         db.commit()
         raise HTTPException(409, "Mốc so sánh vừa thay đổi. Đã tính lại chênh lệch từ dữ liệu đã lưu; tải lại để PM kiểm tra và duyệt trước khi chốt")
+    unapproved = []
     for ticket in row.draft["tickets"]:
         edit = row.draft.get("editorials", {}).get(ticket["key"], {})
-        if edit.get("pinned") and not (edit.get("approved") and (edit.get("summary_vi", "").strip() or edit.get("summary_jp", "").strip())):
-            raise HTTPException(400, "Ticket ghim cần tóm tắt được PM duyệt trước khi chốt")
+        if edit.get("pinned") and not edit.get("approved"):
+            unapproved.append(" / ".join(ticket.get("aliases") or [ticket["key"]]))
+    if unapproved:
+        raise HTTPException(400, "Ticket ưu tiên chưa được PM duyệt (bấm Duyệt toàn bộ): " + ", ".join(unapproved))
     row.published = {"revision": row.revision, "snapshot": deepcopy(row.draft),
                      "presentation": presentation(row.draft)}
     row.published_at = now()

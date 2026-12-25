@@ -37,6 +37,7 @@ test("Daily Report has VI/JP labels for preparation, review and presentation con
 
 test("Japanese validation messages keep the actual sheet, field and warning count", () => {
   const { translate } = load();
+  assert.equal(translate("jp", "Ticket ưu tiên chưa được PM duyệt (bấm Duyệt toàn bộ): JP:8568 / VN:12001"), "優先チケットがPM未承認です。「すべて承認」を押してください：JP:8568 / VN:12001");
   assert.equal(translate("jp", "Không tìm thấy sheet: Estimate"), "シートが見つかりません：Estimate");
   assert.equal(translate("jp", "Còn 3 cảnh báo cần PM ghi kết quả xác minh"), "PMの確認結果が必要な警告が3件あります");
   assert.match(translate("jp", "Không đọc được percent; cần kiểm tra giá trị và định dạng ô"), /^進捗率/);

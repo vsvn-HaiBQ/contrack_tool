@@ -135,11 +135,21 @@ const assert = require("node:assert/strict");
     assert.deepEqual(await reportTable.locator(".ticket-summary > .row-number").allTextContents(), Array.from({ length: 19 }, (_, i) => String(i + 1)));
     await pending.locator(".editor-grid > div").first().getByLabel("Tình hình", { exact: true }).fill("Chờ quyết định phần bổ sung 40h");
     await pending.locator(".editor-grid > div").nth(1).getByLabel("状況", { exact: true }).fill("追加40時間の実施判断待ち");
+    // Also approve a priority ticket without entering any narrative.
+    await openRow.locator(".ticket-star").click();
+    await expect(openRow).toHaveAttribute("data-report-group", "confirm");
+    await expect(openRow.locator(".ticket-body")).toHaveCount(0);
+    const blockedPublish = page.waitForResponse(r => /\/daily-reports\/[^/]+\/publish$/.test(r.url()) && r.request().method() === "POST");
+    await page.getByRole("button", { name: "報告を確定", exact: true }).click();
+    assert.equal((await blockedPublish).status(), 400);
+    await expect(page.getByRole("alert").filter({ hasText: "優先チケットがPM未承認です" })).toContainText(openTickets[0].aliases[0]);
     const bulkSaved = page.waitForResponse(r => /\/daily-reports\/[^/]+\/draft$/.test(r.url()) && r.request().method() === "PUT");
     await page.getByRole("button", { name: "すべて承認", exact: true }).click();
     const bulkData = await (await bulkSaved).json();
     assert.equal(bulkData.draft.tickets.length, 19);
     assert.ok(bulkData.draft.tickets.every(ticket => bulkData.draft.editorials[ticket.key].approved));
+    assert.equal(bulkData.draft.editorials[openTickets[0].key].summary_vi, "");
+    assert.equal(bulkData.draft.editorials[openTickets[0].key].summary_jp, "");
     await expect(pending.getByLabel("お客様向け内容をPMが承認")).toBeChecked();
     await pending.locator(".ticket-toggle").click();
     await expect(pending.locator(".summary-preview")).toHaveText("追加40時間の実施判断待ち");
@@ -154,9 +164,15 @@ const assert = require("node:assert/strict");
     await expect(presentation).toBeVisible();
     assert.deepEqual(await presentation.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "new", "done"]);
     await expect(presentation.locator('.present-group[data-report-group="new"] .group-title')).toContainText("未着手");
-    for (const ticket of openTickets) {
+    for (const ticket of openTickets.slice(1)) {
       await expect(presentation.locator(`.present-group[data-report-group="new"] details.ticket[data-ticket-key="${ticket.key}"]`)).toHaveCount(1);
     }
+    const withoutSummary = presentation.locator(`.present-group[data-report-group="confirm"] details.ticket[data-ticket-key="${openTickets[0].key}"]`);
+    await expect(withoutSummary).not.toHaveAttribute('open');
+    await withoutSummary.locator(':scope > summary').click();
+    await expect(withoutSummary.locator('.progress-table')).toBeVisible();
+    await expect(withoutSummary.locator('.narrative')).toHaveCount(0);
+    console.log("PASS priority ticket without narrative finalizes after bulk approval; unapproved tickets remain blocked with translated codes");
     await expect(presentation.locator(".group-title").first()).toContainText("優先確認");
     await expect(presentation.locator(`details.ticket[data-ticket-key="${pendingData.key}"]`)).toHaveCount(1);
     const presentedPending = presentation.locator(`details.ticket[data-ticket-key="${pendingData.key}"]`);

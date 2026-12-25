@@ -217,7 +217,9 @@ class DailyReportWebTests(unittest.TestCase):
         result = self.save("2026-12-24", result)
         blocked = self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": result["revision"]})
         self.assertEqual(blocked.status_code, 400)
-        self.assertIn("Ticket ghim", blocked.json()["detail"])
+        self.assertIn("Ticket ưu tiên chưa được PM duyệt", blocked.json()["detail"])
+        self.assertIn("Duyệt toàn bộ", blocked.json()["detail"])
+        self.assertIn("JP:8568", blocked.json()["detail"])
         result["draft"]["editorials"][key]["approved"] = True
         self.save("2026-12-24", result)
         published = self.publish("2026-12-24")
@@ -226,6 +228,35 @@ class DailyReportWebTests(unittest.TestCase):
         self.assertEqual(finalized["draft"]["acknowledgements"], {})
         self.assertEqual(finalized["draft"]["issues"], result["draft"]["issues"])
         self.assertEqual(self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": self.read("2026-12-24")["revision"]}).status_code, 409)
+
+    def test_bulk_approved_priority_without_summary_can_finalize_and_become_baseline(self):
+        for day, percent in [("2026-12-23", .68), ("2026-12-24", .76)]:
+            report = self.upload(day, sample_bytes(percent))
+            report["draft"]["editorials"] = {
+                ticket["key"]: {"pinned": True, "approved": False, "summary_vi": " ", "summary_jp": "",
+                                "internal_note": "PRIVATE PM NOTE"}
+                for ticket in report["draft"]["tickets"]
+            }
+            report = self.save(day, report)
+            blocked = self.client.post(f"{self.root}/{day}/publish", json={"revision": report["revision"]})
+            self.assertEqual(blocked.status_code, 400)
+            self.assertIsNone(self.read(day)["published_at"])
+
+            for edit in report["draft"]["editorials"].values():
+                edit["approved"] = True
+            self.save(day, report)
+            published = self.publish(day)
+            self.assertEqual(len(published["groups"]["confirm"]), len(report["draft"]["tickets"]))
+            pending = next(ticket for ticket in published["groups"]["confirm"] if "JP:8568" in ticket["aliases"])
+            self.assertFalse(pending["editorial"]["summary_vi"].strip())
+            self.assertFalse(pending["editorial"]["summary_jp"].strip())
+            self.assertEqual(pending["stages"][0]["percent"], round(percent * 100))
+            self.assertNotIn("PRIVATE PM NOTE", json.dumps(published))
+            self.assertEqual(self.client.get(f"{self.root}/{day}/presentation").json(), published)
+            if day == "2026-12-24":
+                self.assertEqual(published["baseline_date"], "2026-12-23")
+                self.assertEqual(pending["stages"][0]["previous_percent"], 68)
+                self.assertEqual(pending["stages"][0]["delta"], 8)
 
     def test_codex_background_failure_success_and_revision_binding(self):
         initial = self.upload("2026-12-24")
