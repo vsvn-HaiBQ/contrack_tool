@@ -168,9 +168,6 @@ def publish(db, user_id, day, revision):
         row.draft, row.revision = draft, row.revision + 1
         db.commit()
         raise HTTPException(409, "Mốc so sánh vừa thay đổi. Đã tính lại chênh lệch từ dữ liệu đã lưu; tải lại để PM kiểm tra và duyệt trước khi chốt")
-    missing = [x for x in row.draft.get("issues", []) if not row.draft.get("acknowledgements", {}).get(x["id"], "").strip()]
-    if missing:
-        raise HTTPException(400, f"Còn {len(missing)} cảnh báo cần PM ghi kết quả xác minh")
     for ticket in row.draft["tickets"]:
         edit = row.draft.get("editorials", {}).get(ticket["key"], {})
         if edit.get("pinned") and not (edit.get("approved") and (edit.get("summary_vi", "").strip() or edit.get("summary_jp", "").strip())):

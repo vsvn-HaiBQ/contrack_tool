@@ -204,20 +204,24 @@ class DailyReportWebTests(unittest.TestCase):
         self.assertIsNone(stage["delta"])
         self.assertEqual(stage["comparison"], "Chưa có số để so sánh")
 
-    def test_warnings_require_recorded_resolution_and_pinned_content_requires_approval(self):
+    def test_source_warnings_do_not_block_finalize_but_pinned_content_requires_approval(self):
         result = self.upload("2026-12-24", workbook_with({"E2": "Done", "L2": 0}))
         self.assertIn("done_incomplete", [w["code"] for w in result["draft"]["issues"]])
         self.assertIn("remain_zero", [w["code"] for w in result["draft"]["issues"]])
-        blocked = self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": result["revision"]})
-        self.assertEqual(blocked.status_code, 400)
-        result["draft"]["acknowledgements"] = {w["id"]: "PM xác minh lại phạm vi" for w in result["draft"]["issues"]}
+        self.assertEqual(result["draft"]["acknowledgements"], {})
         key = result["draft"]["tickets"][0]["key"]
         result["draft"]["editorials"][key] = {"pinned": True, "summary_vi": "Nội dung chưa duyệt"}
         result = self.save("2026-12-24", result)
-        self.assertEqual(self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": result["revision"]}).status_code, 400)
+        blocked = self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": result["revision"]})
+        self.assertEqual(blocked.status_code, 400)
+        self.assertIn("Ticket ghim", blocked.json()["detail"])
         result["draft"]["editorials"][key]["approved"] = True
         self.save("2026-12-24", result)
-        self.publish("2026-12-24")
+        published = self.publish("2026-12-24")
+        self.assertNotIn('"issues"', json.dumps(published))
+        finalized = self.read("2026-12-24")
+        self.assertEqual(finalized["draft"]["acknowledgements"], {})
+        self.assertEqual(finalized["draft"]["issues"], result["draft"]["issues"])
         self.assertEqual(self.client.post(f"{self.root}/2026-12-24/publish", json={"revision": self.read("2026-12-24")["revision"]}).status_code, 409)
 
     def test_codex_background_failure_success_and_revision_binding(self):

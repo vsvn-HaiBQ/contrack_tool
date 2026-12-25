@@ -32,7 +32,7 @@ Giữ riêng dòng tổng ticket và chi tiết công việc, không cộng hai 
 
 File này có **19 ticket, 147 công việc con**. `%Test` đang trống; không tạo phần trăm Test, Checklist hay Run test từ số Est/Spent. Nguồn cũng không có ngày hoàn thành thực tế hoặc timestamp cập nhật đáng tin cậy theo member; ngày push không được dùng thay thế các trường đó.
 
-Một cảnh báo đọc dữ liệu thực tế: **`estimate!O122` chứa `AI` trong cột Remaining**. Giữ nguyên nội dung gốc trong đối chiếu ô, gắn cảnh báo với ticket và yêu cầu PM ghi kết quả xác minh trước khi chốt. Backend không tự chuyển giá trị này thành số hoặc dời sang cột khác.
+Một chẩn đoán đọc dữ liệu thực tế: **`estimate!O122` chứa `AI` trong cột Remaining**. Backend giữ nội dung gốc trong đối chiếu ô và chẩn đoán nội bộ; không tự chuyển giá trị này thành số hoặc dời sang cột khác. Màn hình đã bỏ phần **Kiểm tra nguồn & số liệu** và ô đếm **Cần xác minh**; các chẩn đoán này không yêu cầu PM xác nhận và không chặn chốt báo cáo.
 
 Để kiểm tra lại file tạm mà không đưa file vào repo:
 
@@ -44,7 +44,7 @@ $env:DAILY_REPORT_TEST_WORKBOOK='C:\duong-dan\aaaaaaaaa.xlsx'
 node frontend/tests/daily-report-estimate.browser.cjs
 ```
 
-Kiểm thử Daily Report gồm mẫu giả lập không chứa dữ liệu dự án và một ca opt-in đọc file người dùng. Ca opt-in được skip nếu chưa đặt biến môi trường. Browser kiểm tra upload file thật, công việc con, số liệu gốc, xác minh cảnh báo, bật/tắt sao ưu tiên, duyệt/chốt và trình bày VI/JP; kiểm tra byte file gốc giữ nguyên.
+Kiểm thử Daily Report gồm mẫu giả lập không chứa dữ liệu dự án và một ca opt-in đọc file người dùng. Ca opt-in được skip nếu chưa đặt biến môi trường. Browser kiểm tra upload file thật, công việc con, số liệu gốc, chốt khi có chẩn đoán nguồn mà không cần xác nhận, bật/tắt sao ưu tiên, duyệt/chốt và trình bày VI/JP; kiểm tra byte file gốc giữ nguyên.
 
 ## Triển khai
 
@@ -99,9 +99,9 @@ Các giả định cần đối chiếu workbook thật:
 
 ## Luồng PM
 
-1. Chọn ngày báo cáo và bấm **Lấy tiến độ từ Box** hoặc **Nhập workbook**. Mỗi lần nhập thành công tăng revision, giữ ghi chú PM, đặt lại duyệt nội dung và kết quả xác minh do nguồn đã thay đổi. Bản nháp mới không thay đổi bản đã chốt.
+1. Chọn ngày báo cáo và bấm **Lấy tiến độ từ Box** hoặc **Nhập workbook**. Mỗi lần nhập thành công tăng revision, giữ ghi chú PM và đặt lại duyệt nội dung do nguồn đã thay đổi. Bản nháp mới không thay đổi bản đã chốt.
 2. Mốc là bản đã chốt gần nhất **trước** ngày chọn. Backend tính chênh lệch từng công đoạn từ số gốc theo điểm phần trăm. Nếu thiếu một bên, hiển thị **Chưa có số để so sánh**. Không có thay đổi thì hiển thị **Chưa thấy thay đổi**. Timestamp cũ chỉ là mục cần PM xác nhận.
-3. Đối chiếu cảnh báo có lý do và giá trị gốc. Dev 100% + Testing là hợp lệ. Pending cần lý do. Done kiểm tra các công đoạn bắt buộc đang áp dụng. Remain 0 chỉ kiểm tra khi cấu hình nó mang nghĩa công sức còn lại để hoàn tất. PM ghi kết quả xác minh từng cảnh báo trước khi chốt.
+3. Chuẩn bị báo cáo trực tiếp trong bảng ticket. Phần **Kiểm tra nguồn & số liệu** đã được bỏ; không cần ghi kết quả xác minh chẩn đoán nguồn trước khi chốt. Backend vẫn giữ dữ liệu gốc và chẩn đoán nội bộ để đối chiếu/phân tích, không sửa số liệu hoặc tự coi ticket mất khỏi nguồn là Done. Lỗi nhập file khiến không đọc được workbook vẫn hiển thị thông báo và giữ bản đã lưu trước đó.
 4. Mục **Tiến độ & nội dung báo cáo** hiển thị bảng có nút sao ở đầu mỗi dòng, STT, VSJP, VSVN, tiêu đề, phụ trách, trạng thái, tiến độ từng công đoạn, nội dung và nút **Chi tiết**; không có cột Thay đổi. Bấm **☆** để bật **★**: ticket chuyển ngay vào nhóm **Ưu tiên confirm** ở đầu bảng. Bỏ sao đưa ticket về nhóm theo trạng thái nguồn. Thứ tự nhóm: **Ưu tiên confirm → Đang tiến hành → Pending → Chưa tiến hành → Đã xong**; ticket chỉ xuất hiện một lần và giữ nguyên nhãn trạng thái. Nhóm có số lượng và nút thu/mở, Đã xong mặc định thu gọn. STT liên tục theo danh sách đang lọc/sắp xếp. Mở **Chi tiết** ngay dưới dòng để xem số liệu/công việc con và nhập tình hình/ảnh hưởng/bước tiếp theo/câu hỏi VI, JP. Đặt thứ tự nói trong nhóm, đánh dấu **PM duyệt nội dung cho khách** rồi **Lưu nháp**. Ticket New/Open thuộc nhóm Chưa tiến hành / 未着手 và giữ nhãn gốc. Nội dung sửa tiếp cần duyệt lại. Codex không tự duyệt. Giá trị 0% hiển thị **Chưa tiến hành / 未着手** ở cả tiến độ trước/hiện tại, chi tiết công việc con và bản trình bày; ô trống vẫn là **—**. Giá trị số 0 trong database và phép tính chênh lệch giữ nguyên. Không tự cộng/lấy trung bình nhiều công đoạn cùng tên; trường hợp đó mở chi tiết để đối chiếu.
 5. **+ Việc cần theo dõi** lưu câu hỏi/quyết định, bên phụ trách, mốc và trạng thái trong database, độc lập bản báo cáo. Việc còn mở luôn xuất hiện ở kỳ sau, kể cả ticket không còn trong Excel. Chỉ đóng khi PM ghi kết quả; cũng có thể mở lại.
 6. Bấm **Chốt báo cáo**. Mỗi tài khoản/ngày chốt một lần; không ghi đè bản đã chốt. Ticket ghim phải có tóm tắt được duyệt. Số liệu, mốc, thứ tự và nội dung duyệt được chụp cố định.
