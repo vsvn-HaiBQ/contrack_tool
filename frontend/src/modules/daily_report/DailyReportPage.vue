@@ -11,7 +11,7 @@ import TicketLinks from "./TicketLinks.vue";
 import "./report-colors.css";
 import { translate, readReportLanguage, saveReportLanguage } from "./i18n";
 import { boxApi } from "../box/api";
-import { apiBackendBase, apiBoxOAuthCallbackPath } from "../../shared/runtimeConfig";
+import { startBoxAuthorization } from "../box/connection";
 
 const router = useRouter();
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -21,7 +21,7 @@ const report = ref<Report | null>(null);
 const config = ref<SourceConfig | null>(null);
 const configJson = ref("");
 const configOpen = ref(false);
-const history = ref<{ date: string; published: boolean }[]>([]);
+const history = ref<{ date: string; published: boolean; is_weekly?: boolean }[]>([]);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -72,6 +72,20 @@ async function approveAll() {
     notice.value = "Đã duyệt và lưu toàn bộ ticket của ngày báo cáo.";
   });
 }
+async function setWeekly(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const weekly = input.checked;
+  await run(async () => {
+    await save();
+    apply(await dailyApi.save(loadedDay.value, { revision: report.value!.revision, is_weekly: weekly,
+      editorials: report.value!.draft.editorials, acknowledgements: report.value!.draft.acknowledgements }));
+    history.value = await dailyApi.history();
+    notice.value = report.value!.published_at
+      ? "Đã cập nhật dấu báo cáo tuần. Bản đã chốt giữ nguyên dữ liệu và mốc so sánh."
+      : "Đã cập nhật mốc so sánh. Duyệt lại nội dung trước khi chốt.";
+  });
+  input.checked = !!report.value?.draft.is_weekly;
+}
 async function loadDay() {
   await run(async () => {
     try { await save(); } catch (e) { day.value = loadedDay.value; throw e; }
@@ -116,7 +130,21 @@ function aliasesFor(key: string) { return report.value?.draft.tickets.find(t => 
 function codes(key: string) { return aliasesFor(key).join(" / ") || `Ticket ${key.slice(0, 8)}`; }
 async function connectBox() {
   const popup = window.open("about:blank", "contrack-daily-box", "width=650,height=750");
-  await run(async () => { try { const result = await boxApi.startOAuth({ redirect_uri: `${apiBackendBase}${apiBoxOAuthCallbackPath}` }); if (popup) popup.location.href = result.authorize_url; else window.open(result.authorize_url, "_blank", "noopener"); } catch (e) { popup?.close(); throw e; } });
+  await run(async () => {
+    try {
+      const status = await boxApi.authenticate();
+      if (status.configured && status.connected) {
+        popup?.close();
+        notice.value = "Đang dùng kết nối Box hiện có của tài khoản. Có thể lấy tiến độ từ Box.";
+        return;
+      }
+      if (!status.configured || !status.authorization_required) throw new Error(status.message);
+      if (!popup) throw new Error("Trình duyệt đã chặn cửa sổ Box. Cho phép popup và thử lại.");
+      const result = await startBoxAuthorization();
+      popup.location.href = result.authorize_url;
+      notice.value = "Hoàn tất xác thực Box trong cửa sổ vừa mở, rồi bấm Lấy tiến độ từ Box.";
+    } catch (e) { popup?.close(); throw e; }
+  });
 }
 function beforeLeave(e: BeforeUnloadEvent) { if (dirty.value) { e.preventDefault(); e.returnValue = ""; } }
 onBeforeRouteLeave(async () => {
@@ -140,7 +168,7 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
 
 <template>
   <main v-if="presentation" class="daily presentation" :lang="language === 'vi' ? 'vi' : 'ja'" data-testid="daily-presentation">
-    <header class="present-head"><div><p class="eyebrow">{{ tMessage("CONTRACK · DAILY REPORT") }}</p><h1>{{ presentation.report_date }}</h1><p>{{ text('So với bản đã chốt ngày', '比較対象の確定日') }} {{ presentation.baseline_date || text('Chưa có', 'なし') }}</p></div><div class="toolbar"><button data-testid="daily-language-toggle" @click="language = language === 'vi' ? 'jp' : 'vi'">{{ language === 'vi' ? '日本語' : 'Tiếng Việt' }}</button><button @click="presentation = null">{{ text('Về chuẩn bị', '準備に戻る') }}</button></div></header>
+    <header class="present-head"><div><p class="eyebrow">{{ tMessage("CONTRACK · DAILY REPORT") }}</p><h1>{{ presentation.report_date }}<span v-if="presentation.is_weekly" class="report-period">{{ tMessage("Báo cáo tuần") }}</span></h1><p>{{ text('So với bản đã chốt ngày', '比較対象の確定日') }} {{ presentation.baseline_date || text('Chưa có', 'なし') }}</p></div><div class="toolbar"><button data-testid="daily-language-toggle" @click="language = language === 'vi' ? 'jp' : 'vi'">{{ language === 'vi' ? '日本語' : 'Tiếng Việt' }}</button><button @click="presentation = null">{{ text('Về chuẩn bị', '準備に戻る') }}</button></div></header>
     <ReportPresentation :report="presentation" :language="language" />
   </main>
 
@@ -166,8 +194,9 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
       <details><summary>{{ tMessage("Cấu hình JSON / tên công đoạn nguồn") }}</summary><p class="muted">{{ tMessage("stage_names ánh xạ tên nguồn sang Dev, Checklist, Run test, Fixbug. JSON được dùng khi bấm Lưu cấu hình.") }}</p><textarea v-model="configJson" class="json-editor" rows="12" spellcheck="false" /></details>
     </section>
 
-    <section class="panel controls"><div class="toolbar"><label class="report-date"><span>{{ tMessage("Ngày báo cáo") }}</span><input v-model="day" :aria-label='tMessage("Ngày báo cáo")' type="date" :disabled="busy" @change="loadDay" /></label><select v-if="history.length" :aria-label='tMessage("Lịch sử báo cáo")' :value="day" :disabled="busy" @change="day = ($event.target as HTMLSelectElement).value; loadDay()"><option :value="today()">{{ tMessage("Hôm nay") }}</option><option v-for="h in history" :key="h.date" :value="h.date">{{ h.date }} · {{ tMessage(h.published ? 'Đã chốt' : 'Nháp') }}</option></select><span class="spacer" /><button :disabled="busy || !report" @click="fetchBox">{{ tMessage("Lấy tiến độ từ Box") }}</button><label class="upload-button" :class="{ disabled: busy }">{{ tMessage("Nhập workbook") }}<input type="file" accept=".xlsx,.xlsm" :disabled="busy || !report" @change="upload" /></label><button :disabled="busy || !dirty" @click="run(async () => { await save(); notice = 'Đã lưu bản nháp.'; })">{{ tMessage("Lưu nháp") }}{{ dirty ? ' •' : '' }}</button><button class="primary" :disabled="busy || !report?.draft.tickets.length || !!report?.published_at" @click="publish">{{ tMessage("Chốt báo cáo") }}</button></div>
-      <div v-if="report" class="source-line"><span>{{ tMessage("Bản nháp r") }}{{ report.revision }}</span><span>{{ tMessage("Mốc:") }} {{ report.draft.baseline_date || tMessage('Chưa có bản đã chốt trước ngày này') }}</span><span>{{ tMessage("Nguồn:") }} {{ report.draft.source?.name || tMessage('Chưa lấy dữ liệu') }}</span><span>{{ tMessage("Lấy lúc:") }} {{ stamp(report.draft.source?.fetched_at) }}</span><span v-if="report.draft.source?.version">{{ tMessage("Box version:") }} {{ report.draft.source.version }}</span></div>
+    <section class="panel controls"><div class="toolbar"><label class="report-date"><span>{{ tMessage("Ngày báo cáo") }}</span><input v-model="day" :aria-label='tMessage("Ngày báo cáo")' type="date" :disabled="busy" @change="loadDay" /></label><label class="check weekly-check"><input type="checkbox" :checked="!!report?.draft.is_weekly" :disabled="busy || !report" @change="setWeekly" />{{ tMessage("Báo cáo tuần") }}</label><select v-if="history.length" :aria-label='tMessage("Lịch sử báo cáo")' :value="day" :disabled="busy" @change="day = ($event.target as HTMLSelectElement).value; loadDay()"><option :value="today()">{{ tMessage("Hôm nay") }}</option><option v-for="h in history" :key="h.date" :value="h.date">{{ h.date }} · {{ tMessage(h.published ? 'Đã chốt' : 'Nháp') }}{{ h.is_weekly ? ' · ' + tMessage('Báo cáo tuần') : '' }}</option></select><span class="spacer" /><button :disabled="busy || !report" @click="fetchBox">{{ tMessage("Lấy tiến độ từ Box") }}</button><label class="upload-button" :class="{ disabled: busy }">{{ tMessage("Nhập workbook") }}<input type="file" accept=".xlsx,.xlsm" :disabled="busy || !report" @change="upload" /></label><button :disabled="busy || !dirty" @click="run(async () => { await save(); notice = 'Đã lưu bản nháp.'; })">{{ tMessage("Lưu nháp") }}{{ dirty ? ' •' : '' }}</button><button class="primary" :disabled="busy || !report?.draft.tickets.length || !!report?.published_at" @click="publish">{{ tMessage("Chốt báo cáo") }}</button></div>
+      <div v-if="report" class="source-line"><span>{{ tMessage("Bản nháp r") }}{{ report.revision }}</span><span>{{ tMessage(report.draft.is_weekly ? "Mốc tuần:" : "Mốc:") }} {{ report.draft.baseline_date || tMessage(report.draft.is_weekly ? 'Chưa có báo cáo tuần đã chốt trước ngày này' : 'Chưa có bản đã chốt trước ngày này') }}</span><span>{{ tMessage("Nguồn:") }} {{ report.draft.source?.name || tMessage('Chưa lấy dữ liệu') }}</span><span>{{ tMessage("Lấy lúc:") }} {{ stamp(report.draft.source?.fetched_at) }}</span><span v-if="report.draft.source?.version">{{ tMessage("Box version:") }} {{ report.draft.source.version }}</span></div>
+      <p v-if="report?.draft.is_weekly" class="muted">{{ tMessage("Ngày báo cáo tuần so sánh với báo cáo tuần đã chốt gần nhất trước đó.") }}</p>
       <p v-if="report?.published_at" class="alert success">{{ tMessage("Đã chốt lúc") }} {{ stamp(report.published_at) }}{{ tMessage(". Bản Trình bày giữ nguyên dữ liệu đã chốt. Nội dung mới tiếp tục được lưu trong nháp.") }}</p>
       <p v-if="report?.last_error" class="alert danger" role="alert">{{ tMessage(report.last_error) }}{{ tMessage(". Đang giữ bản đã lưu lúc") }} {{ stamp(report.draft.source?.fetched_at) }}.</p>
       <p v-if="busy" class="muted" role="status">{{ tMessage("Đang xử lý…") }}</p>
@@ -205,6 +234,7 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
 .daily{max-width:1520px;margin:0 auto;padding:28px 32px 64px;color:#243044;font-size:14px}.page-head,.present-head{display:flex;justify-content:space-between;gap:24px;align-items:center;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:.17em;font-weight:700;color:#718097;margin:0 0 8px}h1{font-size:30px;letter-spacing:-.04em;line-height:1.2;margin:0 0 8px;font-weight:650}h2{font-size:16px;font-weight:650;margin:0}h3{font-size:12px;font-weight:650;margin:12px 0 6px}p{margin:6px 0;line-height:1.6}.muted{color:#728096;font-size:12px}.panel{border:1px solid #e1e6ee;border-radius:12px;padding:20px;margin-bottom:18px;background:#fff}.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.spacer{flex:1}button,.upload-button{border:1px solid #d8dfe9;border-radius:7px;background:white;padding:9px 13px;font-size:12px;font-weight:600;color:#3d4a60;white-space:nowrap}button:hover,.upload-button:hover{background:#f5f7fb}button.primary{background:#335fcb;color:white;border-color:#335fcb}button:disabled,.disabled{opacity:.45;cursor:default}label{display:flex;flex-direction:column;gap:5px;font-size:11px;font-weight:600;color:#66748b}input,select,textarea{border:1px solid #dbe2ec;background:white;border-radius:6px;padding:8px 10px;color:#243044;font-size:13px;min-width:0}input:focus,textarea:focus,select:focus{outline:2px solid #b9cef9;outline-offset:1px}textarea{resize:vertical;width:100%;font-weight:400;line-height:1.5}.check{display:flex;flex-direction:row;align-items:center;gap:7px;font-size:12px;font-weight:500}.check input{accent-color:#335fcb}.upload-button{display:block;cursor:pointer}.upload-button input{display:none}.source-line{display:flex;gap:8px 24px;flex-wrap:wrap;border-top:1px solid #eef1f5;margin-top:16px;padding-top:12px;font-size:11px;color:#78859a}.alert{padding:10px 13px;background:#fff8e9;border:1px solid #efdfb9;border-radius:7px;font-size:12px;margin:12px 0}.danger{background:#fff3f1;border-color:#edcfca;color:#9a3d30}.success{background:#f0f8f4;border-color:#cce7d9;color:#276b50}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:22px 0}.stats>div{padding:18px 20px;border:1px solid #e1e6ee;border-radius:10px;display:flex;align-items:center;justify-content:space-between}.stats span{font-size:12px;color:#6a778d}.stats strong{font-size:25px;font-weight:600}.section-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px}.ticket-list-head{margin-top:26px}.ticket-list-head input{width:290px}.count{display:inline-block;padding:2px 8px;background:#edf1f7;border-radius:6px;margin-left:8px;font-size:12px;color:#6a7890}.ticket{border:1px solid #dfe5ed;border-radius:10px;background:#fff;margin:10px 0;overflow:hidden}.ticket-heading{padding:16px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;cursor:pointer;list-style:disclosure-closed}.ticket-heading strong{font-size:13px;flex:1;min-width:180px}.codes{font-size:11px;color:#4268b5;font-weight:650}.badge{border-radius:5px;background:#eef2f8;color:#536581;padding:3px 8px;font-size:10px;font-weight:600}.pending{background:#fff2cf;color:#986817}.pin{color:#b68a30}.ticket-body{padding:0 18px 18px;border-top:1px solid #e9edf3}.ticket-body>.progress-scroll{margin:12px -6px}.editor-toolbar{border-top:1px solid #e9edf3;padding-top:16px;margin-top:16px}.editor-toolbar input[type=number]{width:75px}.approved{margin-left:auto;color:#2a7151}.editor-grid,.narrative{display:grid;grid-template-columns:1fr 1fr;gap:20px}.editor-grid label{margin-bottom:10px}.source-note,.narrative p{white-space:pre-wrap;font-size:13px}.internal-note{margin:12px 0;background:#f8f9fc;padding:12px;border-radius:7px}.followup{display:flex;align-items:center;justify-content:space-between;gap:20px;border-top:1px solid #e9edf3;padding:12px 0}.followup .badge{margin-left:8px}.follow-form{display:grid;gap:12px;margin-top:14px;background:#f7f9fc;border-radius:8px;padding:16px}.suggestion{border-left:3px solid #d6aa56;background:#fffcf5;margin:14px 0;padding:12px 16px}pre{overflow:auto;max-height:300px;background:#f5f7fa;padding:12px;border-radius:6px;font-size:11px;white-space:pre-wrap;word-break:break-word}.analysis-job{margin:12px 0}.suggestion{border-color:#6c8bcc;background:#f6f8fd}.suggestion button{margin-top:10px}summary{cursor:pointer}.empty{text-align:center;padding:50px 20px;color:#718097}.empty h2{color:#33445f}.empty button{margin-top:12px}.sheet-map{border-top:1px solid #e5eaf1;margin:18px 0;padding-top:16px}.mapping-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:16px 0}.mapping-grid input{width:100%}.stage-map{margin:12px 0;align-items:end}.stage-map strong{width:70px;align-self:center}.stage-map input{width:80px}.config details{margin-top:14px}.json-editor{font-family:monospace;font-size:12px}.config p{margin-bottom:12px}.presentation{position:fixed;inset:0;z-index:1000;overflow-y:auto;background:#f7f9fc;max-width:none;padding:36px max(32px,calc((100vw - 1400px)/2)) 80px}.present-head{border-bottom:1px solid #dce3ee;padding-bottom:25px}.present-head h1{font-size:34px}.group-title{font-size:15px;font-weight:650;margin:24px 0 12px}.narrative{padding:4px 12px 12px}.narrative h3{color:#6a7990}.presentation .ticket-heading{padding:20px}.presentation .ticket-heading strong{font-size:16px}.change-line{font-size:12px;white-space:pre-wrap}
 .badge.dr-tone{color:var(--dr-ink);background:var(--dr-bg);border:1px solid var(--dr-border)}.stats>.dr-tone{background:var(--dr-bg);border-color:var(--dr-border)}.stats>.dr-tone span,.stats>.dr-tone strong{color:var(--dr-ink)}
 .report-date{flex-direction:row;align-items:center;gap:10px;white-space:nowrap}.report-date input{width:152px;height:38px}.controls .toolbar>button,.controls .toolbar>select,.controls .upload-button{height:38px;display:inline-flex;align-items:center;justify-content:center}
+.weekly-check{min-height:38px;white-space:nowrap;color:#6d28d9}.weekly-check input{accent-color:#6d28d9}.report-period{margin-left:10px;color:#6d28d9;font-size:12px;font-weight:600;letter-spacing:normal}
 .ticket-list-head{flex-wrap:wrap}.ticket-list-actions{min-width:0}.ticket-list-actions input{max-width:100%;flex:1 1 200px}.ticket-list-actions button{height:38px}
 .config .source-layout{max-width:640px}.config .toolbar{align-items:flex-end;margin-top:14px;gap:12px}.config .toolbar>label{min-width:0;max-width:100%}.config input:not([type=checkbox]),.config select,.config .toolbar>button{height:38px;box-sizing:border-box;max-width:100%}.config .toolbar>.check{min-height:38px;align-self:flex-end}.config .mapping-grid{align-items:end;grid-template-columns:repeat(6,minmax(0,1fr))}.config .mapping-grid label{min-width:0}.config .stage-map>label{width:112px;flex:0 0 112px}.config .stage-map input{width:100%}.config .stage-map strong{display:flex;align-items:center;align-self:flex-end;min-height:38px}
 @media(max-width:850px){.daily{padding:20px 14px 48px}.page-head,.present-head{align-items:flex-start;flex-direction:column}.stats{grid-template-columns:1fr;gap:8px}.mapping-grid,.config .mapping-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.editor-grid,.narrative{grid-template-columns:1fr}.approved{margin-left:0}.ticket-list-head{align-items:flex-start;flex-direction:column}.presentation{padding:24px 16px 60px}.followup{align-items:flex-start;flex-direction:column}.controls .spacer{display:none}.config .stage-map strong{width:100%;flex-basis:100%;min-height:0}.config .stage-map>label{flex:1 1 112px}}

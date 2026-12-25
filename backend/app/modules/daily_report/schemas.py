@@ -73,6 +73,7 @@ class Editorial(BaseModel):
 class EditDraft(Revision):
     editorials: dict[str, Editorial]
     acknowledgements: dict[str, str] = Field(default_factory=dict)
+    is_weekly: bool | None = None
 
 
 class FollowUpIn(BaseModel):

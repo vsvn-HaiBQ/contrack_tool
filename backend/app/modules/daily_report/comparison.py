@@ -110,4 +110,5 @@ def presentation(draft):
         safe["stages"] = [{k: s.get(k) for k in ("key", "name", "percent", "previous_percent", "delta", "est", "spent", "remain", "remain_kind", "expected_date", "actual_date", "push_date", "expected_push_date")} for s in ticket["stages"]]
         safe["editorial"] = {k: v for k, v in edit.items() if k not in {"internal_note", "approved"}} if edit.get("approved") else {}
         groups[group].append(safe)
-    return {"report_date": draft["report_date"], "baseline_date": draft.get("baseline_date"), "source": draft.get("source"), "groups": groups}
+    return {"report_date": draft["report_date"], "is_weekly": bool(draft.get("is_weekly")),
+            "baseline_date": draft.get("baseline_date"), "source": draft.get("source"), "groups": groups}

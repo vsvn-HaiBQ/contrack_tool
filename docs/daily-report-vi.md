@@ -64,7 +64,10 @@ API đọc chung gồm `GET /api/daily-reports/shared/history` và `GET /api/dai
 
 Dùng lại cấu hình OAuth dùng chung trong **Settings → Admin Settings → Box** và token Box theo tài khoản người dùng đã có của dự án. Không đưa token về trình duyệt để tải workbook.
 
-- Bấm **Kết nối Box** trên Daily Report để cấp quyền đọc của tài khoản PM. Callback dùng API backend của web, không phụ thuộc local Node server. Đăng ký URL public tương ứng `/api/box/oauth/callback` trong Box OAuth application; hosted deployment dùng HTTPS.
+- Daily Report dùng lại kết nối Box của tài khoản đang đăng nhập, cùng Box app, token và cấu hình đang dùng trên tool. Bấm **Kết nối Box** sẽ kiểm tra/làm mới kết nối qua `/api/box/authenticate` trước: nếu đã kết nối thì dùng luôn và không mở lại OAuth. Nếu cần cấp quyền lại, Daily Report và Build Source cùng dùng `startBoxAuthorization` với callback hiện có, không cần tạo Box app hay luồng xác thực riêng cho báo cáo.
+- Nếu Box báo **insecure_redirect_uri**, kiểm tra giao thức của callback: `http://10.166.136.7:8888/api/box/oauth/callback` là HTTP trên địa chỉ LAN, không thuộc ngoại lệ localhost/loopback nên Box từ chối. Box yêu cầu HTTPS cho địa chỉ server và URI phải khớp chính xác URI trong **Box Developer Console → ứng dụng OAuth → Configuration → OAuth 2.0 Redirect URI**. Xem [Box OAuth setup](https://developer.box.com/guides/authentication/oauth2/oauth2-setup/).
+- Mặc định tool đã dùng callback local `http://127.0.0.1:3219/box/oauth/callback`. Khi phải cấp quyền lại, mở local Node helper như khi xác thực ở Build Source; helper chuyển callback về API backend của web và token tiếp tục lưu trong cùng `UserSettings`. Daily Report đồng bộ `box.oauth.backend_base` và `box.oauth.callback_path` bằng đúng helper dùng chung với Build Source. Nếu đã kết nối Box thì lấy báo cáo trực tiếp qua backend, không cần chạy helper chỉ để tải Excel. Callback loopback đã dùng với Box app hiện tại được tái sử dụng; không đăng ký callback LAN HTTP riêng cho Daily Report.
+- Nếu tool đã có HTTPS callback riêng, vẫn dùng `window.CONTRACK_CONFIG.boxRedirectBase` hoặc `VITE_BOX_REDIRECT_BASE` hiện có. URL phải thực sự phục vụ HTTPS và được đăng ký đúng trong Box; không chỉ thay chữ `http` thành `https` trên cổng còn đang phục vụ HTTP. Backend chặn callback HTTP không phải localhost/loopback trước khi chuyển sang Box.
 - Lấy file ID dạng số từ URL file Box, không dùng folder ID hoặc URL chia sẻ thay cho file ID.
 - Backend lấy metadata, download đúng `file_version.id` bằng tham số `version`, rồi hiển thị tên file, version và thời điểm lấy. Tải file theo [Box Download API](https://developer.box.com/reference/get-files-id-content).
 - Cần tài khoản Box có quyền đọc file và ứng dụng OAuth có scope tải nội dung. Nếu kết nối hoặc ánh xạ lỗi, giữ dữ liệu đã lưu cùng thời gian của bản đó và báo lỗi trên màn hình.
@@ -126,6 +129,18 @@ Nút **Duyệt toàn bộ / すべて承認** cạnh ô tìm kiếm duyệt và 
 
 Với ticket khớp bản đã chốt trước đó, cột **Nội dung báo cáo** hiển thị thêm **% trước → hiện tại** theo công đoạn và ngày so sánh, ngay khi chi tiết đang thu gọn. Ví dụ báo cáo ngày 24 dùng số đã chốt ngày 23: **Dev: 68% → 76%**. Nếu ngày trước không chốt, dùng ngày đã chốt gần nhất trước ngày báo cáo; chỉ đánh dấu duyệt trong nháp chưa tạo mốc. Không suy diễn % thiếu hoặc cộng/trung bình công đoạn trùng tên.
 
+## Ngày báo cáo tuần
+
+Đánh dấu **Báo cáo tuần / 週次報告** cạnh **Ngày báo cáo** để ngày đó dùng mốc là **báo cáo tuần đã chốt gần nhất trước ngày đang chọn**, cùng tài khoản. Các bản daily xen giữa và bản tuần chưa chốt không được dùng làm mốc tuần. Ngày thường vẫn so với bản đã chốt gần nhất, kể cả khi bản đó là một ngày báo cáo tuần. Mỗi ngày vẫn có một báo cáo, dùng cùng bảng, nhóm ticket, nội dung, định dạng và luồng duyệt/chốt hiện tại; không tạo bản báo cáo thứ hai.
+
+Ví dụ ngày 18/12 được đánh dấu tuần và chốt Dev 68%; daily 24/12 chốt Dev 74%; ngày 25/12 nhập Dev 76%. Nếu đánh dấu 25/12 là báo cáo tuần, hiển thị **18/12 → 25/12: 68% → 76% (+8 điểm %)**. Bỏ dấu tuần sẽ so **24/12 → 25/12: 74% → 76% (+2 điểm %)**. Khi tuần sau tiếp tục đánh dấu ngày 01/01, mốc tuần mới nhất là 25/12. Không cần ngày họp luôn trùng thứ hoặc cách đúng bảy ngày; mốc lấy theo ngày đã đánh dấu thực tế. Tuần đầu chưa có mốc tuần thì % trước là **—**, không tự dùng số daily thay thế.
+
+Dấu tuần tự lưu khi thay đổi, giữ qua tải lại và nhập lại Excel; đổi dấu tính lại chênh lệch từ dữ liệu đang lưu và đặt lại duyệt nội dung. Không cần kết nối Box hay nhập lại file chỉ để đổi mốc. Ngày mới mặc định là daily; ghi chú PM tiếp tục được kế thừa từ bản đã chốt gần nhất, còn so sánh tiến độ dùng mốc theo dấu tuần.
+
+Có thể mở ngày **đã chốt** rồi đánh dấu tuần để dùng làm mốc cho các tuần sau. Thao tác chỉ đổi dấu của ngày và bản nháp, không sửa snapshot, số liệu hay mốc so sánh đã chốt trước đó. Dù nháp của ngày đó đã nhập số liệu mới sau khi chốt, báo cáo tuần sau vẫn so với **số tại thời điểm chốt**. Bỏ dấu sẽ loại ngày khỏi danh sách mốc tuần; nếu mốc thay đổi sau khi một báo cáo tuần mới đã được chuẩn bị, thao tác chốt kiểm tra lại mốc, tính lại chênh lệch và yêu cầu kiểm tra/duyệt lại.
+
+Lịch sử có nhãn **Báo cáo tuần** cho ngày được đánh dấu. Bản trình bày đã chốt ở chế độ tuần có nhãn tuần cạnh ngày; các role chỉ xem vẫn xem được nội dung đã chốt và không có quyền đổi dấu. Quyền chỉnh sửa, kể cả đổi dấu, dùng quyền Daily Report hiện có của admin, PM, PA và role được cấp quyền. Dấu tuần lưu trong JSON của `daily_reports.draft.is_weekly`, được chụp vào bản chốt mới; dữ liệu cũ thiếu trường này được hiểu là daily, không cần migration database.
+
 ## Codex CLI phía server
 
 Chạy theo `BackgroundTasks` như các tác vụ hiện có của repo, lưu trạng thái/input/output trong PostgreSQL. Không cần PM chạy CLI hay Node trên máy cá nhân. Tác vụ nhận snapshot nháp, diff và việc theo dõi còn mở; kết quả được validate JSON schema và mã ticket, gắn revision, hiển thị stale khi đầu vào thay đổi.
@@ -168,6 +183,8 @@ node frontend/tests/daily-report.browser.cjs
 ```
 
 Harness cổng 8019, user `daily-pm`, mật khẩu test `DailyReport-test-123!`. Chỉ dùng harness cục bộ; khởi động lại để có database trắng trước khi chạy lại browser test. Có thể đặt `DAILY_TEST_BROWSER=msedge`, `DAILY_TEST_PYTHON`, `DAILY_TEST_URL` khi cần. Ảnh kiểm thử lưu trong `.tmp/daily-report-e2e/`, không commit.
+
+Để kiểm tra báo cáo tuần, khởi động harness mới rồi chạy `node frontend/tests/daily-report-weekly.browser.cjs`. Test tạo tài khoản role PM thật trong database kiểm thử, thao tác qua UI để đánh dấu ngày đã chốt, nhập các kỳ daily/weekly, đổi mốc và kiểm tra duyệt lại, tải lại/nhập lại vẫn giữ dấu tuần, chốt 68% → 76% qua một bản daily 74%, tuần tiếp theo lấy mốc tuần mới nhất, hiển thị VI/JP và role chỉ xem. Không gọi Box/Codex và không thay đổi định dạng bảng. Kiểm tra bổ sung tại workspace: 38 ca backend Daily Report, 84 ca frontend, build production và ba luồng browser daily/weekly/file Estimate đều đạt; `vue-tsc` vẫn còn các lỗi cũ ở LoginView và DocumentTranslationPage.
 
 Các ca kiểm tra bao gồm hai kỳ và delta từng công đoạn; % giữ nguyên; Testing với Dev 100%; Pending ghim xuất hiện một lần; việc VSJP chuyển kỳ và ghi kết quả; nguồn thay đổi sau chốt; lỗi Box/Codex vẫn biên tập được. Backend kiểm tra thêm quyền 401/403, xung đột revision, dữ liệu trống/0, mã nhiều/thiếu bên, mapping lỗi, công thức thiếu cache, cảnh báo Done/Remain, ưu tiên Done mới và không lộ nội dung chưa duyệt.
 

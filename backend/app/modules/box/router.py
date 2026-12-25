@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from ipaddress import ip_address
 import secrets
 from urllib.parse import urlparse
 
@@ -35,16 +36,21 @@ def _state_key(state: str) -> str:
 
 
 def _resolve_redirect_url(request: Request, explicit_redirect_uri: str | None) -> str:
-    if explicit_redirect_uri:
-        redirect_url = explicit_redirect_uri.strip()
-        parsed = urlparse(redirect_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise HTTPException(status_code=400, detail="redirect_uri must be a valid http/https URL")
-        if not (parsed.path.rstrip("/").endswith("/api/box/oauth/callback") or
-                parsed.path.rstrip("/").endswith("/box/oauth/callback")):
-            raise HTTPException(status_code=400, detail="redirect_uri must point to /api/box/oauth/callback or /box/oauth/callback")
-        return redirect_url
-    return str(request.url_for("box_oauth_callback"))
+    redirect_url = (explicit_redirect_uri or str(request.url_for("box_oauth_callback"))).strip()
+    parsed = urlparse(redirect_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="redirect_uri must be a valid http/https URL")
+    if not (parsed.path.rstrip("/").endswith("/api/box/oauth/callback") or
+            parsed.path.rstrip("/").endswith("/box/oauth/callback")):
+        raise HTTPException(status_code=400, detail="redirect_uri must point to /api/box/oauth/callback or /box/oauth/callback")
+    loopback = parsed.hostname.lower() == "localhost"
+    try:
+        loopback = loopback or ip_address(parsed.hostname).is_loopback
+    except ValueError:
+        pass
+    if parsed.scheme == "http" and not loopback:
+        raise HTTPException(status_code=400, detail="Box yêu cầu callback HTTPS cho địa chỉ server. Cấu hình boxRedirectBase bằng URL HTTPS đang hoạt động và đăng ký đúng URL callback trong Box Developer Console.")
+    return redirect_url
 
 
 @router.get("/settings", response_model=BoxSettingsOut)

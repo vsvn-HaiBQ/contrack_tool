@@ -29,6 +29,7 @@ def shared_history(db: Session = Depends(get_db)):
             .filter(DailyReport.published_at.is_not(None), DailyReport.published.is_not(None))
             .order_by(DailyReport.report_date.desc(), DailyReport.published_at.desc(), DailyReport.id.desc()).limit(180).all())
     return [{"id": report.id, "report_date": report.report_date.isoformat(), "published_at": report.published_at.isoformat(),
+             "is_weekly": bool(report.draft.get("is_weekly")),
              "author": {"id": report.user_id, "username": username}} for report, username in rows]
 
 
@@ -58,7 +59,7 @@ def save_config(body: SourceConfig, db: Session = Depends(get_db), user: User = 
 
 @router.get("/history")
 def history(db: Session = Depends(get_db), user: User = Depends(actor)):
-    return [{"date": r.report_date.isoformat(), "published": bool(r.published_at)} for r in
+    return [{"date": r.report_date.isoformat(), "published": bool(r.published_at), "is_weekly": bool(r.draft.get("is_weekly"))} for r in
             db.query(DailyReport).filter_by(user_id=user.id).order_by(DailyReport.report_date.desc()).limit(180)]
 
 
@@ -117,6 +118,9 @@ def save_draft(day: date, body: EditDraft, db: Session = Depends(get_db), user: 
     draft = deepcopy(row.draft)
     draft.update({"editorials": {key: e.model_dump() for key, e in body.editorials.items()},
                   "acknowledgements": body.acknowledgements})
+    if body.is_weekly is not None and body.is_weekly != bool(draft.get("is_weekly")):
+        draft["is_weekly"] = body.is_weekly
+        draft = service.recompare(db, user.id, day, draft)
     row.draft, row.revision = draft, row.revision + 1
     db.commit()
     return service.serialize(db, user.id, day)

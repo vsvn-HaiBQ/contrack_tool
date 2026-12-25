@@ -60,7 +60,8 @@ class WebHarness:
         self.patches.enter_context(patch.object(session_store, "get", lambda k: self.tokens.get(k)))
         self.patches.enter_context(patch.object(session_store, "delete", lambda k: self.tokens.pop(k, None)))
         cache = {}
-        cache_client = SimpleNamespace(get=cache.get, setex=lambda k, ttl, v: cache.update({k: v}))
+        cache_client = SimpleNamespace(get=cache.get, setex=lambda k, ttl, v: cache.update({k: v}),
+                                       delete=lambda k: cache.pop(k, None))
         self.patches.enter_context(patch.object(session_store, "_client", lambda: cache_client))
         self.patches.enter_context(patch("app.modules.daily_report.analysis.SessionLocal", self.sessions))
         # PostgreSQL-only settings DDL is already covered by the created SQLite table.

@@ -70,8 +70,8 @@ export const fileHandlerBase = normalizeBase(
 );
 
 // If an explicit HTTPS public base is set (hosted deployment), use it for the
-// Box OAuth callback. Otherwise use the local Node server which runs on
-// http://127.0.0.1 and is always accepted by Box as a valid redirect target.
+// Box OAuth callback. The desktop workflow otherwise uses the local Node server.
+// Both HTTPS and loopback callbacks must also be registered in the Box app.
 const _boxRedirectBase = normalizeBase(
   configured(window.CONTRACK_CONFIG?.boxRedirectBase) ??
     configured(import.meta.env.VITE_BOX_REDIRECT_BASE) ??

@@ -6,7 +6,7 @@ export const dailyApi = {
   sharedPresentation: (id: number) => http<Presentation>(`${root}/shared/${id}/presentation`),
   config: () => http<SourceConfig>(`${root}/config`),
   saveConfig: (config: SourceConfig) => http<SourceConfig>(`${root}/config`, { method: "PUT", body: JSON.stringify(config) }),
-  history: () => http<{ date: string; published: boolean }[]>(`${root}/history`),
+  history: () => http<{ date: string; published: boolean; is_weekly?: boolean }[]>(`${root}/history`),
   report: (day: string) => http<Report>(`${root}/${day}`),
   save: (day: string, body: unknown) => http<Report>(`${root}/${day}/draft`, { method: "PUT", body: JSON.stringify(body) }),
   fetch: (day: string, revision: number) => http<Report>(`${root}/${day}/fetch`, { method: "POST", body: JSON.stringify({ revision }) }),
@@ -65,7 +65,7 @@ export type Report = {
   revision: number; published_at: string | null; last_error: string | null; codex_configured: boolean;
   available_baseline_date: string | null;
   draft: {
-    report_date: string; baseline_date?: string; source?: Source; tickets: Ticket[];
+    report_date: string; is_weekly?: boolean; baseline_date?: string | null; source?: Source; tickets: Ticket[];
     editorials: Record<string, Editorial>; acknowledgements: Record<string, string>;
     issues: { id: string; code: string; reason: string; source: string; raw: unknown; ticket_key?: string }[];
     missing_tickets?: { key: string; aliases: string[]; title: string }[];
@@ -73,8 +73,8 @@ export type Report = {
   followups: FollowUp[];
   jobs: { id: string; revision: number; status: string; stale: boolean; error?: string; result?: { suggestions: Suggestion[] } }[];
 };
-export type Presentation = { report_date: string; baseline_date: string | null; source: Source; groups: Record<string, Ticket[]> };
-export type SharedReport = { id: number; report_date: string; published_at: string; author: { id: number; username: string } };
+export type Presentation = { report_date: string; is_weekly?: boolean; baseline_date: string | null; source: Source; groups: Record<string, Ticket[]> };
+export type SharedReport = { id: number; report_date: string; is_weekly?: boolean; published_at: string; author: { id: number; username: string } };
 
 export const emptyEditorial = (): Editorial => ({
   pinned: false, position: 0, approved: false, internal_note: "", summary_vi: "", summary_jp: "", impact_vi: "", impact_jp: "",

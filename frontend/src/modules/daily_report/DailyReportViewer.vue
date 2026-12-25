@@ -49,10 +49,10 @@ onMounted(() => load(true));
       <div class="toolbar"><button data-testid="daily-language-toggle" @click="language = language === 'vi' ? 'jp' : 'vi'">{{ language === 'vi' ? '日本語' : 'Tiếng Việt' }}</button><button v-if="canEdit" @click="router.push({ name: 'daily-report' })">{{ tr('Về chuẩn bị') }}</button><button :disabled="loading" @click="load(true)">{{ tr('Tải lại') }}</button></div>
     </header>
     <p v-if="error" class="error" role="alert">{{ tr(error) }}</p>
-    <section v-if="history.length" class="selection"><label>{{ tr('Báo cáo đã chốt') }}<select v-model.number="selectedId" :aria-label="tr('Báo cáo đã chốt')" :disabled="loading" @change="load()"><option v-for="report in history" :key="report.id" :value="report.id">{{ report.report_date }} · {{ report.author.username }}</option></select></label></section>
+    <section v-if="history.length" class="selection"><label>{{ tr('Báo cáo đã chốt') }}<select v-model.number="selectedId" :aria-label="tr('Báo cáo đã chốt')" :disabled="loading" @change="load()"><option v-for="report in history" :key="report.id" :value="report.id">{{ report.report_date }} · {{ report.author.username }}{{ report.is_weekly ? ' · ' + tr('Báo cáo tuần') : '' }}</option></select></label></section>
     <p v-if="loading" role="status" class="muted">{{ tr('Đang xử lý…') }}</p>
     <template v-if="presentation && selected">
-      <div class="report-meta"><h2>{{ presentation.report_date }}</h2><p>{{ tr('Người lập') }}: <strong>{{ selected.author.username }}</strong> · {{ tr('Đã chốt lúc') }} {{ stamp(selected.published_at) }}</p><p>{{ tr('So với bản đã chốt ngày') }} {{ presentation.baseline_date || tr('Chưa có') }}</p></div>
+      <div class="report-meta"><h2>{{ presentation.report_date }}<small v-if="presentation.is_weekly"> · {{ tr("Báo cáo tuần") }}</small></h2><p>{{ tr('Người lập') }}: <strong>{{ selected.author.username }}</strong> · {{ tr('Đã chốt lúc') }} {{ stamp(selected.published_at) }}</p><p>{{ tr('So với bản đã chốt ngày') }} {{ presentation.baseline_date || tr('Chưa có') }}</p></div>
       <ReportPresentation :key="selected.id" :report="presentation" :language="language" />
     </template>
     <p v-else-if="!loading && !error" class="empty">{{ tr('Chưa có báo cáo đã chốt để xem.') }}</p>

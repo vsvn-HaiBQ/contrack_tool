@@ -64,6 +64,113 @@ class DailyReportWebTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
+    def mark_weekly(self, day, weekly=True):
+        report = self.read(day)
+        r = self.client.put(f"{self.root}/{day}/draft", json={"revision": report["revision"], "is_weekly": weekly,
+                            "editorials": report["draft"]["editorials"], "acknowledgements": report["draft"]["acknowledgements"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_weekly_baseline_skips_daily_drafts_future_and_uses_latest_week(self):
+        self.mark_weekly("2026-12-11")
+        self.upload("2026-12-11", sample_bytes(.50))
+        self.publish("2026-12-11")
+        self.mark_weekly("2026-12-18")
+        self.upload("2026-12-18", sample_bytes(.68))
+        first_week = self.publish("2026-12-18")
+        self.assertTrue(first_week["is_weekly"])
+        self.assertEqual(first_week["baseline_date"], "2026-12-11")
+
+        self.mark_weekly("2027-01-08")
+        self.upload("2027-01-08", sample_bytes(.99))
+        self.publish("2027-01-08")
+        self.mark_weekly("2026-12-23")
+        self.upload("2026-12-23", sample_bytes(.72))  # Unfinalized weekly draft is not a baseline.
+        daily = self.upload("2026-12-24", sample_bytes(.74))
+        key = daily["draft"]["tickets"][0]["key"]
+        daily["draft"]["editorials"][key] = {"summary_vi": "Nội dung PM mới nhất", "approved": True}
+        self.save("2026-12-24", daily)
+        self.assertFalse(self.publish("2026-12-24")["is_weekly"])
+
+        self.mark_weekly("2026-12-25")  # Mark before import; it must survive import and legacy saves.
+        current = self.upload("2026-12-25", sample_bytes(.76))
+        self.assertTrue(current["draft"]["is_weekly"])
+        self.assertEqual(current["draft"]["baseline_date"], "2026-12-18")
+        self.assertEqual(current["available_baseline_date"], "2026-12-18")
+        self.assertEqual(current["draft"]["tickets"][0]["stages"][0]["previous_percent"], 68)
+        self.assertEqual(current["draft"]["tickets"][0]["stages"][0]["delta"], 8)
+        self.assertEqual(current["draft"]["editorials"][key]["summary_vi"], "Nội dung PM mới nhất")
+        self.save("2026-12-25", current)
+        self.assertTrue(self.read("2026-12-25")["draft"]["is_weekly"])
+        weekly = self.publish("2026-12-25")
+        self.assertEqual(list(weekly["groups"]), list(first_week["groups"]))
+        self.assertTrue(weekly["is_weekly"])
+
+        following_daily = self.upload("2026-12-26", sample_bytes(.80))
+        self.assertFalse(following_daily["draft"]["is_weekly"])
+        self.assertEqual(following_daily["draft"]["baseline_date"], "2026-12-25")
+        self.assertEqual(following_daily["draft"]["tickets"][0]["stages"][0]["previous_percent"], 76)
+        self.publish("2026-12-26")
+        self.mark_weekly("2027-01-01")
+        next_week = self.upload("2027-01-01", sample_bytes(.90))
+        self.assertEqual(next_week["draft"]["baseline_date"], "2026-12-25")
+        self.assertEqual(next_week["draft"]["tickets"][0]["stages"][0]["delta"], 14)
+        history = self.client.get(f"{self.root}/history").json()
+        self.assertTrue(next(h for h in history if h["date"] == "2026-12-25")["is_weekly"])
+        shared = self.client.get(f"{self.root}/shared/history").json()
+        self.assertTrue(next(h for h in shared if h["report_date"] == "2026-12-25")["is_weekly"])
+
+    def test_weekly_without_previous_week_does_not_fall_back_to_daily(self):
+        self.upload("2026-12-24", sample_bytes(.74))
+        self.publish("2026-12-24")
+        before = self.upload("2026-12-25", sample_bytes(.76))
+        key = before["draft"]["tickets"][0]["key"]
+        before["draft"]["editorials"][key] = {"pinned": True, "approved": True, "summary_vi": "Giữ nội dung đã nhập"}
+        saved = self.save("2026-12-25", before)
+        weekly = self.mark_weekly("2026-12-25")
+        self.assertIsNone(weekly["draft"]["baseline_date"])
+        self.assertIsNone(weekly["available_baseline_date"])
+        self.assertIsNone(weekly["draft"]["tickets"][0]["stages"][0]["previous_percent"])
+        self.assertIsNone(weekly["draft"]["tickets"][0]["stages"][0]["delta"])
+        self.assertFalse(weekly["draft"]["editorials"][key]["approved"])
+        self.assertEqual(weekly["draft"]["editorials"][key]["summary_vi"], "Giữ nội dung đã nhập")
+        self.assertEqual(weekly["draft"]["source"], before["draft"]["source"])
+        self.assertEqual(weekly["draft"]["config"], before["draft"]["config"])
+        stale = self.client.put(f"{self.root}/2026-12-25/draft", json={"revision": saved["revision"], "is_weekly": False, "editorials": {}})
+        self.assertEqual(stale.status_code, 409)
+        self.assertTrue(self.read("2026-12-25")["draft"]["is_weekly"])
+        daily = self.mark_weekly("2026-12-25", False)
+        self.assertEqual(daily["draft"]["baseline_date"], "2026-12-24")
+        self.assertEqual(daily["draft"]["tickets"][0]["stages"][0]["previous_percent"], 74)
+        self.assertEqual(daily["draft"]["tickets"][0]["stages"][0]["delta"], 2)
+
+    def test_marking_finalized_day_as_weekly_uses_frozen_snapshot_not_later_draft(self):
+        first = self.upload("2026-12-18", sample_bytes(.68))
+        frozen = self.publish("2026-12-18")
+        self.upload("2026-12-18", sample_bytes(.95))
+        self.mark_weekly("2026-12-18")
+        self.assertEqual(self.client.get(f"{self.root}/2026-12-18/presentation").json(), frozen)
+        self.assertEqual(self.client.get(f"{self.root}/shared/{first['id']}/presentation").json(), frozen)
+        self.upload("2026-12-24", sample_bytes(.74))
+        self.publish("2026-12-24")
+        self.mark_weekly("2026-12-25")
+        weekly = self.upload("2026-12-25", sample_bytes(.76))
+        self.assertEqual(weekly["draft"]["baseline_date"], "2026-12-18")
+        self.assertEqual(weekly["draft"]["tickets"][0]["stages"][0]["previous_percent"], 68)
+        self.assertEqual(weekly["draft"]["tickets"][0]["stages"][0]["delta"], 8)
+
+        self.mark_weekly("2026-12-18", False)
+        blocked = self.client.post(f"{self.root}/2026-12-25/publish", json={"revision": weekly["revision"]})
+        self.assertEqual(blocked.status_code, 409)
+        refreshed = self.read("2026-12-25")
+        self.assertIsNone(refreshed["draft"]["baseline_date"])
+        self.assertIsNone(refreshed["draft"]["tickets"][0]["stages"][0]["previous_percent"])
+        self.mark_weekly("2026-12-18")
+        blocked = self.client.post(f"{self.root}/2026-12-25/publish", json={"revision": refreshed["revision"]})
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(self.read("2026-12-25")["draft"]["baseline_date"], "2026-12-18")
+        self.publish("2026-12-25")
+
     def test_two_days_delta_pending_once_followup_and_immutable_presentation(self):
         first = self.upload("2026-12-23")
         pending = first["draft"]["tickets"][0]
@@ -330,7 +437,7 @@ class DailyReportWebTests(unittest.TestCase):
                         self.assertEqual(viewer.get(f"{self.root}/{endpoint}").status_code, 403, endpoint)
                     requests = [
                         ("PUT", "config", config),
-                        ("PUT", "2026-12-24/draft", {"revision": 0, "editorials": {}, "acknowledgements": {}}),
+                        ("PUT", "2026-12-24/draft", {"revision": 0, "is_weekly": True, "editorials": {}, "acknowledgements": {}}),
                         *[("POST", f"2026-12-24/{action}", {"revision": 0}) for action in ["fetch", "publish", "analyze"]],
                         ("POST", "2026-12-24/followups", followup),
                         ("PUT", "2026-12-24/followups/1", followup),

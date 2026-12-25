@@ -35,6 +35,8 @@ Administrators can grant tool access per role in **Settings → Admin Settings**
 
 Daily Report is available directly from the **Daily Report** menu for every signed-in role. Readers open `/daily-report/published` to view finalized reports across authors in VI/JP. Admins, **PM**, **PA**, and roles granted **Daily Report (edit)** (`daily_report`) can prepare their own reports at `/daily-report`, import Excel, manage PM follow-ups and finalize snapshots. The backend creates `pm`/`pa` at startup and ensures they retain full Daily Report access while preserving other assigned permissions. Drafts and PM notes remain private to the author. See [Daily Report setup, workflow and verification](docs/daily-report-vi.md), including the optional server-side Codex CLI Docker override.
 
+Mark a date as **Báo cáo tuần / 週次報告** next to the report date to compare progress against the most recent earlier finalized weekly checkpoint. Daily reports between the two weeks are skipped for that comparison; the report table and presentation format stay the same. Existing finalized dates can be marked as checkpoints without changing their frozen data.
+
 Backend:
 
 - `app/modules/auth`

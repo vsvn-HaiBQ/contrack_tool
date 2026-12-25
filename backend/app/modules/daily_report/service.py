@@ -47,9 +47,24 @@ def check_revision(row, revision):
         raise HTTPException(409, "Bản nháp đã thay đổi. Tải lại trước khi tiếp tục")
 
 
-def baseline(db, user_id, day):
-    return db.query(DailyReport).filter(DailyReport.user_id == user_id, DailyReport.report_date < day,
-                                       DailyReport.published_at.is_not(None)).order_by(DailyReport.report_date.desc()).first()
+def baseline(db, user_id, day, *, weekly=False):
+    query = db.query(DailyReport).filter(DailyReport.user_id == user_id, DailyReport.report_date < day,
+                                        DailyReport.published_at.is_not(None), DailyReport.published.is_not(None))
+    if weekly:
+        # The day marker can be changed without rewriting its finalized snapshot.
+        query = query.filter(DailyReport.draft["is_weekly"].as_boolean().is_(True))
+    return query.order_by(DailyReport.report_date.desc()).first()
+
+
+def recompare(db, user_id, day, draft):
+    base = baseline(db, user_id, day, weekly=bool(draft.get("is_weekly")))
+    if draft.get("tickets"):
+        config = SourceConfig.model_validate(draft["config"])
+        draft = compare(draft, base.published["snapshot"] if base else None, day.isoformat(), config.remain_is_effort)
+    draft["baseline_date"] = base.report_date.isoformat() if base else None
+    draft["editorials"] = {k: {**v, "approved": False} for k, v in draft.get("editorials", {}).items()}
+    draft["acknowledgements"] = {}
+    return draft
 
 
 def followup_dict(row):
@@ -68,7 +83,7 @@ def followups(db, user_id):
 
 def serialize(db, user_id, day):
     row = get_report(db, user_id, day)
-    base = baseline(db, user_id, day)
+    base = baseline(db, user_id, day, weekly=bool(row and row.draft.get("is_weekly")))
     jobs = db.query(DailyAnalysisJob).filter_by(report_id=row.id).order_by(DailyAnalysisJob.created_at.desc()).limit(8).all() if row else []
     from app.core.config import settings
     job_data = []
@@ -81,6 +96,7 @@ def serialize(db, user_id, day):
                          "result": job.result, "stale": not row or job.revision != row.revision,
                          "created_at": job.created_at.isoformat()})
     draft = deepcopy(row.draft) if row else {"report_date": day.isoformat(), "tickets": [], "issues": [], "editorials": {}, "acknowledgements": {}}
+    draft.setdefault("is_weekly", False)
     return {"id": row.id if row else None, "revision": row.revision if row else 0, "draft": draft,
             "published_at": row.published_at.isoformat() if row and row.published_at else None,
             "last_error": row.last_error if row else None, "followups": followups(db, user_id), "jobs": job_data,
@@ -96,11 +112,14 @@ def import_content(db, user_id, day, revision, content, metadata, config):
     metadata = {**metadata, "sheets": snapshot.get("source_sheets", []), "layouts": snapshot.get("layouts", [])}
     if len(metadata["sheets"]) == 1:
         metadata["sheet"] = metadata["sheets"][0]
-    base = baseline(db, user_id, day)
+    weekly = bool(row.draft.get("is_weekly"))
+    latest = baseline(db, user_id, day)
+    base = baseline(db, user_id, day, weekly=True) if weekly else latest
     old = base.published["snapshot"] if base else None
     draft = compare(snapshot, old, day.isoformat(), config.remain_is_effort)
-    editorials = row.draft.get("editorials", {}) or (old or {}).get("editorials", {})
-    draft.update({"report_date": day.isoformat(), "baseline_date": base.report_date.isoformat() if base else None,
+    editorials = row.draft.get("editorials", {}) or (latest.published["snapshot"] if latest else {}).get("editorials", {})
+    draft.update({"report_date": day.isoformat(), "is_weekly": weekly,
+                  "baseline_date": base.report_date.isoformat() if base else None,
                   "source": {**metadata, "fetched_at": now().isoformat()}, "config": config.model_dump(),
                   "editorials": {k: {**v, "approved": False} for k, v in editorials.items()}, "acknowledgements": {}})
     for alias, key in new_aliases.items():
@@ -157,14 +176,10 @@ def publish(db, user_id, day, revision):
         raise HTTPException(409, "Ngày này đã chốt; bản đã chốt được giữ nguyên")
     if not row.draft.get("tickets"):
         raise HTTPException(400, "Lấy dữ liệu trước khi chốt")
-    base = baseline(db, user_id, day)
+    base = baseline(db, user_id, day, weekly=bool(row.draft.get("is_weekly")))
     base_date = base.report_date.isoformat() if base else None
     if row.draft.get("baseline_date") != base_date:
-        config = SourceConfig.model_validate(row.draft["config"])
-        draft = compare(row.draft, base.published["snapshot"] if base else None, day.isoformat(), config.remain_is_effort)
-        draft["baseline_date"] = base_date
-        draft["editorials"] = {k: {**v, "approved": False} for k, v in draft.get("editorials", {}).items()}
-        draft["acknowledgements"] = {}
+        draft = recompare(db, user_id, day, row.draft)
         row.draft, row.revision = draft, row.revision + 1
         db.commit()
         raise HTTPException(409, "Mốc so sánh vừa thay đổi. Đã tính lại chênh lệch từ dữ liệu đã lưu; tải lại để PM kiểm tra và duyệt trước khi chốt")
