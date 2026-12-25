@@ -88,6 +88,19 @@ class SVNDiagnosticTests(unittest.TestCase):
         self.assertEqual(error.svn_diagnostic['svn_codes'], ['E170013'])
         self.assertLessEqual(len(error.stderr), 65536)
 
+    def test_unsupported_fs_format_is_specific_even_with_generic_or_localized_wrapper(self):
+        for stderr in (
+            b"svn: E170013: Unable to open repository 'svn://demo/private-repo'\nsvn: E160043: Expected FS format between '1' and '7'; found format '8'\n",
+            'svn: E170013: localized wrapper\nsvn: E160043: 非対応の形式 private-repo\n'.encode(),
+        ):
+            with self.subTest(stderr=stderr):
+                error = MaskedSVNError(['svn', 'info', 'svn://demo/private-repo'], stderr, 1)
+                code, details = failure_details(error)
+                self.assertEqual(code, 'MASKED_SVN_FORMAT_UNSUPPORTED')
+                self.assertEqual(details['svn']['category'], 'FORMAT_UNSUPPORTED')
+                self.assertEqual(details['svn']['svn_codes'], ['E160043', 'E170013'])
+                self.assertNotIn('private-repo', json.dumps(details))
+
 
 class ArchiveDiagnosticTests(unittest.TestCase):
     def test_restore_errors_distinguish_copy_constraints_dependencies_and_corrupt_archives(self):

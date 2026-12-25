@@ -77,6 +77,7 @@ ERRORS = {
     'MASKED_SOURCE_CHANGED': 'The active environment changed. Refresh before retrying.',
     'MASKED_REPOSITORY_ENDPOINT_MISMATCH': 'The demo SVN URL does not reach the repository created for this environment. Check svnserve root, address and port.',
     'MASKED_SVN_OPERATION_FAILED': 'Check SVN tools, svnserve, filesystem access and the demo URL. Customer repositories were not contacted.',
+    'MASKED_SVN_FORMAT_UNSUPPORTED': 'The SVN reader does not support this repository filesystem format (E160043). Compare host svnadmin and Docker svnserve versions; use a server that supports the existing repository format. Keep the repository, URL and plan unchanged when retrying; do not edit db/format or run svnadmin upgrade to force compatibility.',
     'MASKED_SVN_CONNECTION_REFUSED': 'The demo SVN endpoint refused the connection. Check svnserve service, listening address/port and firewall on the Linux host.',
     'MASKED_SVN_NAME_RESOLUTION_FAILED': 'The host cannot resolve the demo SVN hostname. Check masked_dumps.public_url and host DNS.',
     'MASKED_SVN_CONNECTION_TIMEOUT': 'The demo SVN connection timed out. Check the configured address, routing and firewall.',

@@ -1,0 +1,25 @@
+# Standalone stack. See docs/contrack-svn-demo-docker-vi.md for handing off
+# host port 3690 from a legacy SVN container without changing the demo URL.
+name: contrack-svn-demo
+
+services:
+  svn-demo:
+    image: contrack-svnserve:1.14
+    build:
+      context: ./svn-demo
+    container_name: contrack-svn-demo
+    init: true
+    restart: unless-stopped
+    user: "${CT_SVN_UID:-1000}:${CT_SVN_GID:-1000}"
+    ports:
+      - "3690:3690"
+    volumes:
+      - type: bind
+        source: ${CT_ENV_ROOT:-/home/vsvndev/Contrack-Recreate/contrack-env}/runtime/repositories/masked-dumps
+        target: /srv/svn/masked-dumps
+        bind:
+          create_host_path: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

@@ -123,6 +123,7 @@ Bản mới ghi rõ các bước `repository_create`, `repository_revision`, `re
 | `MASKED_SVN_AUTHENTICATION_FAILED` | Quyền đọc anonymous hoặc tài khoản demo trong cấu hình SVN |
 | `MASKED_SVN_PERMISSION_DENIED` | Quyền thư mục/file cho cả SSH runner user và SVN service user, kể cả thư mục cha |
 | `MASKED_SVN_STORAGE_FULL` | Dung lượng, inode và quota của filesystem chứa repo |
+| `MASKED_SVN_FORMAT_UNSUPPORTED` / `E160043` | SVN reader không hỗ trợ định dạng filesystem của repo; đối chiếu `svnadmin` trên host và `svnserve` trong Docker |
 | `MASKED_SVN_REPOSITORY_UNAVAILABLE`, `MASKED_SVN_PATH_NOT_FOUND` | `svnserve --root`, URL đầy đủ và đường dẫn/file tại bước lỗi |
 | `MASKED_SVN_OPERATION_FAILED` | Quản trị viên đọc log riêng nếu lỗi chưa được phân loại |
 
@@ -149,6 +150,23 @@ svnlook uuid '/home/vsvndev/Contrack-Recreate/contrack-env/runtime/repositories/
 Chẩn đoán đã lọc được lưu trong job tạo tại `runs/masked-dumps/<prepare-job-id>/svn-diagnostic.json`; tối đa 64 KiB stderr cuối được giữ riêng tại `svn.stderr.log`, quyền 600. API và `run.log` không trả raw stderr vì có thể chứa tên đường dẫn hoặc thông tin đăng nhập. Không gửi toàn bộ log riêng lên chat.
 
 Sau khi cập nhật đồng bộ source/backend/frontend/host helpers và chạy lại launcher, có thể bấm **Thử lại tạo môi trường** để lấy chẩn đoán mới. Khi chỉ sửa dịch vụ/quyền tại đúng URL của kế hoạch cũ, tool giữ DB staging và tái sử dụng repo đã import, không thêm revision thứ hai nếu nội dung đã tạo. Nếu phải đổi URL hoặc kế hoạch sau khi đã bắt đầu tạo, nhập dump thành môi trường mới; không xóa repo hay sửa marker để ép dùng lại.
+
+### SVN trong Docker không đọc được repo do host tạo (`E160043`)
+
+Tool gọi `svnadmin create` trên host rồi kiểm tra cùng repo qua `svnserve`. Nếu reader trong container không hỗ trợ định dạng mà host tạo, `svn info` có thể trả chuỗi lỗi `E170013` và `E160043`. Bản mới nhận diện `E160043` bằng mã, kể cả khi stderr có ngôn ngữ khác, và hiển thị `FORMAT_UNSUPPORTED` thay cho lỗi chung.
+
+Đối chiếu bằng các lệnh chỉ đọc trên Linux:
+
+```bash
+svnadmin --version --quiet
+docker exec svn-server svnserve --version --quiet
+```
+
+Quản trị viên đối chiếu thêm dòng `E160043` trong log riêng để biết định dạng mà reader hỗ trợ và định dạng thực tế. Ví dụ, Subversion 1.10 đưa vào FSFS format 8; reader 1.9 không đọc được định dạng này. Đây là tương thích filesystem của reader, không phải phiên bản PostgreSQL hoặc version WAR. Tham khảo [Apache Subversion 1.10: filesystem format](https://subversion.apache.org/docs/release-notes/1.10#fsfs-format8).
+
+Hướng xử lý là dùng SVN server hỗ trợ định dạng repo hiện có, ưu tiên đồng bộ với dòng SVN của host. Khi giữ nguyên dữ liệu repository, quyền truy cập, volume, URL và kế hoạch, có thể thử lại job tạo mà không restore lại DB. Không chỉnh tay `db/format` hoặc chạy `svnadmin upgrade` để ép reader cũ đọc định dạng mới. Việc tạo repo mới theo định dạng tương thích thấp hơn là một thay đổi riêng, cần policy rõ ràng; tool không tự downgrade hoặc tạo lại repo đã có.
+
+Với host 1.14.3 và container 1.9.7, có sẵn [hướng dẫn SVN demo 1.14 bằng Docker](contrack-svn-demo-docker-vi.md) và [Compose riêng](../deploy/contrack-environments/compose.svn-demo.yaml). Cấu hình này giữ URL `svn://10.166.136.7:3690/masked-dumps` để tiếp tục job hiện tại; hướng dẫn chuyển cổng có bước giữ cấu hình và kiểm tra HTTP/SVNAdmin của container cũ.
 
 ## Lỗi trong lúc đọc archive
 

@@ -35,6 +35,7 @@ class MaskedSVNError(RunnerError):
     def __init__(self, args, stderr, returncode):
         text = stderr.decode('utf-8', errors='replace')
         message = text.lower()
+        codes = sorted(set(re.findall(r'^svn(?:admin|look)?:\s*([EW]\d{6}):', text, flags=re.M)))
         category = 'OPERATION_FAILED'
         for name, phrases in (
             ('CONNECTION_REFUSED', ('connection refused', 'actively refused')),
@@ -49,6 +50,10 @@ class MaskedSVNError(RunnerError):
             if any(phrase in message for phrase in phrases):
                 category = name
                 break
+        # SVN_ERR_FS_UNSUPPORTED_FORMAT is more specific than the surrounding
+        # "unable to open repository" errors and is independent of server locale.
+        if 'E160043' in codes:
+            category = 'FORMAT_UNSUPPORTED'
         super().__init__('MASKED_SVN_' + category)
         self.stderr = stderr[-65536:]
         self.svn_diagnostic = {
@@ -57,7 +62,7 @@ class MaskedSVNError(RunnerError):
             'operation': args[1] if len(args) > 1 and args[1] in ('create', 'youngest', 'import', 'info', 'cat') else 'unknown',
             'access': 'network' if any(str(a).startswith('svn://') for a in args) else 'local',
             'exit_code': returncode,
-            'svn_codes': sorted(set(re.findall(r'^svn(?:admin|look)?:\s*([EW]\d{6}):', text, flags=re.M)))[:10],
+            'svn_codes': codes[:10],
         }
 
 
