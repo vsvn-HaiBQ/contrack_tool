@@ -46,6 +46,8 @@ const assert = require("node:assert/strict");
     await expect(page.getByText("Kiểm tra nguồn & số liệu", { exact: true })).toHaveCount(0);
     const reportTable = page.getByTestId("ticket-report-table");
     await expect(reportTable.locator("tbody.ticket-record")).toHaveCount(19);
+    await expect(reportTable.locator('.ticket-code a')).toHaveCount(0);
+    await expect(reportTable.locator('.ticket-code .unavailable').first()).toHaveAttribute('title', /Chưa có địa chỉ Redmine hợp lệ/);
     assert.deepEqual(await reportTable.locator(".ticket-summary > .row-number").allTextContents(), Array.from({ length: 19 }, (_, i) => String(i + 1)));
     for (const column of ["STT", "VSJP", "VSVN", "Tiêu đề", "Phụ trách", "Trạng thái", "Nội dung báo cáo", "Chi tiết"]) {
       await expect(reportTable.getByRole("columnheader", { name: column, exact: true })).toBeVisible();

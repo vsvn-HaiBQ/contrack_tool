@@ -302,7 +302,7 @@ const emit = defineEmits<{
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h4 class="text-base font-semibold text-[#171A20]">Roles</h4>
-            <p class="mt-1 text-sm text-[#5C5E62]">Choose which menus are available for each role.</p>
+            <p class="mt-1 text-sm text-[#5C5E62]">Choose which menus are available for each role. All roles can view published Daily Reports; Daily Report (edit) enables preparing and finalizing reports. PM and PA always have full Daily Report permissions.</p>
           </div>
           <button class="rounded border border-[#171A20] bg-[#171A20] px-3 py-2 text-sm font-medium text-white transition hover:bg-black" @click="emit('createRole')">
             Add Role
@@ -321,7 +321,8 @@ const emit = defineEmits<{
                 <input
                   type="checkbox"
                   class="size-3.5 accent-[#3E6AE1]"
-                  :checked="roleForm.permissions.includes(permission.key)"
+                  :checked="roleForm.permissions.includes(permission.key) || (permission.key === 'daily_report' && ['pm', 'pa'].includes(roleForm.name.trim().toLowerCase()))"
+                  :disabled="permission.key === 'daily_report' && ['pm', 'pa'].includes(roleForm.name.trim().toLowerCase())"
                   @change="emit('toggleRolePermission', permission.key)"
                 />
                 {{ permission.label }}

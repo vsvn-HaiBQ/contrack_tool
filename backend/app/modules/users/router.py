@@ -39,7 +39,7 @@ from app.modules.users.service import (
     serialize_local_paths,
     serialize_user_settings,
     update_password,
-    validate_permissions,
+    validate_role_permissions,
     validate_role,
     validate_password,
     validate_user_settings_input,
@@ -99,7 +99,7 @@ def create_role(
 ) -> Role:
     try:
         name = normalize_role_name(payload.name)
-        permissions = validate_permissions(payload.permissions)
+        permissions = validate_role_permissions(name, payload.permissions)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if name == "admin":
@@ -138,7 +138,7 @@ def update_role(
         raise HTTPException(status_code=400, detail="The admin role is built in and cannot be changed")
     try:
         new_name = normalize_role_name(payload.name)
-        permissions = validate_permissions(payload.permissions)
+        permissions = validate_role_permissions(new_name, payload.permissions)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if new_name == "admin":

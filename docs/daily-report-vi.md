@@ -1,6 +1,6 @@
 # Daily Report
 
-Màn hình: mục **Daily Report** riêng trên thanh menu, đường dẫn `/daily-report`. Tất cả thao tác chạy qua API FastAPI hiện có tại `/api/daily-reports`; không yêu cầu Node server trên máy PM hoặc Redmine API key. Dùng đăng nhập cookie, database và phân quyền menu của ConTrack.
+Màn hình: mục **Daily Report** riêng trên thanh menu, hiển thị cho mọi role đã đăng nhập. Người có quyền biên tập mở `/daily-report`; các role còn lại được chuyển đến `/daily-report/published` để xem báo cáo đã chốt. Tất cả thao tác chạy qua API FastAPI hiện có tại `/api/daily-reports`; không yêu cầu Node server trên máy PM hoặc Redmine API key. Dùng đăng nhập cookie, database và phân quyền của ConTrack.
 
 Phạm vi kiểm thử hiện tại: dùng **Nhập workbook** với file Excel người dùng cung cấp, chỉ đọc sheet **Estimate**, không cần cấu hình hoặc kết nối Box. Các sheet khác không tham gia báo cáo, kể cả khi có ánh xạ cũ. Ánh xạ cột mặc định bên dưới chỉ dành cho workbook mẫu; sẽ đối chiếu lại khi có file thực tế. Nếu cấu hình đã lưu còn tên sheet `Progress`, đổi thành `Estimate` trước khi nhập.
 
@@ -49,10 +49,16 @@ Kiểm thử Daily Report gồm mẫu giả lập không chứa dữ liệu dự
 ## Triển khai
 
 1. Cập nhật backend và frontend cùng phiên bản, rồi chạy `docker compose up -d --build`. Migration `sql/018_daily_reports.sql` được cơ chế migration hiện có áp dụng khi backend khởi động. Có thêm dependency Python `openpyxl==3.1.5`.
-2. Admin có quyền mặc định. Với PM dùng tài khoản riêng, vào **Settings → Admin Settings**, tạo role dành riêng PM và cấp menu **Daily Report**, rồi gán tài khoản PM vào role đó. Quyền này không tự cấp cho dev/qa. Dữ liệu nguồn, báo cáo và việc theo dõi được tách theo tài khoản PM; nên dùng một tài khoản PM xuyên suốt.
+2. Mọi role đã đăng nhập, bao gồm dev/qa và role tùy chỉnh, được xem chung báo cáo đã chốt. **Admin, PM và PA** có đầy đủ quyền Daily Report: cấu hình nguồn, nhập Excel/lấy Box, biên tập, duyệt, chốt, trình bày, phân tích và quản lý việc theo dõi. Backend tự tạo role `pm` và `pa` khi khởi động; nếu role đã tồn tại thì bổ sung `daily_report` và giữ các quyền khác. Hai role này luôn có quyền Daily Report, kể cả khi gửi yêu cầu lưu role thiếu quyền đó. Vào **Settings → Admin Settings → Users** để gán `pm` hoặc `pa` cho tài khoản. Role tùy chỉnh khác có thể được cấp **Daily Report (edit)** (`daily_report`). Nguồn, bản nháp, ghi chú PM và việc theo dõi được tách theo tài khoản người lập; nên dùng một tài khoản PM xuyên suốt.
 3. Trên Daily Report, bấm **Cấu hình nguồn** để ánh xạ cột của sheet `Estimate`, sau đó **Nhập workbook**. Box file ID có thể để trống khi kiểm thử bằng file tải lên.
 
 Chưa có địa chỉ/quyền truy cập server triển khai trong phiên làm việc này. Source và bản build đã được kiểm tra cục bộ; chưa cập nhật một server từ xa.
+
+## Xem báo cáo cho mọi role
+
+Người chỉ xem mở **Daily Report**, chọn báo cáo theo ngày và người lập trong danh sách **Báo cáo đã chốt**. Có thể đổi VI/JP và mở/thu gọn ticket. Danh sách hiển thị tối đa 180 bản đã chốt gần nhất. Người biên tập cũng có thể dùng nút **Xem báo cáo đã chốt** để mở cùng màn hình này.
+
+API đọc chung gồm `GET /api/daily-reports/shared/history` và `GET /api/daily-reports/shared/{id}/presentation`, đều yêu cầu đăng nhập. Nội dung đọc trực tiếp từ bản trình bày đã lưu tại thời điểm chốt. Bản nháp, ghi chú riêng, dòng Excel thô và đề xuất chưa duyệt được giữ trong luồng riêng của người lập. Các API nhập file, cấu hình, biên tập, chốt và theo dõi tiếp tục kiểm tra quyền `daily_report` ở backend; role chỉ xem nhận 403 khi gọi các thao tác đó.
 
 ## Kết nối Box
 
@@ -98,6 +104,10 @@ Các giả định cần đối chiếu workbook thật:
 - Chỉ ánh xạ `updated_at` khi đó là dấu cập nhật đáng tin theo ticket/công đoạn. Timestamp tải Box không được dùng để kết luận member cập nhật hoặc quên cập nhật.
 
 ## Luồng PM
+
+Màu nhóm và trạng thái thống nhất trong bảng chuẩn bị, trình bày và màn hình chỉ xem: **tím = Ưu tiên confirm**, **xanh dương = Đang tiến hành**, **cam = Pending**, **xám = Chưa tiến hành**, **xanh lá = Đã xong**. Nhãn chữ và số lượng vẫn hiển thị cùng màu; ticket Pending được ghim giữ nhãn Pending màu cam trong nhóm Ưu tiên confirm màu tím. Nội dung đã duyệt mang nhãn xanh lá, nội dung chưa duyệt mang nhãn cam.
+
+Mã VSJP/VSVN là liên kết mở ticket trong tab mới trên đúng Redmine JP/VN, sử dụng `redmine_jp_host` và `redmine_vn_host` trong **Settings → Admin Settings**. Nếu có nhiều mã, từng mã mở riêng ticket tương ứng; đường dẫn cài Redmine dạng `/redmine` được giữ nguyên. Khi chưa có host hợp lệ, mã vẫn hiển thị cùng gợi ý cấu hình thay vì tạo liên kết đoán. Liên kết dùng được trong bảng, báo cáo đã chốt, việc theo dõi và đề xuất Codex.
 
 1. Chọn ngày báo cáo và bấm **Lấy tiến độ từ Box** hoặc **Nhập workbook**. Mỗi lần nhập thành công tăng revision, giữ ghi chú PM và đặt lại duyệt nội dung do nguồn đã thay đổi. Bản nháp mới không thay đổi bản đã chốt.
 2. Mốc là bản đã chốt gần nhất **trước** ngày chọn. Backend tính chênh lệch từng công đoạn từ số gốc theo điểm phần trăm. Nếu thiếu một bên, hiển thị **Chưa có số để so sánh**. Không có thay đổi thì hiển thị **Chưa thấy thay đổi**. Timestamp cũ chỉ là mục cần PM xác nhận.

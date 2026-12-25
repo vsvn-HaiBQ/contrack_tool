@@ -59,9 +59,9 @@ test("admin gets the environment tool even when local tools are offline", () => 
 test("custom roles get only non-empty groups and menu visibility reacts to permission changes", () => {
   const user = reactive({ role: "release-coordinator", permissions: ["contrack_environments", "build_source"] });
   const groups = computed(() => groupRoutes(navigation.visibleMenuGroups(user, true, false)));
-  assert.deepEqual(groups.value, [["contrack-rebuild", ["contrack-environments"]]]);
+  assert.deepEqual(groups.value, [["contrack-rebuild", ["contrack-environments"]], ["daily-report", ["daily-report"]]]);
   user.permissions.splice(0, 1, "ticket_detail");
-  assert.deepEqual(groups.value, [["work", ["detail"]]]);
+  assert.deepEqual(groups.value, [["work", ["detail"]], ["daily-report", ["daily-report"]]]);
 });
 
 test("ConTrack Rebuild and Daily Report are direct menu entries with their existing permissions", () => {
@@ -71,13 +71,13 @@ test("ConTrack Rebuild and Daily Report are direct menu entries with their exist
     ["ConTrack Rebuild", true, "contrack_environments"],
     ["Daily Report", true, "daily_report"]
   ]);
-  assert.deepEqual(navigation.visibleMenuGroups({ role: "viewer", permissions: [] }, false, false), []);
+  assert.deepEqual(groupRoutes(navigation.visibleMenuGroups({ role: "viewer", permissions: [] }, false, false)), [["daily-report", ["daily-report"]]]);
   assert.equal(navigation.getMenuItem("contrack-masked-dump").label, "ConTrack Rebuild");
 });
 
 test("without Redmine keys, only tools that work without them are shown or routable", async () => {
   const user = { role: "qa", permissions: ["ticket_detail", "confluence_preview"] };
-  assert.deepEqual(groupRoutes(navigation.visibleMenuGroups(user, false, false)), [["documents", ["confluence-preview"]]]);
+  assert.deepEqual(groupRoutes(navigation.visibleMenuGroups(user, false, false)), [["documents", ["confluence-preview"]], ["daily-report", ["daily-report"]]]);
   const { router } = createTestRouter(user, { hasRedmineKeys: false });
   await router.push("/tickets/detail/42");
   assert.equal(router.currentRoute.value.name, "settings");
@@ -97,12 +97,39 @@ test("after session bootstrap a denied deep link goes to the first granted tool"
   assert.equal(router.currentRoute.value.name, "contrack-environments");
 });
 
-test("a local-only role lands on Settings while the local server is down", async () => {
+test("a local-only role can view published reports while the local server is down", async () => {
   const { router } = createTestRouter({ role: "builder", permissions: ["build_source"] });
   await router.push({ name: "home" });
-  assert.equal(router.currentRoute.value.name, "settings");
+  assert.equal(router.currentRoute.value.name, "daily-report-published");
   await router.push("/build-source");
-  assert.equal(router.currentRoute.value.name, "settings");
+  assert.equal(router.currentRoute.value.name, "daily-report-published");
+});
+
+test("every role can open published reports while editing remains permission-based", async () => {
+  for (const role of ["dev", "qa", "custom-viewer"]) {
+    const user = { role, permissions: [] };
+    assert.equal(navigation.canEditDailyReport(user), false);
+    const { router } = createTestRouter(user, { hasRedmineKeys: false });
+    await router.push("/daily-report");
+    assert.equal(router.currentRoute.value.name, "daily-report-published");
+    await router.push("/daily-report/published");
+    assert.equal(router.currentRoute.value.name, "daily-report-published");
+  }
+  assert.equal(navigation.canEditDailyReport({ role: "admin", permissions: [] }), true);
+  for (const role of ["pm", "pa"]) {
+    assert.equal(navigation.canEditDailyReport({ role, permissions: [] }), true);
+    const editor = createTestRouter({ role, permissions: [] }, { hasRedmineKeys: false });
+    await editor.router.push("/daily-report");
+    assert.equal(editor.router.currentRoute.value.name, "daily-report");
+  }
+  assert.equal(navigation.canEditDailyReport({ role: "coordinator", permissions: ["daily_report"] }), true);
+  assert.equal(navigation.canEditDailyReport(null), false);
+  const editor = createTestRouter({ role: "coordinator", permissions: ["daily_report"] }, { hasRedmineKeys: false });
+  await editor.router.push("/daily-report");
+  assert.equal(editor.router.currentRoute.value.name, "daily-report");
+  const guest = createTestRouter(null);
+  await guest.router.push("/daily-report/published");
+  assert.equal(guest.router.currentRoute.value.name, "login");
 });
 
 test("masked dump deep links share ConTrack permission and work without Redmine keys", async () => {

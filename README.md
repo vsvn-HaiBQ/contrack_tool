@@ -16,7 +16,7 @@ Operational web app for JP/VN ticket flow, logtime, and pull request management.
 - User settings and system settings
 - JP to VN sync workflow
 - Managed ticket detail and ticket links, with server pagination and JP ID filtering in All/Following (10 rows by default). A search with no Following results switches to All when matching tickets exist there.
-- Logtime grid
+- Logtime grid with per-ticket Hide/Show: hidden groups show a dimmed story row, with child tasks and edit controls collapsed. Visibility is remembered per account in the current browser; entered hours, totals and saving are preserved.
 - Pull request creation flow; Verify PR shows an existing PR for the same source/base branches in PR Result, preferring open PRs over the latest closed/merged PR
 
 ## Workspace navigation
@@ -33,7 +33,7 @@ Administrators can grant tool access per role in **Settings → Admin Settings**
 
 ## Module architecture
 
-Daily Report is available directly from the **Daily Report** menu (`/daily-report`) for admins and roles explicitly granted `daily_report`. It imports a configurable Box Excel workbook, compares finalized daily snapshots, persists PM follow-ups, and presents approved VI/JP content. See [Daily Report setup, workflow and verification](docs/daily-report-vi.md), including the optional server-side Codex CLI Docker override.
+Daily Report is available directly from the **Daily Report** menu for every signed-in role. Readers open `/daily-report/published` to view finalized reports across authors in VI/JP. Admins, **PM**, **PA**, and roles granted **Daily Report (edit)** (`daily_report`) can prepare their own reports at `/daily-report`, import Excel, manage PM follow-ups and finalize snapshots. The backend creates `pm`/`pa` at startup and ensures they retain full Daily Report access while preserving other assigned permissions. Drafts and PM notes remain private to the author. See [Daily Report setup, workflow and verification](docs/daily-report-vi.md), including the optional server-side Codex CLI Docker override.
 
 Backend:
 

@@ -1,0 +1,6 @@
+.dr-tone{--dr-ink:#475569;--dr-bg:#f1f5f9;--dr-border:#cbd5e1}
+.dr-tone[data-report-tone=confirm]{--dr-ink:#6d28d9;--dr-bg:#f5f3ff;--dr-border:#c4b5fd}
+.dr-tone[data-report-tone=active]{--dr-ink:#1d4ed8;--dr-bg:#eff6ff;--dr-border:#93c5fd}
+.dr-tone[data-report-tone=pending]{--dr-ink:#92400e;--dr-bg:#fffbeb;--dr-border:#fbbf24}
+.dr-tone[data-report-tone=done]{--dr-ink:#166534;--dr-bg:#f0fdf4;--dr-border:#86efac}
+.dr-tone[data-report-tone=danger]{--dr-ink:#b91c1c;--dr-bg:#fef2f2;--dr-border:#fca5a5}

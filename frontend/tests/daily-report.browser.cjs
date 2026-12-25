@@ -25,6 +25,18 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
   page.on("pageerror", e => errors.push(e.message));
   page.on("request", r => { if (r.url().includes("/daily-reports/") && r.method() !== "GET") mutations.push(r.url()); });
   const base = process.env.DAILY_TEST_URL || "http://127.0.0.1:8019";
+  const jpTicket = id => `https://redmine-jp.example.test/redmine/issues/${id}`;
+  const vnTicket = id => `https://redmine-vn.example.test/issues/${id}`;
+  const colors = { confirm: 'rgb(109, 40, 217)', active: 'rgb(29, 78, 216)', pending: 'rgb(146, 64, 14)', new: 'rgb(71, 85, 105)', done: 'rgb(22, 101, 52)' };
+  const color = locator => locator.evaluate(element => getComputedStyle(element).color);
+  const openTicket = async (link, expected, context = page.context()) => {
+    const opened = context.waitForEvent('page');
+    await link.click();
+    const popup = await opened;
+    await popup.waitForURL(expected);
+    assert.equal(popup.url(), expected);
+    await popup.close();
+  };
   const expectVisible = async (locator) => { await locator.waitFor({ state: "visible" }); };
   const response = (part, method = "POST") => page.waitForResponse(r => r.url().includes(`/daily-reports/${part}`) && r.request().method() === method && r.status() < 400);
   const setDay = async (day) => { const loaded = response(day, "GET"); await page.getByLabel("Ngày báo cáo", { exact: true }).fill(day); await page.getByLabel("Ngày báo cáo", { exact: true }).press("Tab"); await loaded; await expect(page.locator('input[type="file"]')).toBeEnabled(); };
@@ -38,6 +50,13 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.waitForURL(url => !url.pathname.includes("login"));
     // Go through the real permission-aware menu after login.
     await page.getByRole("link", { name: "Daily Report", exact: true }).click();
+    await expectVisible(page.getByTestId("daily-prepare"));
+    for (const host of ['redmine-jp.example.test', 'redmine-vn.example.test']) {
+      await page.context().route(`https://${host}/**`, route => route.fulfill({ contentType: 'text/html', body: '<title>Local Redmine navigation fixture</title>' }));
+    }
+    const hostsSaved = await page.request.put(`${base}/api/settings/system`, { data: { values: { redmine_jp_host: 'https://redmine-jp.example.test/redmine/', redmine_vn_host: 'https://redmine-vn.example.test/' } } });
+    assert.equal(hostsSaved.status(), 200);
+    await page.reload();
     await expectVisible(page.getByTestId("daily-prepare"));
     const initialMutations = mutations.length;
     await page.getByTestId("daily-language-toggle").click();
@@ -67,9 +86,22 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     console.log("PASS New has its own Not started group; star/unstar restores the correct group");
     const pending = page.locator("tbody.ticket-record").filter({ hasText: "#8568" });
     await expect(pending).toHaveAttribute("data-report-group", "pending");
+    const jpLink = pending.locator('.ticket-code').first().getByRole('link');
+    const vnLink = pending.locator('.ticket-code').nth(1).getByRole('link');
+    await expect(jpLink).toHaveAttribute('href', jpTicket(8568));
+    await expect(vnLink).toHaveAttribute('href', vnTicket(12001));
+    await expect(jpLink).toHaveAttribute('target', '_blank');
+    await openTicket(jpLink, jpTicket(8568));
+    await openTicket(vnLink, vnTicket(12001));
+    await expect(pending.locator('.ticket-body')).toHaveCount(0);
+    assert.equal(await color(pending.locator('.status-label')), colors.pending);
+    assert.equal(await color(page.locator('.report-group-row[data-report-group="active"] .group-toggle')), colors.active);
+    assert.equal(await color(page.locator('.report-group-row[data-report-group="new"] .group-toggle')), colors.new);
     await expect(pending.locator(".ticket-summary > td").first().locator(".ticket-star")).toHaveAttribute("aria-pressed", "false");
     await pending.locator(".ticket-star").click();
     await expect(pending).toHaveAttribute("data-report-group", "confirm");
+    assert.equal(await color(pending.locator('.group-toggle')), colors.confirm);
+    assert.equal(await color(pending.locator('.status-label')), colors.pending);
     await expect(page.locator("tbody.ticket-record").first()).toHaveAttribute("data-report-group", "confirm");
     await expect(pending.locator(".ticket-star")).toHaveAttribute("aria-pressed", "true");
     await expect(pending.locator(".ticket-body")).toHaveCount(0);
@@ -96,6 +128,13 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await page.getByRole("button", { name: "Trình bày ↗" }).click();
     const present = page.getByTestId("daily-presentation");
     await expectVisible(present);
+    for (const [tone, expected] of Object.entries(colors)) {
+      assert.equal(await color(present.locator(`.group-title[data-report-tone="${tone}"]`)), expected);
+    }
+    const presentedPending = present.locator('details.ticket').filter({ hasText: 'JP:8568' });
+    await openTicket(presentedPending.getByRole('link', { name: 'Mở ticket trên Redmine JP:8568', exact: true }), jpTicket(8568));
+    await expect(presentedPending).toHaveAttribute('open');
+    console.log('PASS consistent group/status colors; JP/VN ticket links open correct Redmine tabs without changing report expansion');
     assert.deepEqual(await present.locator(".present-group").evaluateAll(items => items.map(item => item.dataset.reportGroup)), ["confirm", "active", "pending", "new", "done"]);
     await expect(present.locator('.present-group[data-report-group="new"] .group-title')).toContainText("Chưa tiến hành");
     await expect(present.locator('.present-group[data-report-group="new"] details.ticket')).toHaveCount(1);
@@ -203,6 +242,46 @@ for name,dev in [('before',.68),('after',.76),('later',.95)]:
     await expect(page.getByTestId("daily-presentation").locator('.present-group[data-report-group="new"] > details')).not.toHaveAttribute("open");
     await expectVisible(page.getByTestId("daily-presentation").getByText("— → 68%", { exact: true }));
     console.log("PASS legacy four-group and six-group published snapshots keep their saved groups");
+    await page.getByRole("button", { name: "Về chuẩn bị", exact: true }).click();
+    await page.getByRole("button", { name: "Xem báo cáo đã chốt", exact: true }).click();
+    await expectVisible(page.getByTestId("daily-readonly"));
+    await expectVisible(page.getByRole("button", { name: "Về chuẩn bị", exact: true }));
+    console.log("PASS editors can open the shared finalized report viewer");
+
+    const memberContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+    const member = await memberContext.newPage();
+    await memberContext.route('https://redmine-jp.example.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Local Redmine reader fixture</title>' }));
+    const forbiddenReaderRequests = [];
+    member.on("pageerror", e => errors.push(e.message));
+    member.on("request", r => { if (r.url().includes("/daily-reports/") && (r.method() !== "GET" || !r.url().includes("/daily-reports/shared/"))) forbiddenReaderRequests.push(r.url()); });
+    await member.goto(`${base}/login`);
+    await member.locator('input:not([type="password"])').fill("daily-member");
+    await member.locator('input[type="password"]').fill("DailyReport-test-123!");
+    await member.getByRole("button", { name: "Login", exact: true }).click();
+    await member.waitForURL(url => !url.pathname.includes("login"));
+    await member.getByRole("link", { name: "Daily Report", exact: true }).click();
+    const readonly = member.getByTestId("daily-readonly");
+    await expectVisible(readonly);
+    await expect(member).toHaveURL(/\/daily-report\/published$/);
+    await expect(readonly.getByLabel("Báo cáo đã chốt", { exact: true }).locator("option")).toHaveCount(1);
+    await expect(readonly.locator(".report-meta")).toContainText("daily-pm");
+    await expectVisible(readonly.getByText("Chờ VSJP quyết định phần bổ sung 40h", { exact: true }));
+    await expectVisible(readonly.getByText("— → 68%", { exact: true }));
+    const readerLink = readonly.getByRole('link', { name: 'Mở ticket trên Redmine JP:8568', exact: true });
+    await expect(readerLink).toHaveAttribute('href', jpTicket(8568));
+    await openTicket(readerLink, jpTicket(8568), memberContext);
+    await expect(readonly.locator('input, textarea, .ticket-star, .editor-toolbar, .analysis-job')).toHaveCount(0);
+    await expect(readonly.getByRole("button", { name: /Chốt báo cáo|Lưu nháp|Nhập workbook|Cấu hình nguồn|Phân tích bản nháp|Về chuẩn bị/ })).toHaveCount(0);
+    assert.ok(!(await readonly.innerText()).includes("PM PRIVATE"));
+    await member.getByTestId("daily-language-toggle").click();
+    await expectVisible(readonly.getByText("VSJPの追加40時間の判断待ち", { exact: true }));
+    await member.screenshot({ path: path.join(artifacts, "readonly-jp.png"), fullPage: true });
+    await member.goto(`${base}/daily-report`);
+    await expect(member).toHaveURL(/\/daily-report\/published$/);
+    await expectVisible(readonly.getByText("VSJPの追加40時間の判断待ち", { exact: true }));
+    assert.deepEqual(forbiddenReaderRequests, []);
+    await memberContext.close();
+    console.log("PASS member sees shared approved VI/JP report through menu/direct link; no private draft requests, write controls, PM notes or API mutations");
     assert.deepEqual(errors, []);
     console.log("PASS no browser runtime errors");
   } catch (error) {

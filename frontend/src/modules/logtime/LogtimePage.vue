@@ -19,7 +19,27 @@ const loading = ref(false);
 const saving = ref(false);
 const creatingChild = ref(false);
 const quickCreateForms = ref<QuickCreateDraft[]>([]);
+const hiddenTicketIds = ref<number[]>([]);
+const visibilityStorageKey = computed(() => sessionState.me ? `contrack.logtime.hidden-tickets.${sessionState.me.id}` : null);
 let quickCreateDraftId = 0;
+
+watch(visibilityStorageKey, (key) => {
+  hiddenTicketIds.value = [];
+  if (!key) return;
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(key) || "[]");
+    if (Array.isArray(stored)) hiddenTicketIds.value = [...new Set(stored.filter((id): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0))];
+  } catch { /* Visibility still works when browser storage is unavailable. */ }
+}, { immediate: true });
+
+function toggleTicket(issueId: number) {
+  hiddenTicketIds.value = hiddenTicketIds.value.includes(issueId)
+    ? hiddenTicketIds.value.filter(id => id !== issueId)
+    : [...hiddenTicketIds.value, issueId];
+  try {
+    if (visibilityStorageKey.value) localStorage.setItem(visibilityStorageKey.value, JSON.stringify(hiddenTicketIds.value));
+  } catch { /* Keep the current view usable without persisted preferences. */ }
+}
 
 const activityDefaults = [
   { activity: "Development", pattern: /(?<![A-Za-z])(dev|development|code)(?![A-Za-z])/i, aliases: ["Development", "Dev"] },
@@ -318,6 +338,7 @@ watch(logtimeDate, async () => {
   <LogtimeView
     :logtime-date="logtimeDate"
     :rows="rows"
+    :hidden-ticket-ids="hiddenTicketIds"
     :activities="activities"
     :status-options="statusOptions"
     :assignee-options="assigneeOptions"
@@ -332,6 +353,7 @@ watch(logtimeDate, async () => {
     @shift-date="shiftDate"
     @go-today="goToday"
     @save="save"
+    @toggle-ticket="toggleTicket"
     @open-quick-create="openQuickCreate"
     @cancel-quick-create="cancelQuickCreate"
     @create-child-ticket="createChildTicket"

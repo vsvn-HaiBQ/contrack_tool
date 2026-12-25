@@ -14,7 +14,7 @@ import NotesPage from "./modules/notes/NotesPage.vue";
 import AuditPage from "./modules/audit/AuditPage.vue";
 import { hasRequiredRedmineKeys, sessionReady, sessionState } from "./shared/session";
 import { localServerApi } from "./shared/localServer";
-import { getMenuItem, hasMenuPermission, homeRouteName } from "./modules/layout/navigation";
+import { canEditDailyReport, getMenuItem, hasMenuPermission, homeRouteName } from "./modules/layout/navigation";
 
 const router = createRouter({
   history: createWebHistory(),
@@ -40,6 +40,7 @@ const router = createRouter({
         { path: "document-translation", name: "document-translation", component: DocumentTranslationPage, meta: { keepAlive: true } },
         { path: "notes", name: "notes", component: NotesPage },
         { path: "daily-report", name: "daily-report", component: () => import("./modules/daily_report/DailyReportPage.vue") },
+        { path: "daily-report/published", name: "daily-report-published", component: () => import("./modules/daily_report/DailyReportViewer.vue") },
         { path: "audit", name: "audit", component: AuditPage },
         { path: "contrack-environments", name: "contrack-environments", component: () => import("./modules/contrack_environments/ConTrackEnvironmentsPage.vue") },
         { path: "contrack-environments/masked-dump", name: "contrack-masked-dump", component: () => import("./modules/contrack_environments/MaskedDumpPage.vue") },
@@ -66,6 +67,9 @@ router.beforeEach(async (to) => {
     return to.name === "login" || { name: "login" };
   }
   const hasRedmineKeys = hasRequiredRedmineKeys();
+  if (to.name === "daily-report" && !canEditDailyReport(user)) {
+    return { name: "daily-report-published" };
+  }
   const item = getMenuItem(to.name);
   if (to.name === "login" || (item && !hasMenuPermission(user, item))) {
     return { name: homeRouteName(user, hasRedmineKeys) };

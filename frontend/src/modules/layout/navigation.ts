@@ -6,6 +6,7 @@ type MenuItem = {
   permission: string;
   requiresNode?: boolean;
   worksWithoutRedmine?: boolean;
+  viewForAllRoles?: boolean;
 };
 
 export type MenuGroup = {
@@ -63,7 +64,7 @@ const menuGroups: MenuGroup[] = [
     icon: "M6 3h12a1 1 0 0 1 1 1v17H5V4a1 1 0 0 1 1-1ZM9 8h6m-6 4h6m-6 4h3",
     direct: true,
     items: [
-      { routeName: "daily-report", label: "Daily Report", permission: "daily_report", worksWithoutRedmine: true }
+      { routeName: "daily-report", label: "Daily Report", permission: "daily_report", worksWithoutRedmine: true, viewForAllRoles: true }
     ]
   }
 ];
@@ -79,11 +80,16 @@ const homeRouteOrder = [
 
 export function getMenuItem(routeName: unknown) {
   if (routeName === "contrack-masked-dump") return menuByRoute.get("contrack-environments");
+  if (routeName === "daily-report-published") return menuByRoute.get("daily-report");
   return typeof routeName === "string" ? menuByRoute.get(routeName) : undefined;
 }
 
 export function hasMenuPermission(user: User, item: MenuItem) {
-  return user.role === "admin" || (user.permissions?.includes(item.permission) ?? false);
+  return !!item.viewForAllRoles || user.role === "admin" || (user.permissions?.includes(item.permission) ?? false);
+}
+
+export function canEditDailyReport(user: User | null) {
+  return !!user && (["admin", "pm", "pa"].includes(user.role) || (user.permissions?.includes("daily_report") ?? false));
 }
 
 export function visibleMenuGroups(user: User | null, hasRedmineKeys: boolean, nodeOnline: boolean) {

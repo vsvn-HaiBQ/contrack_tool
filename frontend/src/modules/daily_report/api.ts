@@ -2,6 +2,8 @@ import { http } from "../../shared/http";
 
 const root = "/daily-reports";
 export const dailyApi = {
+  sharedHistory: () => http<SharedReport[]>(`${root}/shared/history`),
+  sharedPresentation: (id: number) => http<Presentation>(`${root}/shared/${id}/presentation`),
   config: () => http<SourceConfig>(`${root}/config`),
   saveConfig: (config: SourceConfig) => http<SourceConfig>(`${root}/config`, { method: "PUT", body: JSON.stringify(config) }),
   history: () => http<{ date: string; published: boolean }[]>(`${root}/history`),
@@ -72,6 +74,7 @@ export type Report = {
   jobs: { id: string; revision: number; status: string; stale: boolean; error?: string; result?: { suggestions: Suggestion[] } }[];
 };
 export type Presentation = { report_date: string; baseline_date: string | null; source: Source; groups: Record<string, Ticket[]> };
+export type SharedReport = { id: number; report_date: string; published_at: string; author: { id: number; username: string } };
 
 export const emptyEditorial = (): Editorial => ({
   pinned: false, position: 0, approved: false, internal_note: "", summary_vi: "", summary_jp: "", impact_vi: "", impact_jp: "",

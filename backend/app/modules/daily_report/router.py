@@ -8,7 +8,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.dependencies import require_menu_permission
+from app.dependencies import get_current_user, require_menu_permission
 from app.models import User
 from app.modules.audit.service import write_audit_log
 from app.modules.box.service import BoxClientError, BoxConfigError
@@ -20,7 +20,24 @@ from .schemas import EditDraft, FollowUpIn, Revision, SourceConfig
 from .workbook import MAX_BYTES
 
 actor = require_menu_permission("daily_report")
-router = APIRouter(prefix="/daily-reports", tags=["daily-reports"], dependencies=[Depends(actor)])
+router = APIRouter(prefix="/daily-reports", tags=["daily-reports"], dependencies=[Depends(get_current_user)])
+
+
+@router.get("/shared/history")
+def shared_history(db: Session = Depends(get_db)):
+    rows = (db.query(DailyReport, User.username).join(User, DailyReport.user_id == User.id)
+            .filter(DailyReport.published_at.is_not(None), DailyReport.published.is_not(None))
+            .order_by(DailyReport.report_date.desc(), DailyReport.published_at.desc(), DailyReport.id.desc()).limit(180).all())
+    return [{"id": report.id, "report_date": report.report_date.isoformat(), "published_at": report.published_at.isoformat(),
+             "author": {"id": report.user_id, "username": username}} for report, username in rows]
+
+
+@router.get("/shared/{report_id}/presentation")
+def shared_presentation(report_id: int, db: Session = Depends(get_db)):
+    report = db.get(DailyReport, report_id)
+    if not report or not report.published_at or not report.published:
+        raise HTTPException(404, "Ngày này chưa có bản đã chốt")
+    return report.published["presentation"]
 
 
 @router.get("/config")
@@ -46,7 +63,7 @@ def history(db: Session = Depends(get_db), user: User = Depends(actor)):
 
 
 @router.get("/sample-workbook")
-def sample_workbook():
+def sample_workbook(_: User = Depends(actor)):
     from .sample import sample_bytes
     return StreamingResponse(BytesIO(sample_bytes()), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": 'attachment; filename="daily-report-sample.xlsx"'})

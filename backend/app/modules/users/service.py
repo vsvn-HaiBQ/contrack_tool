@@ -19,15 +19,18 @@ MENU_PERMISSIONS = (
     ("document_translation", "Translate Docs"),
     ("logtime", "Logtime"),
     ("notes", "Notes"),
-    ("daily_report", "Daily Report"),
+    ("daily_report", "Daily Report (edit)"),
     ("audit", "Audit Logs"),
     ("contrack_environments", "ConTrack Rebuild"),
 )
 MENU_PERMISSION_KEYS = frozenset(key for key, _ in MENU_PERMISSIONS)
+DAILY_REPORT_EDITOR_ROLES = frozenset({"pm", "pa"})
 DEFAULT_ROLE_PERMISSIONS = {
     "admin": [key for key, _ in MENU_PERMISSIONS],
     "dev": [key for key, _ in MENU_PERMISSIONS if key not in {"audit", "daily_report"}],
     "qa": ["ticket_detail", "ticket_sync", "confluence_preview", "document_translation", "logtime", "notes"],
+    "pm": ["daily_report"],
+    "pa": ["daily_report"],
 }
 _ROLE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 
@@ -55,9 +58,17 @@ def validate_permissions(permissions: list[str]) -> list[str]:
 
 def ensure_default_roles(db: Session) -> None:
     for name, permissions in DEFAULT_ROLE_PERMISSIONS.items():
-        if not db.get(Role, name):
+        role = db.get(Role, name)
+        if not role:
             db.add(Role(name=name, permissions=permissions))
+        elif name in DAILY_REPORT_EDITOR_ROLES and "daily_report" not in (role.permissions or []):
+            role.permissions = [*(role.permissions or []), "daily_report"]
     db.commit()
+
+
+def validate_role_permissions(role: str, permissions: list[str]) -> list[str]:
+    required = ["daily_report"] if role in DAILY_REPORT_EDITOR_ROLES else []
+    return validate_permissions([*permissions, *required])
 
 
 def validate_role(db: Session, role: str) -> str:
@@ -71,7 +82,7 @@ def role_permissions(db: Session, role: str) -> list[str]:
     if role == "admin":
         return [key for key, _ in MENU_PERMISSIONS]
     definition = db.get(Role, role)
-    return validate_permissions(list(definition.permissions or [])) if definition else []
+    return validate_role_permissions(role, list(definition.permissions or [])) if definition else []
 
 
 def create_user_record(db: Session, *, username: str, password: str, role: str) -> User:

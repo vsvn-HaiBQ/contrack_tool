@@ -12,10 +12,13 @@ from openpyxl import load_workbook
 
 from daily_report_harness import WebHarness
 from app.core.config import settings
+from app.models import Role, User
+from app.modules.daily_report.models import DailyReport
 from app.modules.daily_report.schemas import SourceConfig, default_config
 from app.modules.daily_report.sample import sample_bytes
 from app.modules.daily_report.workbook import identifiers, read_workbook
 from app.modules.daily_report.comparison import presentation, report_group
+from app.modules.users.service import ensure_default_roles, role_permissions
 
 
 def workbook_with(changes, dev=0.68):
@@ -259,6 +262,110 @@ class DailyReportWebTests(unittest.TestCase):
         conflict = self.client.put(f"{self.root}/2026-12-24/draft", json={"revision": 0, "editorials": {}, "acknowledgements": {}})
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(self.read("2026-12-24")["revision"], result["revision"])
+
+    def test_all_roles_can_view_shared_finalized_reports_but_not_drafts_or_mutations(self):
+        report = self.upload("2026-12-24")
+        key = report["draft"]["tickets"][0]["key"]
+        report["draft"]["editorials"][key] = {"pinned": True, "approved": True, "summary_vi": "Nội dung chia sẻ đã duyệt", "internal_note": "PRIVATE PM NOTE"}
+        self.save("2026-12-24", report)
+        published = self.publish("2026-12-24")
+        draft = self.upload("2026-12-25")
+        self.upload("2026-12-24", sample_bytes(.95))
+        config = self.client.get(f"{self.root}/config").json()
+        followup = {"ticket_key": key, "question": "Question", "responsible": "VSJP", "status": "open", "outcome": ""}
+        with self.harness.sessions() as db:
+            db.add(Role(name="read-only-reviewer", permissions=[]))
+            member_id = db.query(User).filter_by(username="daily-member").one().id
+            db.commit()
+        with TestClient(self.harness.app) as viewer:
+            self.assertEqual(viewer.get(f"{self.root}/shared/history").status_code, 401)
+            self.assertEqual(viewer.get(f"{self.root}/shared/{report['id']}/presentation").status_code, 401)
+            viewer.post("/api/auth/login", json={"username": "daily-member", "password": "DailyReport-test-123!"})
+            for role in ["dev", "qa", "read-only-reviewer"]:
+                with self.subTest(role=role):
+                    with self.harness.sessions() as db:
+                        db.get(User, member_id).role = role
+                        db.commit()
+                    history = viewer.get(f"{self.root}/shared/history")
+                    self.assertEqual(history.status_code, 200, history.text)
+                    self.assertEqual([item["id"] for item in history.json()], [report["id"]])
+                    self.assertEqual(history.json()[0]["author"]["username"], "daily-pm")
+                    response = viewer.get(f"{self.root}/shared/{report['id']}/presentation")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), published)
+                    self.assertNotIn("PRIVATE PM NOTE", response.text)
+                    self.assertEqual(viewer.get(f"{self.root}/shared/{draft['id']}/presentation").status_code, 404)
+                    for endpoint in ["config", "history", "2026-12-24", "2026-12-24/presentation", "sample-workbook"]:
+                        self.assertEqual(viewer.get(f"{self.root}/{endpoint}").status_code, 403, endpoint)
+                    requests = [
+                        ("PUT", "config", config),
+                        ("PUT", "2026-12-24/draft", {"revision": 0, "editorials": {}, "acknowledgements": {}}),
+                        *[("POST", f"2026-12-24/{action}", {"revision": 0}) for action in ["fetch", "publish", "analyze"]],
+                        ("POST", "2026-12-24/followups", followup),
+                        ("PUT", "2026-12-24/followups/1", followup),
+                    ]
+                    for method, endpoint, body in requests:
+                        self.assertEqual(viewer.request(method, f"{self.root}/{endpoint}", json=body).status_code, 403, endpoint)
+                    response = viewer.post(f"{self.root}/2026-12-24/upload", data={"revision": 0}, files={"file": ("estimate.xlsx", sample_bytes())})
+                    self.assertEqual(response.status_code, 403)
+        with self.harness.sessions() as db:
+            self.assertEqual(db.query(DailyReport).filter_by(user_id=member_id).count(), 0)
+
+    def test_pm_pa_roles_are_seeded_and_existing_permissions_are_preserved(self):
+        roles = {role["name"]: role["permissions"] for role in self.client.get("/api/users/roles").json()["items"]}
+        self.assertEqual(roles["pm"], ["daily_report"])
+        self.assertEqual(roles["pa"], ["daily_report"])
+        with self.harness.sessions() as db:
+            db.get(Role, "pm").permissions = ["notes"]
+            db.get(Role, "pa").permissions = []
+            db.commit()
+            self.assertEqual(role_permissions(db, "pm"), ["notes", "daily_report"])
+            self.assertEqual(role_permissions(db, "pa"), ["daily_report"])
+            ensure_default_roles(db)
+            ensure_default_roles(db)
+            self.assertEqual(db.get(Role, "pm").permissions, ["notes", "daily_report"])
+            self.assertEqual(db.get(Role, "pa").permissions, ["daily_report"])
+        for role in ["pm", "pa"]:
+            updated = self.client.put(f"/api/users/roles/{role}", json={"name": role.upper(), "permissions": ["notes"]})
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(updated.json()["permissions"], ["notes", "daily_report"])
+
+    def test_pm_and_pa_can_be_assigned_and_use_full_daily_report_workflow(self):
+        for role in ["pm", "pa"]:
+            with self.subTest(role=role):
+                username = f"report-editor-{role}"
+                created = self.client.post("/api/users", json={"username": username, "password": "DailyReport-test-123!", "role": "dev"})
+                self.assertEqual(created.status_code, 200, created.text)
+                assigned = self.client.put(f"/api/users/{created.json()['id']}/role", json={"role": role.upper()})
+                self.assertEqual(assigned.status_code, 200, assigned.text)
+                self.assertEqual(assigned.json()["role"], role)
+                with TestClient(self.harness.app) as editor:
+                    self.assertEqual(editor.post("/api/auth/login", json={"username": username, "password": "DailyReport-test-123!"}).status_code, 200)
+                    self.assertEqual(editor.get("/api/auth/me").json()["user"]["permissions"], ["daily_report"])
+                    self.assertEqual(editor.get("/api/users/roles").status_code, 403)
+                    config = editor.get(f"{self.root}/config")
+                    self.assertEqual(config.status_code, 200)
+                    self.assertEqual(editor.put(f"{self.root}/config", json=config.json()).status_code, 200)
+                    uploaded = editor.post(f"{self.root}/2026-12-25/upload", data={"revision": 0}, files={"file": ("estimate.xlsx", sample_bytes())})
+                    self.assertEqual(uploaded.status_code, 200, uploaded.text)
+                    report = uploaded.json()
+                    key = report["draft"]["tickets"][0]["key"]
+                    saved = editor.put(f"{self.root}/2026-12-25/draft", json={"revision": report["revision"], "editorials": {key: {"pinned": True, "approved": True, "summary_vi": f"Báo cáo của {role}", "summary_jp": f"{role}の報告"}}, "acknowledgements": {}})
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    followup = {"ticket_key": key, "question": "Xác nhận 40h?", "responsible": "VSJP", "status": "open", "outcome": ""}
+                    follow = editor.post(f"{self.root}/2026-12-25/followups", json=followup)
+                    self.assertEqual(follow.status_code, 201, follow.text)
+                    followup.update(status="resolved", outcome="Đã xác nhận")
+                    self.assertEqual(editor.put(f"{self.root}/2026-12-25/followups/{follow.json()['id']}", json=followup).status_code, 200)
+                    revision = editor.get(f"{self.root}/2026-12-25").json()["revision"]
+                    with patch.object(settings, "daily_codex_command", "test-only-no-provider"), patch.object(settings, "daily_codex_model", "test-only"), patch("app.modules.daily_report.router.execute_job"):
+                        self.assertEqual(editor.post(f"{self.root}/2026-12-25/analyze", json={"revision": revision}).status_code, 202)
+                    fetched = editor.post(f"{self.root}/2026-12-25/fetch", json={"revision": revision})
+                    self.assertEqual(fetched.status_code, 200, fetched.text)
+                    finalized = editor.post(f"{self.root}/2026-12-25/publish", json={"revision": fetched.json()["revision"]})
+                    self.assertEqual(finalized.status_code, 200, finalized.text)
+                    self.assertEqual(finalized.json()["groups"]["confirm"][0]["editorial"]["summary_vi"], f"Báo cáo của {role}")
+                    self.assertEqual(editor.get(f"{self.root}/2026-12-25/presentation").json(), finalized.json())
 
     def test_backfilled_baseline_is_recomputed_before_finalize(self):
         first = self.upload("2026-12-24", sample_bytes(0.76))
