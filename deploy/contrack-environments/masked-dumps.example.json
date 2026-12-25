@@ -5,6 +5,7 @@
     "postgres_major": 16,
     "repositories_root": "runtime/repositories/masked-dumps",
     "public_url": "svn://10.166.136.7:3690",
+    "svn_compatible_version": "",
     "application_url": "",
     "max_files": 10000,
     "tree_files_query_mode": "unknown",

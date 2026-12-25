@@ -4,6 +4,7 @@ No existing database/server is contacted. Set CT_MASKED_PG_BIN to installed Post
 Docker's resource/isolation arguments have separate unit contract tests.
 """
 import io
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -127,12 +128,20 @@ UPDATE file SET hash_commit='SOURCE_GIT_COMMIT' WHERE project_id='p1';
                 self.s = MaskedDumpService(self.settings, LocalBridge(host))
                 actual_svn = SVNRepositories._command
                 fail_svn_endpoint = repository_mode == 'github_to_svn'
+                legacy_reader = repository_mode == 'github_to_svn'
                 def svn_command(args):
                     nonlocal fail_svn_endpoint
                     prefix = 'svn://demo.internal:3690/'
                     if fail_svn_endpoint and args[:2] == ['svn', 'info'] and any(str(a).startswith(prefix) for a in args):
                         fail_svn_endpoint = False
                         raise MaskedSVNError(args, b'svn: E170013: Unable to connect\nsvn: E000111: Connection refused private-customer-path\n', 1)
+                    if legacy_reader and args[:2] == ['svn', 'info']:
+                        for value in args:
+                            if str(value).startswith(prefix):
+                                relative = str(value)[len(prefix):].rstrip('@')
+                                repository = self.root / 'runtime/repositories/masked-dumps' / Path(*relative.split('/')[:2])
+                                if (repository / 'db/format').read_text().splitlines()[0] != '7':
+                                    raise MaskedSVNError(args, b"svn: E170013: Cannot open repository\nsvn: E160043: Expected FS format between '1' and '7'; found format '8'\n", 1)
                     translated = [str(a).replace(prefix, (self.root / 'runtime/repositories/masked-dumps').as_uri() + '/') for a in args]
                     return actual_svn(translated)
                 with patch.object(SVNRepositories, '_command', staticmethod(svn_command)):
@@ -178,6 +187,16 @@ UPDATE file SET hash_commit='SOURCE_GIT_COMMIT' WHERE project_id='p1';
                         self.assertEqual(json.loads((failed_dir / 'svn-diagnostic.json').read_text())['category'], 'CONNECTION_REFUSED')
                         if os.name == 'posix':
                             self.assertEqual((failed_dir / 'svn.stderr.log').stat().st_mode & 0o777, 0o600)
+                        self.assertEqual(sql("SELECT repository FROM repository_setting WHERE project_id='p1'"), 'GitHub')
+                        incompatible = action('prepare', plan_id=planned['run_id'], war_id='WAR-520-release')
+                        self.assertEqual(incompatible['error']['code'], 'MASKED_SVN_FORMAT_UNSUPPORTED')
+                        host.config['masked_dumps']['svn_compatible_version'] = '1.9'
+                        script = Path(__file__).parents[2] / 'deploy/contrack-environments/convert-masked-svn-19.py'
+                        spec = importlib.util.spec_from_file_location('native_svn_conversion', script)
+                        converter = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(converter)
+                        converted = converter.convert_job(host.config, incompatible['run_id'])
+                        self.assertEqual(converted[0]['status'], 'CONVERTED_TO_FORMAT_7')
                         self.assertEqual(sql("SELECT repository FROM repository_setting WHERE project_id='p1'"), 'GitHub')
                     prepared = action('prepare', plan_id=planned['run_id'], war_id='WAR-520-release')
                     self.assertEqual(prepared['status'], 'SUCCESS', prepared)

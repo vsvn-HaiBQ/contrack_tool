@@ -30,6 +30,13 @@ def repository_key(row):
     return str(row.get('project_id', '')), str(row.get('repository_uuid', ''))
 
 
+def repository_compatible_version(config):
+    value = config.get('svn_compatible_version')
+    if value not in (None, '', '1.9'):
+        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID', field='masked_dumps.svn_compatible_version')
+    return value or None
+
+
 class MaskedSVNError(RunnerError):
     """Expose fixed diagnostics only; raw SVN errors can contain paths or credentials."""
     def __init__(self, args, stderr, returncode):
@@ -217,6 +224,7 @@ def make_repository_plan(inventory, scopes, base_url, environment_id, *, max_fil
 class SVNRepositories:
     def __init__(self, root, config, command=None):
         self.root, self.config = root, config
+        self.compatible_version = repository_compatible_version(config)
         self.storage = inside(root, config.get('repositories_root', 'runtime/repositories/masked-dumps'))
         forbidden = [root / p for p in ('catalog', 'runs', 'runtime/server', 'runtime/current', 'runtime/databases')]
         if any(self.storage.resolve().is_relative_to(p.resolve()) or p.resolve().is_relative_to(self.storage.resolve()) for p in forbidden):
@@ -276,7 +284,11 @@ class SVNRepositories:
                 save_json(marker, identity)
             if not path.exists():
                 log('repository_create', key + ': creating the local SVN repository.')
-                self._run(['svnadmin', 'create', str(path)], 'repository_create')
+                args = ['svnadmin', 'create', str(path)]
+                if self.compatible_version:
+                    args += ['--compatible-version', self.compatible_version]
+                # Reader compatibility changes storage only, not plan URLs/content/IDs.
+                self._run(args, 'repository_create')
                 passwd = self.config.get('svn_password_file')
                 conf = '[general]\nanon-access = read\nauth-access = ' + ('write' if passwd else 'none') + '\n'
                 if passwd:

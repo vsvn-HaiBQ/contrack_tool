@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import errno
 import sys
+import importlib.util
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -638,6 +639,95 @@ class MaskedServiceCase(EnvironmentTestCase):
 
 @unittest.skipUnless(all(shutil.which(t) for t in ('svn', 'svnadmin', 'svnlook')), 'Subversion CLI is required')
 class ActualSVNTests(unittest.TestCase):
+    def conversion_case(self):
+        case = MaskedServiceCase()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        folder, environment = case.add_environment(status='BUILD_FAILED')
+        data = inventory()
+        data['files'][0]['repository_path'] = 'docs/demo.txt'
+        plan = make_repository_plan(data, [SCOPE], case.config['masked_dumps']['public_url'], ENV_ID)
+        manager = SVNRepositories(case.root, case.config['masked_dumps'])
+        original = manager._command
+        def local(args):
+            prefix = 'svn://demo.internal:3690/' + ENV_ID
+            target = (manager.storage / ENV_ID).as_uri()
+            return original([str(a).replace(prefix, target) for a in args])
+        manager.command = local
+        manager.provision(folder, plan, lambda *_: None)
+        plan_id, job_id = '20261225T080000-aaaaaaaaaaaa', '20261225T090133-feab1e58346d'
+        for run in (plan_id, job_id):
+            case.s.job_dir(run).mkdir()
+        environment.update(plan_job_id=plan_id, last_job_id=job_id, build_started=True)
+        save_json(folder / 'environment.json', environment)
+        save_json(case.s.job_dir(plan_id) / 'plan.json', plan)
+        save_json(case.s.job_dir(job_id) / 'state.yaml', {'run_id': job_id, 'environment_id': ENV_ID,
+            'action': 'prepare', 'status': 'FAILED', 'error': {'code': 'MASKED_SVN_FORMAT_UNSUPPORTED'}})
+        script = Path(__file__).parents[2] / 'deploy/contrack-environments/convert-masked-svn-19.py'
+        spec = importlib.util.spec_from_file_location('masked_svn_conversion', script)
+        converter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(converter)
+        source = manager.storage / ENV_ID / plan['repositories'][0]['key']
+        case.config['masked_dumps']['svn_compatible_version'] = '1.9'
+        return case, folder, plan, source, job_id, converter
+
+    def test_create_compatible_repository_and_reject_invalid_version(self):
+        case, folder, plan, source, job_id, converter = self.conversion_case()
+        self.assertEqual((source / 'db/format').read_text().splitlines()[0], '8')
+        for version in ('1.8', '1.14', 1.9, False):
+            with self.subTest(version=version), self.assertRaises(RunnerError):
+                SVNRepositories(case.root, {**case.config['masked_dumps'], 'svn_compatible_version': version})
+        manager = SVNRepositories(case.root, case.config['masked_dumps'])
+        original = manager.command
+        # Exercise real creation through provision, with a fresh managed environment.
+        fresh_id = '20261225T100000-bbbbbbbbbbbb'
+        data = inventory()
+        data['files'][0]['repository_path'] = 'demo.txt'
+        fresh = make_repository_plan(data, [SCOPE], case.config['masked_dumps']['public_url'], fresh_id)
+        prefix = 'svn://demo.internal:3690/' + fresh_id
+        manager.command = lambda args: original([str(a).replace(prefix, (manager.storage / fresh_id).as_uri()) for a in args])
+        fresh_directory = case.s.job_dir(fresh_id)
+        fresh_directory.mkdir()
+        manager.provision(fresh_directory, fresh, lambda *_: None)
+        created = manager.storage / fresh_id / fresh['repositories'][0]['key']
+        self.assertEqual((created / 'db/format').read_text().splitlines()[0], '7')
+
+    def test_failed_job_conversion_preserves_identity_plan_bytes_and_configuration(self):
+        case, folder, plan, source, job_id, converter = self.conversion_case()
+        before = converter.identity(source)
+        state_files = [folder / 'environment.json', case.s.job_dir(job_id) / 'state.yaml', case.host.jdbc]
+        saved = {p: p.read_bytes() for p in state_files}
+        config = (source / 'conf/svnserve.conf').read_bytes()
+        report = converter.convert_job(case.config, job_id)[0]
+        self.assertEqual(report['status'], 'CONVERTED_TO_FORMAT_7')
+        self.assertEqual(converter.identity(source), before)
+        self.assertEqual((source / 'db/format').read_text().splitlines()[0], '7')
+        self.assertEqual((source / 'conf/svnserve.conf').read_bytes(), config)
+        self.assertEqual((Path(report['backup']) / 'db/format').read_text().splitlines()[0], '8')
+        self.assertFalse(Path(report['backup']).is_relative_to(source.parent))
+        self.assertEqual({p: p.read_bytes() for p in state_files}, saved)
+        self.assertEqual(converter.convert_job(case.config, job_id)[0]['status'], 'ALREADY_FORMAT_7')
+        with converter.file_lock(case.root / 'runtime/environment.lock.host'):
+            with self.assertRaises(converter.RunnerError):
+                converter.convert_job(case.config, job_id)
+        save_json(folder / 'mapping-applied.json', {'plan_signature': plan['signature']})
+        with self.assertRaises(ValueError):
+            converter.convert_job(case.config, job_id)
+
+    def test_conversion_restores_original_directory_if_publish_fails(self):
+        case, folder, plan, source, job_id, converter = self.conversion_case()
+        before = converter.identity(source)
+        original = Path.rename
+        def fail_publish(path, target):
+            if path.name == 'compatible-repository':
+                raise PermissionError('Synthetic publish failure')
+            return original(path, target)
+        with patch.object(Path, 'rename', fail_publish), self.assertRaises(PermissionError):
+            converter.convert_job(case.config, job_id)
+        self.assertTrue(source.is_dir())
+        self.assertEqual(converter.identity(source), before)
+        self.assertEqual((source / 'db/format').read_text().splitlines()[0], '8')
+
     def test_materialize_validate_retry_and_detect_changed_bytes(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parents[2] / '.tmp') as temporary:
             root = Path(temporary).resolve()

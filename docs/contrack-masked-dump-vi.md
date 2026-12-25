@@ -31,6 +31,7 @@ Giữ `environment.yaml` đang dùng với `enabled: true`, `operation_mode: swi
    - `postgres_image` / `postgres_major`: image có sẵn trên host, PostgreSQL 16 hoặc 17, phù hợp phiên bản dump/pg_dump. Không dùng image major 18+ với layout volume của bản này.
    - `repositories_root`: thư mục riêng, nằm dưới root; không dùng catalog, server, runs, current hay thư mục database.
    - `public_url`: địa chỉ SVN mà **máy Windows chạy client** và Linux host đều truy cập được. Không dùng localhost/container name. Ví dụ `svn://10.166.136.7:3690`.
+   - `svn_compatible_version`: tùy chọn, đặt chuỗi `"1.9"` để host SVN mới tạo repo theo FSFS format 7 cho Docker SVN 1.9.7. Bỏ trống để giữ định dạng mặc định của host. Repo cũ không tự chuyển khi bật tùy chọn này.
    - `max_files`: tối đa số bản ghi file trong phạm vi chọn, mặc định 10.000; tăng có kiểm soát khi cần.
    - `application_url`: tùy chọn, URL HTTP(S) công bố cho người dùng. Để trống nếu chỉ dùng client. HTTPS cần chứng chỉ/trust phù hợp; tool không tắt xác minh TLS.
    - `tree_files_query_mode`: để `unknown` nếu chưa đối chiếu query của WAR. Chỉ đặt `user_tag` hoặc `unfiltered` sau khi xác minh truy vấn thực tế. Với tag hợp lệ nhưng query chưa rõ, kế hoạch sẽ chặn thay vì xóa dữ liệu.
@@ -167,6 +168,8 @@ Quản trị viên đối chiếu thêm dòng `E160043` trong log riêng để b
 Hướng xử lý là dùng SVN server hỗ trợ định dạng repo hiện có, ưu tiên đồng bộ với dòng SVN của host. Khi giữ nguyên dữ liệu repository, quyền truy cập, volume, URL và kế hoạch, có thể thử lại job tạo mà không restore lại DB. Không chỉnh tay `db/format` hoặc chạy `svnadmin upgrade` để ép reader cũ đọc định dạng mới. Việc tạo repo mới theo định dạng tương thích thấp hơn là một thay đổi riêng, cần policy rõ ràng; tool không tự downgrade hoặc tạo lại repo đã có.
 
 Với host 1.14.3 và container 1.9.7, có sẵn [hướng dẫn SVN demo 1.14 bằng Docker](contrack-svn-demo-docker-vi.md) và [Compose riêng](../deploy/contrack-environments/compose.svn-demo.yaml). Cấu hình này giữ URL `svn://10.166.136.7:3690/masked-dumps` để tiếp tục job hiện tại; hướng dẫn chuyển cổng có bước giữ cấu hình và kiểm tra HTTP/SVNAdmin của container cũ.
+
+Nếu giữ Docker SVN 1.9.7 hiện có, dùng [hướng dẫn tạo repo tương thích và chuyển repo của job lỗi](contrack-svn-19-compat-vi.md). Luồng này giữ DB hiện tại, URL và plan; script quản trị chỉ áp dụng cho Build thất bại trước mapping DB, có backup và kiểm tra UUID/revision/nội dung.
 
 ## Lỗi trong lúc đọc archive
 

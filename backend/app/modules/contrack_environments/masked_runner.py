@@ -18,13 +18,13 @@ import ipaddress
 if __package__:
     from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
     from .masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
-    from .masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, scope_key
+    from .masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, scope_key
     from .sample_profile import literal, qi
     from .sample_runner import SampleRunner
 else:
     from host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
     from masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
-    from masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, scope_key
+    from masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, scope_key
     from sample_profile import literal, qi
     from sample_runner import SampleRunner
 
@@ -134,6 +134,7 @@ def capabilities(config):
         return {'enabled': False, 'message': 'Quản trị viên cần bật masked_dumps trong host-switch.json.'}
     try:
         public_base(value.get('public_url', ''))
+        repository_compatible_version(value)
         limit = value.get('max_files', 10000)
         if type(limit) is not int or not 1 <= limit <= 100000:
             raise ValueError()
