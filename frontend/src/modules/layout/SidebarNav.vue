@@ -29,6 +29,11 @@ const accountTrigger = ref<HTMLButtonElement | null>(null);
 const mobileMenuOpen = ref(false);
 const openGroup = ref<string | null>(null);
 const accountOpen = ref(false);
+const nodeNotification = computed(() => [
+  props.nodeServerWarning,
+  props.nodeServerDownload ? `Local server ${props.nodeServerDownload.latestVersion} available to download` : null,
+  props.nodeServerUpdate ? `Local server update: ${props.nodeServerUpdate.currentVersion || "unknown"} → ${props.nodeServerUpdate.latestVersion}` : null
+].filter(Boolean).join("\n"));
 
 const activeItem = computed(() => getMenuItem(route.name));
 const activeGroup = computed(() => props.groups.find((group) => group.items.some((item) => item.routeName === activeItem.value?.routeName)));
@@ -119,7 +124,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOnOutside
           <button
             ref="accountTrigger"
             type="button"
-            class="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-1.5 text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-indigo-600 sm:pr-2.5"
+            class="relative flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-1.5 text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-indigo-600 sm:pr-2.5"
             :aria-label="`Account: ${me.username}`"
             :aria-expanded="accountOpen"
             aria-controls="workspace-account"
@@ -127,12 +132,28 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOnOutside
           >
             <span class="grid size-7 shrink-0 place-items-center rounded-md bg-indigo-50 text-xs font-bold text-indigo-700" aria-hidden="true">{{ me.username.slice(0, 1).toUpperCase() }}</span>
             <span class="hidden max-w-32 truncate text-sm font-medium sm:block">{{ me.username }}</span>
+            <span v-if="nodeNotification" role="img" :aria-label="nodeNotification" :title="nodeNotification" class="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-amber-500 ring-2 ring-white"></span>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" class="size-4 text-slate-500" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
           </button>
-          <div v-show="accountOpen" id="workspace-account" class="absolute right-0 top-full z-30 mt-2 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+          <div v-show="accountOpen" id="workspace-account" class="absolute right-0 top-full z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
             <div class="mb-1 border-b border-slate-100 px-3 py-2">
               <p class="truncate text-sm font-semibold text-slate-900">{{ me.username }}</p>
               <p class="truncate text-xs text-slate-500">{{ me.role }}</p>
+            </div>
+            <div v-if="nodeNotification" class="mb-1 grid gap-2 border-b border-slate-100 px-2 py-2">
+              <p v-if="nodeServerWarning" class="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900 [overflow-wrap:anywhere]">{{ nodeServerWarning }}</p>
+              <div v-if="nodeServerDownload" class="flex items-center justify-between gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                <span>Local server {{ nodeServerDownload.latestVersion }}</span>
+                <button type="button" class="rounded bg-amber-700 px-2 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60" :disabled="nodeServerDownload.downloading" @click="emit('downloadNodeServer')">
+                  {{ nodeServerDownload.downloading ? "Preparing" : "Download" }}
+                </button>
+              </div>
+              <div v-if="nodeServerUpdate" class="grid gap-2 rounded-md bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900">
+                <span>Node {{ nodeServerUpdate.currentVersion || "unknown" }} &rarr; {{ nodeServerUpdate.latestVersion }}</span>
+                <button type="button" class="justify-self-start rounded bg-sky-700 px-2 py-1 text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60" :disabled="nodeServerUpdate.installing" @click="emit('installNodeUpdate')">
+                  {{ nodeServerUpdate.installing ? "Updating" : "Update" }}
+                </button>
+              </div>
             </div>
             <RouterLink :to="{ name: 'settings' }" class="block rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-600" @click="closeAccount(true)">
               Settings
@@ -229,22 +250,5 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOnOutside
       </nav>
     </div>
 
-    <div v-if="nodeServerWarning || nodeServerDownload || nodeServerUpdate" class="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-2 sm:px-6 lg:px-8">
-      <p v-if="nodeServerWarning" role="status" class="min-w-0 rounded-md bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 [overflow-wrap:anywhere]">
-        {{ nodeServerWarning }}
-      </p>
-      <div v-if="nodeServerDownload" class="flex items-center gap-2 rounded-md bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900">
-        <span>Local server {{ nodeServerDownload.latestVersion }}</span>
-        <button type="button" class="rounded bg-amber-700 px-2 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60" :disabled="nodeServerDownload.downloading" @click="emit('downloadNodeServer')">
-          {{ nodeServerDownload.downloading ? "Preparing" : "Download" }}
-        </button>
-      </div>
-      <div v-if="nodeServerUpdate" class="flex items-center gap-2 rounded-md bg-sky-50 px-3 py-1 text-xs font-medium text-sky-900">
-        <span>Node {{ nodeServerUpdate.currentVersion || "unknown" }} &rarr; {{ nodeServerUpdate.latestVersion }}</span>
-        <button type="button" class="rounded bg-sky-700 px-2 py-1 text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60" :disabled="nodeServerUpdate.installing" @click="emit('installNodeUpdate')">
-          {{ nodeServerUpdate.installing ? "Updating" : "Update" }}
-        </button>
-      </div>
-    </div>
   </header>
 </template>
