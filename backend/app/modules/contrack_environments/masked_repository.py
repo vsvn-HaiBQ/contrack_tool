@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import configparser
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
+import uuid
 from urllib.parse import quote, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -35,6 +38,38 @@ def repository_compatible_version(config):
     if value not in (None, '', '1.9'):
         raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID', field='masked_dumps.svn_compatible_version')
     return value or None
+
+
+DEFAULT_SVN_DEMO_USERNAME = 'demo'
+DEFAULT_SVN_DEMO_PASSWORD = 'ConTrackDemo@2026!'
+DEMO_AUTH_MARKER = 'contrack-demo-auth.json'
+DEMO_PASSWD = 'contrack-demo.passwd'
+DEMO_AUTHZ = 'contrack-demo.authz'
+READ_ONLY_GENERAL = {'anon-access': 'read', 'auth-access': 'none'}
+DEMO_GENERAL = {'anon-access': 'read', 'auth-access': 'write',
+                'password-db': DEMO_PASSWD, 'authz-db': DEMO_AUTHZ}
+
+
+def repository_demo_account(config):
+    # An explicit administrator-managed password DB retains its existing policy.
+    if config.get('svn_password_file'):
+        return None
+    value = config.get('svn_demo_account', {})
+    if not isinstance(value, dict) or set(value) - {'enabled', 'username', 'password'}:
+        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID', field='masked_dumps.svn_demo_account')
+    enabled = value.get('enabled', True)
+    if type(enabled) is not bool:
+        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID', field='masked_dumps.svn_demo_account.enabled')
+    if not enabled:
+        return None
+    username = value.get('username', DEFAULT_SVN_DEMO_USERNAME)
+    password = value.get('password', DEFAULT_SVN_DEMO_PASSWORD)
+    if not isinstance(username, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', username):
+        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID', field='masked_dumps.svn_demo_account.username')
+    if (not isinstance(password, str) or not password or password != password.strip()
+            or any(ord(c) < 32 or ord(c) == 127 for c in password)):
+        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID', field='masked_dumps.svn_demo_account.password')
+    return username, password
 
 
 class MaskedSVNError(RunnerError):
@@ -225,6 +260,7 @@ class SVNRepositories:
     def __init__(self, root, config, command=None):
         self.root, self.config = root, config
         self.compatible_version = repository_compatible_version(config)
+        repository_demo_account(config)
         self.storage = inside(root, config.get('repositories_root', 'runtime/repositories/masked-dumps'))
         forbidden = [root / p for p in ('catalog', 'runs', 'runtime/server', 'runtime/current', 'runtime/databases')]
         if any(self.storage.resolve().is_relative_to(p.resolve()) or p.resolve().is_relative_to(self.storage.resolve()) for p in forbidden):
@@ -248,6 +284,69 @@ class SVNRepositories:
         except MaskedSVNError as exc:
             exc.svn_diagnostic['stage'] = stage
             raise
+
+    def configure_auth(self, path, *, new=False):
+        """Account files stay inside conf/, so host/Docker mount prefixes may differ.
+
+        Only our own auth files or the previous anonymous/read-only tool default
+        are updated on reuse. Never replace an administrator's custom auth policy.
+        """
+        conf = inside(path, 'conf')
+        server_conf = inside(conf, 'svnserve.conf')
+        marker = inside(conf, DEMO_AUTH_MARKER)
+        passwd = self.config.get('svn_password_file')
+        if passwd:
+            password_path = Path(passwd)
+            if not password_path.is_absolute() or not password_path.is_file() or any(c in passwd for c in '\r\n'):
+                raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID')
+            if marker.exists():
+                raise RunnerError('MASKED_SVN_AUTH_CONFIGURATION_CONFLICT')
+            if new:
+                atomic(server_conf, ('[general]\nanon-access = read\nauth-access = write\npassword-db = ' + str(password_path) + '\n').encode(), 0o600)
+            return {'mode': 'external', 'changed': new}
+        account = repository_demo_account(self.config)
+        if not new:
+            parser = configparser.ConfigParser(interpolation=None)
+            try:
+                parser.read_string(server_conf.read_text(encoding='utf-8-sig'))
+                general = dict(parser.items('general', raw=True))
+                managed = json.loads(marker.read_text()) if marker.exists() else None
+            except (configparser.Error, ValueError, UnicodeError):
+                raise RunnerError('MASKED_SVN_AUTH_CONFIGURATION_CONFLICT') from None
+            expected = DEMO_GENERAL if isinstance(managed, dict) and managed.get('mode') == 'demo' else READ_ONLY_GENERAL
+            if (parser.sections() != ['general'] or general != expected
+                    or managed is not None and (not isinstance(managed, dict) or managed.get('version') != 1
+                                               or managed.get('mode') not in ('demo', 'disabled'))):
+                return {'mode': 'custom', 'changed': False}
+            if os.name == 'posix' and path.stat().st_uid != os.geteuid():
+                raise RunnerError('MASKED_SVN_AUTH_OWNER_MISMATCH')
+        mode = 'demo' if account else 'disabled'
+        desired = {
+            'svnserve.conf': ('[general]\n' + ''.join(k + ' = ' + v + '\n' for k, v in (DEMO_GENERAL if account else READ_ONLY_GENERAL).items())).encode(),
+            DEMO_AUTH_MARKER: json.dumps({'version': 1, 'mode': mode, 'username': account[0] if account else None}).encode(),
+        }
+        if account:
+            username, password = account
+            desired[DEMO_PASSWD] = ('[users]\n' + username + ' = ' + password + '\n').encode()
+            desired[DEMO_AUTHZ] = ('[/]\n* = r\n' + username + ' = rw\n').encode()
+        targets = {name: inside(conf, name) for name in desired}
+        if all(file.is_file() and file.read_bytes() == desired[name] for name, file in targets.items()):
+            return {'mode': mode, 'username': account[0] if account else None, 'changed': False}
+        if not new:
+            backups = inside(conf, '.contrack-demo-auth-backups')
+            backups.mkdir(mode=0o700, exist_ok=True)
+            backup = inside(backups, uuid.uuid4().hex)
+            backup.mkdir(mode=0o700)
+            for name in ('svnserve.conf', DEMO_PASSWD, DEMO_AUTHZ, DEMO_AUTH_MARKER):
+                original = inside(conf, name)
+                if original.is_file():
+                    shutil.copy2(original, backup / name)
+                    os.chmod(backup / name, 0o600)
+        # Publish the access policy after the password and authorization files.
+        for name in (DEMO_PASSWD, DEMO_AUTHZ, 'svnserve.conf', DEMO_AUTH_MARKER):
+            if name in desired:
+                atomic(targets[name], desired[name], 0o600)
+        return {'mode': mode, 'username': account[0] if account else None, 'changed': True}
 
     def provision(self, directory, plan, log):
         target = inside(self.storage, plan['environment_id'])
@@ -282,21 +381,16 @@ class SVNRepositories:
             else:
                 # Marker is outside the SVN repository and records ownership before first creation.
                 save_json(marker, identity)
-            if not path.exists():
+            new_repository = not path.exists()
+            if new_repository:
                 log('repository_create', key + ': creating the local SVN repository.')
                 args = ['svnadmin', 'create', str(path)]
                 if self.compatible_version:
                     args += ['--compatible-version', self.compatible_version]
                 # Reader compatibility changes storage only, not plan URLs/content/IDs.
                 self._run(args, 'repository_create')
-                passwd = self.config.get('svn_password_file')
-                conf = '[general]\nanon-access = read\nauth-access = ' + ('write' if passwd else 'none') + '\n'
-                if passwd:
-                    password_path = Path(passwd)
-                    if not password_path.is_absolute() or not password_path.is_file() or any(c in passwd for c in '\r\n'):
-                        raise RunnerError('MASKED_REPOSITORY_CONFIG_INVALID')
-                    conf += 'password-db = ' + str(password_path) + '\n'
-                atomic(path / 'conf/svnserve.conf', conf.encode(), 0o600)
+            auth = self.configure_auth(path, new=new_repository)
+            log('repository_auth', key + ': SVN authentication policy ready (' + auth['mode'] + ').')
             log('repository_revision', key + ': reading the local repository revision.')
             youngest = self._run(['svnlook', 'youngest', str(path)], 'repository_revision').decode().strip()
             if youngest == '0' and (expected or any(b['path'] for b in plan['bindings'] if b['repository_key'] == key)):

@@ -105,3 +105,5 @@ Kết quả cần có Repository UUID và Revision; lỗi E160043 phải hết. 
 Bấm **Kiểm tra lại cấu hình**, sau đó chọn môi trường/job đang lỗi và bấm **Thử lại tạo môi trường**. Không tạo kế hoạch khác, không đổi URL và không upload lại dump cho trường hợp đủ điều kiện chuyển này. Khi Build thành READY, bấm **Kích hoạt môi trường**, rồi kiểm tra client mở/refresh project và mở file demo.
 
 Các môi trường được tạo sau khi bật `svn_compatible_version: "1.9"` sẽ tạo repo format 7 ngay từ đầu, không cần script chuyển đổi.
+
+Repo mới mặc định có user SVN `demo` / password `ConTrackDemo@2026!` để ConTrack client đăng nhập và commit. Việc chuyển format giữ nguyên toàn bộ `conf/`; với repo cũ chỉ đọc ẩn danh, áp dụng [lệnh cấp tài khoản demo](contrack-svn-demo-account-vi.md) cho repo hiện tại, không cần tạo lại DB/repo.

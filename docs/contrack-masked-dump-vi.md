@@ -35,7 +35,8 @@ Giữ `environment.yaml` đang dùng với `enabled: true`, `operation_mode: swi
    - `max_files`: tối đa số bản ghi file trong phạm vi chọn, mặc định 10.000; tăng có kiểm soát khi cần.
    - `application_url`: tùy chọn, URL HTTP(S) công bố cho người dùng. Để trống nếu chỉ dùng client. HTTPS cần chứng chỉ/trust phù hợp; tool không tắt xác minh TLS.
    - `tree_files_query_mode`: để `unknown` nếu chưa đối chiếu query của WAR. Chỉ đặt `user_tag` hoặc `unfiltered` sau khi xác minh truy vấn thực tế. Với tag hợp lệ nhưng query chưa rõ, kế hoạch sẽ chặn thay vì xóa dữ liệu.
-   - `svn_password_file`: tùy chọn, đường dẫn tuyệt đối tới file SVN `[users]` dành riêng cho demo. Mặc định repository cho phép đọc ẩn danh, không cho ghi. Nếu cần thao tác ghi từ client, quản trị viên cấu hình tài khoản demo ở đây; không tái sử dụng thông tin khách hàng.
+   - `svn_demo_account`: mặc định bật, tạo user `demo` / password `ConTrackDemo@2026!` cho đọc/commit trên repo demo; có thể đổi username/password hoặc đặt `enabled: false`. File tài khoản nằm trong `conf/` của repo, dùng đường dẫn tương đối để Docker đọc được qua volume hiện có. Xem [hướng dẫn tài khoản SVN demo](contrack-svn-demo-account-vi.md).
+   - `svn_password_file`: tùy chọn ưu tiên cho quản trị viên dùng file `[users]` riêng. Khi khai báo trường này, tool giữ cơ chế tài khoản ngoài thay vì tự tạo user demo; cần mount file cùng đường dẫn tuyệt đối vào container SVN và cấp quyền đọc phù hợp.
    - `post_restore_sql_file`: tùy chọn, SQL tin cậy do quản trị viên quản lý, chạy duy nhất sau restore để vô hiệu hóa mail/webhook/job/integration hoặc chỉnh cấu hình demo. Không được lấy SQL từ form người dùng. SQL chỉ chạy trong DB tạm.
 5. Cài service SVN từ [contrack-demo-svn.service.example](../deploy/contrack-environments/contrack-demo-svn.service.example), sửa User/Group/root theo host thực tế:
 

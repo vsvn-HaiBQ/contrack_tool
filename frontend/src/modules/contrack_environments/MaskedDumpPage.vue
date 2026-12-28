@@ -245,7 +245,7 @@ onBeforeUnmount(() => { disposed = true; ++detailRevision; if (timer) clearTimeo
         <h3 class="font-semibold">{{ selected.is_active ? 'Môi trường đang sử dụng' : 'Đã tạo và kiểm tra DB + repository' }}</h3>
         <p>Dữ liệu DB đã restore; repository chứa file demo. Kiểm thử đăng nhập, mở/refresh project, mở file và parse/nhảy tới element trên ConTrack client: <strong>chưa được xác nhận tự động</strong>.</p>
         <p v-if="selected.plan?.summary.converted_repositories">Đã chuyển {{ selected.plan.summary.converted_repositories }} repo GitHub sang SVN demo trong DB tạm. Tag/user_tag/tree snapshot và UUID được giữ lại; dùng working copy mới để client nhận cấu hình và đường dẫn mới.</p>
-        <p>Dùng tài khoản ứng dụng còn hợp lệ trong DB masking. Repository demo cho phép đọc; tài khoản ghi SVN do quản trị viên cấu hình.</p>
+        <p>Dùng tài khoản ứng dụng còn hợp lệ trong DB masking. Tài khoản SVN để mở/commit file được cấu hình riêng cho repository demo; mặc định tool tạo user demo.</p>
         <p v-if="selected.application_url"><a :href="selected.application_url" target="_blank" rel="noopener noreferrer" class="underline">Mở ứng dụng</a></p>
         <p v-if="!selected.is_active">Kích hoạt sẽ kiểm tra lại mapping, chuyển WAR, DB và repository, đồng thời khởi động lại Tomcat dùng chung.</p>
         <button v-if="!selected.is_active" :disabled="busy || !enabled" class="rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white disabled:opacity-50" @click="act('activate')">Kích hoạt môi trường</button>

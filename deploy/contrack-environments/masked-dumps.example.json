@@ -10,6 +10,11 @@
     "max_files": 10000,
     "tree_files_query_mode": "unknown",
     "svn_password_file": "",
+    "svn_demo_account": {
+      "enabled": true,
+      "username": "demo",
+      "password": "ConTrackDemo@2026!"
+    },
     "post_restore_sql_file": ""
   }
 }

@@ -81,7 +81,7 @@ Phiên bản phải thuộc dòng 1.14. Dịch vụ đọc đúng thư mục đ�
 
 Trong `host-switch.json`, giữ nguyên `masked_dumps.repositories_root` là `runtime/repositories/masked-dumps` và `public_url` là `svn://10.166.136.7:3690/masked-dumps`. Không thêm environment ID hoặc repo key vào URL gốc.
 
-Nếu có `svn_password_file` riêng trong host config, mount thêm chính file đó vào container mới, chỉ đọc và **cùng đường dẫn tuyệt đối** đã được ghi trong `conf/svnserve.conf` của repo. User của container cần đọc được file đó. Repo mặc định đọc anonymous không cần mount file mật khẩu.
+Mặc định tool tạo tài khoản `demo` / `ConTrackDemo@2026!` trong `conf/` của từng repo; tài khoản đọc/commit này dùng được qua volume hiện có, không cần mount thêm file mật khẩu. Đọc anonymous vẫn được giữ cho bước kiểm tra của tool. Nếu có `svn_password_file` riêng trong host config, cấu hình ngoài được ưu tiên: mount thêm chính file đó vào container mới, chỉ đọc và **cùng đường dẫn tuyệt đối** đã được ghi trong `conf/svnserve.conf` của repo. User của container cần đọc được file đó. Xem [hướng dẫn tài khoản demo](contrack-svn-demo-account-vi.md).
 
 ## 4. Kiểm tra rồi tiếp tục job hiện tại
 

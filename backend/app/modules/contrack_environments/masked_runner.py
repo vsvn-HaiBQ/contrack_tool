@@ -18,13 +18,13 @@ import ipaddress
 if __package__:
     from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
     from .masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
-    from .masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, scope_key
+    from .masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, repository_demo_account, scope_key
     from .sample_profile import literal, qi
     from .sample_runner import SampleRunner
 else:
     from host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
     from masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
-    from masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, scope_key
+    from masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, repository_demo_account, scope_key
     from sample_profile import literal, qi
     from sample_runner import SampleRunner
 
@@ -82,6 +82,8 @@ ERRORS = {
     'MASKED_SVN_NAME_RESOLUTION_FAILED': 'The host cannot resolve the demo SVN hostname. Check masked_dumps.public_url and host DNS.',
     'MASKED_SVN_CONNECTION_TIMEOUT': 'The demo SVN connection timed out. Check the configured address, routing and firewall.',
     'MASKED_SVN_AUTHENTICATION_FAILED': 'Demo SVN rejected authentication or authorization. Check svnserve.conf, anonymous read access and demo account configuration.',
+    'MASKED_SVN_AUTH_CONFIGURATION_CONFLICT': 'Existing SVN authentication is custom or invalid. Review it before applying the managed demo account; custom access rules were retained.',
+    'MASKED_SVN_AUTH_OWNER_MISMATCH': 'Run SVN account setup as the SSH runner user owning this repository, so its private configuration remains readable.',
     'MASKED_SVN_PERMISSION_DENIED': 'SVN could not access a repository or file. Check permissions for both the SSH runner user and svnserve service user, including parent directories.',
     'MASKED_SVN_STORAGE_FULL': 'SVN storage is full or over quota. Check available space and inodes on the repository filesystem.',
     'MASKED_SVN_REPOSITORY_UNAVAILABLE': 'The demo URL does not expose an accessible SVN repository. Check svnserve --root, the environment/repository suffix and filesystem permissions.',
@@ -135,6 +137,7 @@ def capabilities(config):
     try:
         public_base(value.get('public_url', ''))
         repository_compatible_version(value)
+        repository_demo_account(value)
         limit = value.get('max_files', 10000)
         if type(limit) is not int or not 1 <= limit <= 100000:
             raise ValueError()
