@@ -129,6 +129,14 @@ Nút **Duyệt toàn bộ / すべて承認** cạnh ô tìm kiếm duyệt và 
 
 Với ticket khớp bản đã chốt trước đó, cột **Nội dung báo cáo** hiển thị thêm **% trước → hiện tại** theo công đoạn và ngày so sánh, ngay khi chi tiết đang thu gọn. Ví dụ báo cáo ngày 24 dùng số đã chốt ngày 23: **Dev: 68% → 76%**. Nếu ngày trước không chốt, dùng ngày đã chốt gần nhất trước ngày báo cáo; chỉ đánh dấu duyệt trong nháp chưa tạo mốc. Không suy diễn % thiếu hoặc cộng/trung bình công đoạn trùng tên.
 
+## Spent và thay đổi task con
+
+Cột **Nội dung báo cáo** hiển thị cùng nhau % và **Spent trước → hiện tại** theo từng công đoạn, kèm ngày của hai bản. Ví dụ **Dev: 68% → 76%; Spent: 14h → 22h**. Mốc Spent dùng đúng mốc của %, bao gồm mốc tuần khi đánh dấu báo cáo tuần. Công đoạn chỉ có Spent vẫn được hiển thị; số tổng ticket/công đoạn lấy từ dòng tổng nguồn, không cộng lại task con. Chưa có mốc hoặc thiếu một bên thì hiển thị **—**; Spent 0 vẫn là **0h**, không nhầm với ô trống. % hiển thị số nguyên như trước; Spent giữ phần giờ lẻ.
+
+Mở **Chi tiết** để xem bảng **Task con thay đổi Spent / %**, gồm STT, tên task, công đoạn, % trước/hiện tại, Spent trước/hiện tại, chênh lệch Spent và trạng thái. Chỉ số thực sự thay đổi có nền xanh; task chỉ đổi Spent vẫn được liệt kê dù % không đổi. So khớp bằng key task và công đoạn, giữ đúng khi đổi thứ tự dòng. Task/công đoạn mới hoặc không còn trong nguồn được ghi rõ, không tự thay số thiếu bằng 0 hay kết luận đã hoàn thành. Bảng có ở Chuẩn bị, Trình bày và màn hình chỉ xem VI/JP; ghi chú nguồn, dòng/ô gốc và ghi chú riêng PM không được đưa vào phần thay đổi chia sẻ.
+
+Các nháp và báo cáo cũ thiếu trường Spent trước được bổ sung khi đọc từ snapshot nguồn và **đúng mốc đã lưu của bản đó**, không cần nhập lại Excel hay gọi Box. Với báo cáo đã chốt, chỉ bổ sung thông tin so sánh suy ra từ snapshot đã chốt; không sửa dữ liệu lưu, số hiện tại, mốc ngày, nhóm/thứ tự cũ hay nội dung đã duyệt. Nhập Excel mới sau khi chốt không làm đổi Spent và task con đang trình bày. Dữ liệu JSON bổ sung `previous_spent`, `spent_delta`, `task_changes`, không cần migration bảng.
+
 ## Ngày báo cáo tuần
 
 Đánh dấu **Báo cáo tuần / 週次報告** cạnh **Ngày báo cáo** để ngày đó dùng mốc là **báo cáo tuần đã chốt gần nhất trước ngày đang chọn**, cùng tài khoản. Các bản daily xen giữa và bản tuần chưa chốt không được dùng làm mốc tuần. Ngày thường vẫn so với bản đã chốt gần nhất, kể cả khi bản đó là một ngày báo cáo tuần. Mỗi ngày vẫn có một báo cáo, dùng cùng bảng, nhóm ticket, nội dung, định dạng và luồng duyệt/chốt hiện tại; không tạo bản báo cáo thứ hai.
@@ -185,6 +193,8 @@ node frontend/tests/daily-report.browser.cjs
 Harness cổng 8019, user `daily-pm`, mật khẩu test `DailyReport-test-123!`. Chỉ dùng harness cục bộ; khởi động lại để có database trắng trước khi chạy lại browser test. Có thể đặt `DAILY_TEST_BROWSER=msedge`, `DAILY_TEST_PYTHON`, `DAILY_TEST_URL` khi cần. Ảnh kiểm thử lưu trong `.tmp/daily-report-e2e/`, không commit.
 
 Để kiểm tra báo cáo tuần, khởi động harness mới rồi chạy `node frontend/tests/daily-report-weekly.browser.cjs`. Test tạo tài khoản role PM thật trong database kiểm thử, thao tác qua UI để đánh dấu ngày đã chốt, nhập các kỳ daily/weekly, đổi mốc và kiểm tra duyệt lại, tải lại/nhập lại vẫn giữ dấu tuần, chốt 68% → 76% qua một bản daily 74%, tuần tiếp theo lấy mốc tuần mới nhất, hiển thị VI/JP và role chỉ xem. Không gọi Box/Codex và không thay đổi định dạng bảng. Kiểm tra bổ sung tại workspace: 38 ca backend Daily Report, 84 ca frontend, build production và ba luồng browser daily/weekly/file Estimate đều đạt; `vue-tsc` vẫn còn các lỗi cũ ở LoginView và DocumentTranslationPage.
+
+Kiểm thử Spent/task con: với harness mới, chạy `node frontend/tests/daily-report-spent.browser.cjs`. Fixture Estimate giả lập kiểm tra % số nguyên và Spent giờ lẻ trong cùng cột, mốc weekly bỏ qua daily, task đổi cả hai chỉ số hoặc chỉ Spent, số cha không bị cộng lại từ con, nội dung chốt giữ nguyên sau nhập lại, trình bày VI/JP và role chỉ xem. Backend kiểm tra thêm missing/0/Spent giảm, thêm hoặc mất task, nháp/báo cáo cũ được bổ sung từ đúng snapshot và nhóm lịch sử được giữ nguyên. Tại workspace: 44 ca backend Daily Report và 89 ca frontend đạt; build production và luồng browser Spent đạt. File Excel người dùng không bị thay đổi.
 
 Các ca kiểm tra bao gồm hai kỳ và delta từng công đoạn; % giữ nguyên; Testing với Dev 100%; Pending ghim xuất hiện một lần; việc VSJP chuyển kỳ và ghi kết quả; nguồn thay đổi sau chốt; lỗi Box/Codex vẫn biên tập được. Backend kiểm tra thêm quyền 401/403, xung đột revision, dữ liệu trống/0, mã nhiều/thiếu bên, mapping lỗi, công thức thiếu cache, cảnh báo Done/Remain, ưu tiên Done mới và không lộ nội dung chưa duyệt.
 

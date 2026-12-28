@@ -29,6 +29,7 @@ export const dailyApi = {
 export type Stage = {
   key: string; name: string; percent: number | null; previous_percent: number | null; delta: number | null;
   est: number | null; spent: number | null; remain: number | null;
+  previous_spent?: number | null; spent_delta?: number | null;
   expected_date: string | null; actual_date: string | null; push_date: string | null;
   expected_push_date?: string | null; remain_kind?: "budget" | "effort";
 };
@@ -42,9 +43,16 @@ export type Ticket = Stage & {
   aliases: string[]; title: string; status: string | null; assignee: string | null; group: string | null;
   stages: Stage[]; notes?: string; notes_jp?: string; editorial?: Partial<Editorial>; update_state?: string;
   tasks?: { key: string; name: string; story?: string; source: string; notes?: string; notes_jp?: string; stages: Stage[] }[];
+  task_changes?: TaskProgressChange[];
   changes?: { task?: string; stage?: string; field: string; before: unknown; after: unknown }[];
   update_checks?: { stage?: string; assignee?: string; updated_at: string; reason: string }[];
   rows?: unknown[];
+};
+export type TaskProgressChange = {
+  task_key: string; task_name: string; task_story?: string | null; stage_key: string; stage: string;
+  kind: "changed" | "added" | "missing";
+  previous_percent: number | null; percent: number | null; percent_changed: boolean;
+  previous_spent: number | null; spent: number | null; spent_changed: boolean; spent_delta: number | null;
 };
 export type FollowUp = {
   id?: number; ticket_key: string; question: string; responsible: string; due_date: string | null;

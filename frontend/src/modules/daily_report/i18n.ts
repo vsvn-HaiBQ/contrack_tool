@@ -2,6 +2,12 @@ export type ReportLanguage = "vi" | "jp";
 
 // Source cells and PM/AI content stay unchanged. Only application messages use this dictionary.
 export const japanese: Record<string, string> = {
+  "Spent trước → hiện tại": "実績工数：前回 → 現在",
+  "Chênh lệch Spent": "実績工数の増減",
+  "Task con thay đổi Spent / %": "子タスクの実績工数・進捗率の変更",
+  "Thêm mới": "新規追加",
+  "Không còn trong nguồn": "現在の元データになし",
+  "Công đoạn": "工程",
   "CONTRACK · DAILY REPORT": "CONTRACK · 日次報告",
   "WORK / DAILY REPORT": "業務 / 日次報告",
   "Daily Report": "日次報告",

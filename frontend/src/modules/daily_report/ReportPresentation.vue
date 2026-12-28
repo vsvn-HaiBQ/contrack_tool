@@ -5,6 +5,7 @@ import { reportGroups, reportGroupLabels, statusKind } from "./grouping";
 import type { ReportLanguage } from "./i18n";
 import { translate } from "./i18n";
 import TicketProgress from "./TicketProgress.vue";
+import TaskChanges from "./TaskChanges.vue";
 import TicketLinks from "./TicketLinks.vue";
 import "./report-colors.css";
 
@@ -26,7 +27,7 @@ const hasNarrative = (editorial?: Partial<Editorial>) => narrativeFields.some(fi
         <summary class="group-title dr-tone" :data-report-tone="groupTone(group)">{{ groupLabel(group) }} <span class="count">{{ report.groups[group].length }}</span></summary>
         <details v-for="ticket in report.groups[group]" :key="ticket.key" class="ticket" :data-ticket-key="ticket.key">
           <summary class="ticket-heading"><TicketLinks :aliases="ticket.aliases" :language="language" /><strong>{{ ticket.title }}</strong><span class="badge dr-tone" :data-report-tone="ticket.status ? statusKind(ticket.status) : 'neutral'">{{ ticket.status || '—' }}</span><span class="muted">{{ ticket.assignee }}</span></summary>
-          <div class="ticket-body"><TicketProgress :ticket="ticket" :language="language" />
+          <div class="ticket-body"><TicketProgress :ticket="ticket" :language="language" /><TaskChanges :changes="ticket.task_changes" :language="language" />
             <div v-if="ticket.editorial && hasNarrative(ticket.editorial)" class="narrative"><div v-for="(labels, field) in { summary: ['Tình hình', '状況'], impact: ['Ảnh hưởng', '影響'], next: ['Bước tiếp theo', '次のアクション'], question: ['Cần khách xác nhận', 'お客様への確認事項'] }" :key="field"><h3>{{ labels[language === 'vi' ? 0 : 1] }}</h3><p>{{ ticket.editorial[`${field}_${language}` as keyof Editorial] || (language === 'vi' ? 'Chưa có nội dung được duyệt' : '承認済みの翻訳なし') }}</p></div></div>
           </div>
         </details>

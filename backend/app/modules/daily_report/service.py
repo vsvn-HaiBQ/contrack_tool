@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.models import User, UserSettings
 from app.modules.box import service as box
 
-from .comparison import compare, presentation
+from .comparison import compare, presentation, spent_comparison
 from .models import DailyAnalysisJob, DailyFollowUp, DailyReport, DailyReportSource, DailyTicketAlias
 from .schemas import SourceConfig, default_config
 from .workbook import MAX_BYTES, read_workbook
@@ -67,6 +67,36 @@ def recompare(db, user_id, day, draft):
     return draft
 
 
+def enrich_saved_comparison(db, user_id, draft):
+    if any("previous_spent" not in ticket or "task_changes" not in ticket for ticket in draft.get("tickets", [])):
+        base_date = draft.get("baseline_date")
+        base = get_report(db, user_id, date.fromisoformat(base_date)) if base_date else None
+        spent_comparison(draft, base.published["snapshot"] if base and base.published else None)
+    return draft
+
+
+def published_presentation(db, row):
+    stored = deepcopy(row.published["presentation"])
+    tickets = [ticket for group in stored["groups"].values() for ticket in group]
+    if any("previous_spent" not in ticket or "task_changes" not in ticket for ticket in tickets):
+        # Older reports gain derived fields from their frozen sources, preserving
+        # the saved grouping, ordering, percentages and approved narrative.
+        snapshot = enrich_saved_comparison(db, row.user_id, deepcopy(row.published["snapshot"]))
+        safe = {ticket["key"]: ticket for group in presentation(snapshot)["groups"].values() for ticket in group}
+        for ticket in tickets:
+            source = safe.get(ticket["key"])
+            if not source:
+                continue
+            for field in ("previous_spent", "spent_delta", "task_changes"):
+                ticket[field] = source[field]
+            stages = {stage["key"]: stage for stage in source["stages"]}
+            for stage in ticket.get("stages", []):
+                if stage["key"] in stages:
+                    for field in ("previous_spent", "spent_delta"):
+                        stage[field] = stages[stage["key"]][field]
+    return stored
+
+
 def followup_dict(row):
     return {"id": row.id, "ticket_key": row.ticket_key, "question": row.question, "responsible": row.responsible,
             "due_date": row.due_date.isoformat() if row.due_date else None, "status": row.status,
@@ -97,6 +127,7 @@ def serialize(db, user_id, day):
                          "created_at": job.created_at.isoformat()})
     draft = deepcopy(row.draft) if row else {"report_date": day.isoformat(), "tickets": [], "issues": [], "editorials": {}, "acknowledgements": {}}
     draft.setdefault("is_weekly", False)
+    enrich_saved_comparison(db, user_id, draft)
     return {"id": row.id if row else None, "revision": row.revision if row else 0, "draft": draft,
             "published_at": row.published_at.isoformat() if row and row.published_at else None,
             "last_error": row.last_error if row else None, "followups": followups(db, user_id), "jobs": job_data,
@@ -190,8 +221,9 @@ def publish(db, user_id, day, revision):
             unapproved.append(" / ".join(ticket.get("aliases") or [ticket["key"]]))
     if unapproved:
         raise HTTPException(400, "Ticket ưu tiên chưa được PM duyệt (bấm Duyệt toàn bộ): " + ", ".join(unapproved))
-    row.published = {"revision": row.revision, "snapshot": deepcopy(row.draft),
-                     "presentation": presentation(row.draft)}
+    snapshot = enrich_saved_comparison(db, user_id, deepcopy(row.draft))
+    row.published = {"revision": row.revision, "snapshot": snapshot,
+                     "presentation": presentation(snapshot)}
     row.published_at = now()
     db.commit()
     return row.published["presentation"]

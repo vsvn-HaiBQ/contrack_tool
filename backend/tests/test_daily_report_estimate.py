@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from daily_report_harness import WebHarness
-from app.modules.daily_report.comparison import compare
+from app.modules.daily_report.comparison import compare, presentation
 from app.modules.daily_report.schemas import SourceConfig, default_config
 from app.modules.daily_report.workbook import read_workbook
 
@@ -72,6 +72,73 @@ class EstimateLayoutTests(unittest.TestCase):
     def read(self, content=None, config=None):
         data, _ = read_workbook(content or estimate_bytes(), config or SourceConfig.model_validate(default_config()), {})
         return compare(data, None, "2026-12-24")
+
+    def test_spent_and_child_changes_match_stable_keys_without_summing_rollups(self):
+        previous = self.read()
+        current = self.read(estimate_bytes(reverse=True))
+        ticket = current["tickets"][0]
+        parent = next(stage for stage in ticket["stages"] if stage["name"] == "Dev")
+        parent.update(spent=22, percent=76.4)
+        task = next(task for task in ticket["tasks"] if task["name"] == "Fixture task A")
+        stage = next(stage for stage in task["stages"] if stage["name"] == "Dev")
+        stage.update(spent=10.25, percent=79.4)
+        compared = compare(current, previous, "2026-12-25")
+        result = compared["tickets"][0]
+        parent = next(stage for stage in result["stages"] if stage["name"] == "Dev")
+        self.assertEqual((parent["previous_spent"], parent["spent"], parent["spent_delta"]), (14, 22, 8))
+        self.assertIsNone(result["spent"])  # No invented ticket total from parent/child rows.
+        self.assertEqual(len(result["task_changes"]), 1)
+        change = result["task_changes"][0]
+        self.assertEqual((change["task_key"], change["task_name"], change["stage"]), (task["key"], "Fixture task A", "Dev"))
+        self.assertEqual((change["previous_percent"], change["percent"]), (68, 79.4))
+        self.assertEqual((change["previous_spent"], change["spent"], change["spent_delta"]), (7, 10.25, 3.25))
+        self.assertTrue(change["percent_changed"])
+        self.assertTrue(change["spent_changed"])
+        self.assertEqual(next(stage for stage in previous["tickets"][0]["stages"] if stage["name"] == "Dev")["spent"], 14)
+        self.assertEqual(compare(previous, previous, "2026-12-25")["tickets"][0]["task_changes"], [])
+
+    def test_spent_missing_zero_decrease_and_spent_only_task_change(self):
+        for before, after, expected in [(None, 0, None), (0, None, None), (0, 2.5, 2.5), (7, 5, -2)]:
+            with self.subTest(before=before, after=after):
+                previous = self.read()
+                current = deepcopy(previous)
+                previous["tickets"][0]["tasks"][0]["stages"][0]["spent"] = before
+                current["tickets"][0]["tasks"][0]["stages"][0]["spent"] = after
+                result = compare(current, previous, "2026-12-25")["tickets"][0]
+                change = result["task_changes"][0]
+                self.assertEqual((change["previous_spent"], change["spent"], change["spent_delta"]), (before, after, expected))
+                self.assertFalse(change["percent_changed"])
+                self.assertTrue(change["spent_changed"])
+        first = self.read()["tickets"][0]
+        self.assertIsNone(first["stages"][0]["previous_spent"])
+        self.assertEqual(first["task_changes"], [])
+
+    def test_added_missing_task_and_presentation_only_include_safe_change_fields(self):
+        previous = self.read()
+        current = deepcopy(previous)
+        ticket = current["tickets"][0]
+        removed = ticket["tasks"].pop()
+        added = deepcopy(ticket["tasks"][0])
+        added.update(key="new-task", name="Fixture new task", notes="PRIVATE TASK NOTE")
+        for stage in added["stages"]:
+            stage["key"] = "new-task:" + stage["name"]
+            if stage["name"] == "Dev":
+                stage.update(percent=0, spent=0)
+        ticket["tasks"].append(added)
+        result = compare(current, previous, "2026-12-25")
+        changes = result["tickets"][0]["task_changes"]
+        new = next(change for change in changes if change["task_key"] == "new-task" and change["stage"] == "Dev")
+        missing = next(change for change in changes if change["task_key"] == removed["key"] and change["stage"] == "Dev")
+        self.assertEqual((new["kind"], new["previous_spent"], new["spent"], new["spent_delta"]), ("added", None, 0, None))
+        self.assertEqual((missing["kind"], missing["previous_spent"], missing["spent"], missing["spent_delta"]), ("missing", 7, None, None))
+        new.update(notes="PRIVATE CHANGE NOTE", source="PRIVATE SOURCE", rows=["PRIVATE ROW"])
+        result.update(report_date="2026-12-25", editorials={})
+        shared = presentation(result)
+        safe = next(ticket for group in shared["groups"].values() for ticket in group if ticket["key"] == result["tickets"][0]["key"])
+        self.assertEqual(len(safe["task_changes"]), len(changes))
+        self.assertNotIn("tasks", safe)
+        self.assertNotIn("PRIVATE", str(shared))
+        self.assertIn("previous_spent", safe["stages"][0])
 
     def test_parent_totals_child_tasks_case_insensitive_sheet_and_budget(self):
         data = self.read()

@@ -4,6 +4,7 @@ import type { Editorial, Ticket } from "./api";
 import { translate, type ReportLanguage } from "./i18n";
 import { reportGroups, reportGroupLabels, statusKind, ticketGroup, type ReportGroup } from "./grouping";
 import TicketLinks from "./TicketLinks.vue";
+import { reportHours, reportPercent } from "./metricFormat";
 import "./report-colors.css";
 
 const props = defineProps<{
@@ -44,12 +45,14 @@ const progressColumns = computed(() => {
 const colspan = computed(() => 9 + progressColumns.value.length);
 const progressCount = (ticket: Ticket, name: string) => name === "__total" ? 1 : ticket.stages.filter(stage => stage.name === name).length;
 const progress = (ticket: Ticket, name: string) => name === "__total" ? ticket : progressCount(ticket, name) === 1 ? ticket.stages.find(stage => stage.name === name) : undefined;
-const percent = (value: number | null | undefined) => value == null ? "—" : value === 0 ? tr("Chưa tiến hành") : `${new Intl.NumberFormat(props.language === "jp" ? "ja-JP" : "vi-VN", { maximumFractionDigits: 0 }).format(value)}%`;
+const percent = (value: number | null | undefined) => reportPercent(value, props.language);
+const hours = (value: number | null | undefined) => reportHours(value, props.language);
 const delta = (value: number | null | undefined) => value == null ? tr("Chưa có số để so sánh") : `${Math.round(value) > 0 ? "+" : ""}${Math.round(value)} ${props.language === "vi" ? "điểm %" : "ポイント"}`;
 const summary = (ticket: Ticket) => editorial(ticket)?.[props.language === "vi" ? "summary_vi" : "summary_jp"] || "";
-const comparisons = (ticket: Ticket) => progressColumns.value
+const comparisonNames = computed(() => [...new Set(props.tickets.flatMap(ticket => ticket.stages.map(stage => stage.name))), "__total"]);
+const comparisons = (ticket: Ticket) => comparisonNames.value
   .map(name => ({ name, value: progress(ticket, name) }))
-  .filter(item => item.value?.previous_percent != null);
+  .filter(item => item.value && [item.value.previous_percent, item.value.percent, item.value.previous_spent, item.value.spent].some(value => value != null));
 </script>
 
 <template>
@@ -107,9 +110,9 @@ const comparisons = (ticket: Ticket) => progressColumns.value
             </template>
           </td>
           <td class="summary-cell">
-            <div v-if="baselineDate && comparisons(ticket).length" class="report-comparison">
-              <span class="comparison-dates">{{ tr('Trước → Hiện tại') }}<br />{{ baselineDate }} → {{ reportDate }}</span>
-              <span v-for="item in comparisons(ticket)" :key="item.name" class="comparison-phase">{{ item.name === '__total' ? tr('Tiến độ chung') : tr(item.name) }}: {{ percent(item.value?.previous_percent) }} → <strong>{{ percent(item.value?.percent) }}</strong></span>
+            <div v-if="comparisons(ticket).length" class="report-comparison">
+              <span class="comparison-dates">{{ tr('Trước → Hiện tại') }}<br />{{ baselineDate || '—' }} → {{ reportDate }}</span>
+              <span v-for="item in comparisons(ticket)" :key="item.name" class="comparison-phase">{{ item.name === '__total' ? tr('Tiến độ chung') : tr(item.name) }}:<template v-if="item.value?.previous_percent != null || item.value?.percent != null">{{ ' ' }}{{ percent(item.value?.previous_percent) }} → <strong>{{ percent(item.value?.percent) }}</strong></template><span v-if="item.value?.previous_spent != null || item.value?.spent != null" class="comparison-spent">{{ tr('Spent') }}: {{ hours(item.value?.previous_spent) }} → <strong>{{ hours(item.value?.spent) }}</strong></span></span>
             </div>
             <span v-if="summary(ticket)" class="summary-preview">{{ summary(ticket) }}</span>
             <span v-else class="cell-note">{{ tr('Chưa có tóm tắt') }}</span>
@@ -144,6 +147,7 @@ thead th{position:sticky;top:0;z-index:2;background:#f4f7fb;font-size:11px;font-
 .progress-column{text-align:center}.progress-values{display:block;font-variant-numeric:tabular-nums;white-space:normal;font-size:11px;line-height:1.7;color:#63748f}.progress-values strong{display:inline-block;white-space:nowrap;color:#2d425e;font-weight:650}.progress-delta{display:block;font-size:10px;line-height:1.5;color:#8b97a9;margin-top:4px}.progress-delta.positive{color:#21825f;font-weight:600}
 .summary-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.6}.review-label{display:inline-block;margin-top:7px;padding:1px 5px;border:1px solid var(--dr-border);border-radius:4px;background:var(--dr-bg);font-size:10px;color:var(--dr-ink)}
 .report-comparison{margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #e3e9f1;font-size:11px;line-height:1.65;font-variant-numeric:tabular-nums}.comparison-dates{display:block;color:#718198;font-size:10px;margin-bottom:4px}.comparison-phase{display:block;color:#475569}.comparison-phase strong{color:#1d4ed8;white-space:nowrap}
+.comparison-phase+.comparison-phase{margin-top:5px}.comparison-spent{display:block;color:#64748b;font-size:10px}
 .ticket-toggle{display:flex;align-items:center;justify-content:center;gap:5px;border:1px solid #dae3ef;border-radius:6px;background:white;color:#43618d;padding:6px 7px;font-size:10px;white-space:nowrap;cursor:pointer;width:100%}.ticket-toggle:hover{background:#eff4fc}
 .ticket-editor>td{padding:0;border-bottom:1px solid #d5dfed;background:#f8faff}.no-matches{text-align:center;padding:32px;color:#7a879a}
 </style>

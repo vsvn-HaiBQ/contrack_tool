@@ -14,6 +14,63 @@ def status_kind(value):
     return "active"
 
 
+def spent_comparison(snapshot, baseline):
+    """Enrich saved source numbers without changing progress or PM editorial data."""
+    previous = {ticket["key"]: ticket for ticket in (baseline or {}).get("tickets", [])}
+
+    def enrich(current, old):
+        before, after = (old or {}).get("spent"), current.get("spent")
+        current["previous_spent"] = before
+        current["spent_delta"] = round(after - before, 6) if before is not None and after is not None else None
+
+    for ticket in snapshot.get("tickets", []):
+        old_ticket = previous.get(ticket["key"])
+        enrich(ticket, old_ticket)
+        old_stages = {stage["key"]: stage for stage in (old_ticket or {}).get("stages", [])}
+        for stage in ticket["stages"]:
+            enrich(stage, old_stages.get(stage["key"]))
+        old_tasks = {task["key"]: task for task in (old_ticket or {}).get("tasks", [])}
+        for task in ticket.get("tasks", []):
+            stages = {stage["key"]: stage for stage in old_tasks.get(task["key"], {}).get("stages", [])}
+            for stage in task["stages"]:
+                enrich(stage, stages.get(stage["key"]))
+        ticket["task_changes"] = task_progress_changes(ticket.get("tasks", []), old_tasks) if old_ticket else []
+    return snapshot
+
+
+def task_progress_changes(tasks, previous):
+    rows = []
+
+    def append(task, current, old, kind):
+        before_percent, percent = (old or {}).get("percent"), (current or {}).get("percent")
+        before_spent, spent = (old or {}).get("spent"), (current or {}).get("spent")
+        percent_changed, spent_changed = before_percent != percent, before_spent != spent
+        if not (percent_changed or spent_changed):
+            return
+        rows.append({"task_key": task["key"], "task_name": task["name"], "task_story": task.get("story"),
+                     "stage_key": (current or old)["key"], "stage": (current or old)["name"], "kind": kind,
+                     "previous_percent": before_percent, "percent": percent, "percent_changed": percent_changed,
+                     "previous_spent": before_spent, "spent": spent, "spent_changed": spent_changed,
+                     "spent_delta": round(spent - before_spent, 6) if before_spent is not None and spent is not None else None})
+
+    for task in tasks:
+        old_task = previous.get(task["key"], {})
+        old_stages = {stage["key"]: stage for stage in old_task.get("stages", [])}
+        current_keys = {stage["key"] for stage in task["stages"]}
+        for stage in task["stages"]:
+            old = old_stages.get(stage["key"])
+            append(task, stage, old, "changed" if old else "added")
+        for stage in old_task.get("stages", []):
+            if stage["key"] not in current_keys:
+                append(task, None, stage, "missing")
+    current_keys = {task["key"] for task in tasks}
+    for task in previous.values():
+        if task["key"] not in current_keys:
+            for stage in task["stages"]:
+                append(task, None, stage, "missing")
+    return rows
+
+
 def compare(snapshot, baseline, report_date, remain_is_effort=True):
     data = deepcopy(snapshot)
     previous = {t["key"]: t for t in (baseline or {}).get("tickets", [])}
@@ -80,7 +137,7 @@ def compare(snapshot, baseline, report_date, remain_is_effort=True):
         if remain_is_effort and t.get("remain") == 0 and any(s.get("percent") is not None and s["percent"] < 100 for s in t["stages"]):
             data["issues"].append(issue("remain_zero", "Công sức còn lại của ticket bằng 0h nhưng còn công đoạn dở", t["key"], {"remain": 0, "stages": [{"name": s["name"], "percent": s.get("percent")} for s in t["stages"]]}, t["key"]))
     data["missing_tickets"] = [{"key": t["key"], "aliases": t["aliases"], "title": t.get("title")} for t in previous.values() if t["key"] not in {x["key"] for x in data.get("tickets", [])}]
-    return data
+    return spent_comparison(data, baseline)
 
 
 GROUPS = ["confirm", "active", "pending", "new", "done"]
@@ -106,8 +163,9 @@ def presentation(draft):
         edit = editorials.get(ticket["key"], {})
         group = report_group(ticket, edit)
         # Explicit allowlist: source notes, raw rows, warnings and AI never reach customers.
-        safe = {k: deepcopy(ticket.get(k)) for k in ("key", "aliases", "title", "group", "status", "assignee", "percent", "previous_percent", "delta", "est", "spent", "remain", "expected_date", "actual_date", "push_date", "expected_push_date", "newly_done")}
-        safe["stages"] = [{k: s.get(k) for k in ("key", "name", "percent", "previous_percent", "delta", "est", "spent", "remain", "remain_kind", "expected_date", "actual_date", "push_date", "expected_push_date")} for s in ticket["stages"]]
+        safe = {k: deepcopy(ticket.get(k)) for k in ("key", "aliases", "title", "group", "status", "assignee", "percent", "previous_percent", "delta", "est", "spent", "previous_spent", "spent_delta", "remain", "expected_date", "actual_date", "push_date", "expected_push_date", "newly_done")}
+        safe["stages"] = [{k: s.get(k) for k in ("key", "name", "percent", "previous_percent", "delta", "est", "spent", "previous_spent", "spent_delta", "remain", "remain_kind", "expected_date", "actual_date", "push_date", "expected_push_date")} for s in ticket["stages"]]
+        safe["task_changes"] = [{k: change.get(k) for k in ("task_key", "task_name", "task_story", "stage_key", "stage", "kind", "previous_percent", "percent", "percent_changed", "previous_spent", "spent", "spent_changed", "spent_delta")} for change in ticket.get("task_changes", [])]
         safe["editorial"] = {k: v for k, v in edit.items() if k not in {"internal_note", "approved"}} if edit.get("approved") else {}
         groups[group].append(safe)
     return {"report_date": draft["report_date"], "is_weekly": bool(draft.get("is_weekly")),

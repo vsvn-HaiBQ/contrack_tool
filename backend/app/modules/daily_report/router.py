@@ -38,7 +38,7 @@ def shared_presentation(report_id: int, db: Session = Depends(get_db)):
     report = db.get(DailyReport, report_id)
     if not report or not report.published_at or not report.published:
         raise HTTPException(404, "Ngày này chưa có bản đã chốt")
-    return report.published["presentation"]
+    return service.published_presentation(db, report)
 
 
 @router.get("/config")
@@ -140,7 +140,7 @@ def get_presentation(day: date, db: Session = Depends(get_db), user: User = Depe
     row = service.get_report(db, user.id, day)
     if not row or not row.published:
         raise HTTPException(404, "Ngày này chưa có bản đã chốt")
-    return row.published["presentation"]
+    return service.published_presentation(db, row)
 
 
 @router.post("/{day}/analyze", status_code=202)

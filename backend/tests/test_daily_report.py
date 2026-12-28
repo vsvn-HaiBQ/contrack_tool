@@ -64,6 +64,82 @@ class DailyReportWebTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
+    def legacy_spent_draft(self, report_id):
+        with self.harness.sessions() as db:
+            row = db.get(DailyReport, report_id)
+            draft = json.loads(json.dumps(row.draft))
+            for ticket in draft["tickets"]:
+                ticket.pop("task_changes", None)
+                for metric in [ticket, *ticket["stages"], *(stage for task in ticket.get("tasks", []) for stage in task["stages"])]:
+                    metric.pop("previous_spent", None)
+                    metric.pop("spent_delta", None)
+            row.draft = draft
+            db.commit()
+
+    def test_existing_draft_gains_spent_comparison_without_reimport_or_revision_change(self):
+        self.upload("2026-12-23")
+        frozen = self.publish("2026-12-23")
+        current = self.upload("2026-12-25", workbook_with({"K2": 47}))
+        key = current["draft"]["tickets"][0]["key"]
+        current["draft"]["editorials"][key] = {"approved": True, "summary_vi": "Giữ nội dung đã duyệt"}
+        saved = self.save("2026-12-25", current)
+        self.legacy_spent_draft(saved["id"])
+        refreshed = self.read("2026-12-25")
+        ticket = refreshed["draft"]["tickets"][0]
+        self.assertEqual((ticket["previous_spent"], ticket["spent"], ticket["spent_delta"]), (40, 47, 7))
+        self.assertEqual(refreshed["revision"], saved["revision"])
+        self.assertEqual(refreshed["draft"]["editorials"], saved["draft"]["editorials"])
+        self.assertEqual(refreshed["draft"]["source"], saved["draft"]["source"])
+        with self.harness.sessions() as db:
+            self.assertNotIn("previous_spent", db.get(DailyReport, saved["id"]).draft["tickets"][0])
+        published = self.publish("2026-12-25")
+        safe = next(ticket for group in published["groups"].values() for ticket in group if ticket["key"] == key)
+        self.assertEqual((safe["previous_spent"], safe["spent"], safe["spent_delta"]), (40, 47, 7))
+        self.assertEqual(self.client.get(f"{self.root}/2026-12-23/presentation").json(), frozen)
+
+    def test_legacy_spent_enrichment_uses_stored_baseline_before_backfill_review(self):
+        self.upload("2026-12-23")
+        self.publish("2026-12-23")
+        current = self.upload("2026-12-25", workbook_with({"K2": 47}))
+        self.legacy_spent_draft(current["id"])
+        self.upload("2026-12-24", workbook_with({"K2": 44}))
+        self.publish("2026-12-24")
+        refreshed = self.read("2026-12-25")
+        self.assertEqual(refreshed["available_baseline_date"], "2026-12-24")
+        self.assertEqual(refreshed["draft"]["baseline_date"], "2026-12-23")
+        self.assertEqual(refreshed["draft"]["tickets"][0]["previous_spent"], 40)
+        changed = self.client.post(f"{self.root}/2026-12-25/publish", json={"revision": refreshed["revision"]})
+        self.assertEqual(changed.status_code, 409)
+        updated = self.read("2026-12-25")["draft"]
+        self.assertEqual(updated["baseline_date"], "2026-12-24")
+        self.assertEqual((updated["tickets"][0]["previous_spent"], updated["tickets"][0]["spent_delta"]), (44, 3))
+
+    def test_older_finalized_report_derives_spent_from_frozen_snapshot_and_keeps_legacy_groups(self):
+        self.upload("2026-12-23")
+        self.publish("2026-12-23")
+        current = self.upload("2026-12-24", workbook_with({"K2": 47}))
+        self.publish("2026-12-24")
+        with self.harness.sessions() as db:
+            row = db.get(DailyReport, current["id"])
+            saved = json.loads(json.dumps(row.published))
+            for ticket in [*saved["snapshot"]["tickets"], *(ticket for group in saved["presentation"]["groups"].values() for ticket in group)]:
+                ticket.pop("task_changes", None)
+                for metric in [ticket, *ticket["stages"]]:
+                    metric.pop("previous_spent", None)
+                    metric.pop("spent_delta", None)
+            groups = saved["presentation"]["groups"]
+            saved["presentation"]["groups"] = {"detail": groups["pending"], "updated": groups["active"], "unchanged": [], "done": groups["done"], "new": groups["new"]}
+            row.published = saved
+            db.commit()
+        self.upload("2026-12-24", workbook_with({"K2": 99}))
+        rendered = self.client.get(f"{self.root}/2026-12-24/presentation").json()
+        self.assertEqual(list(rendered["groups"]), ["detail", "updated", "unchanged", "done", "new"])
+        ticket = rendered["groups"]["detail"][0]
+        self.assertEqual((ticket["previous_spent"], ticket["spent"], ticket["spent_delta"]), (40, 47, 7))
+        self.assertEqual(self.client.get(f"{self.root}/shared/{current['id']}/presentation").json(), rendered)
+        with self.harness.sessions() as db:
+            self.assertEqual(db.get(DailyReport, current["id"]).published, saved)
+
     def mark_weekly(self, day, weekly=True):
         report = self.read(day)
         r = self.client.put(f"{self.root}/{day}/draft", json={"revision": report["revision"], "is_weekly": weekly,
