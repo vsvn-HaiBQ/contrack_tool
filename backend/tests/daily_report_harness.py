@@ -94,7 +94,8 @@ if __name__ == "__main__":
     import uvicorn
     from app.core.config import settings
     # Exercise real background failure from the web, without contacting a provider.
-    settings.daily_codex_command = "contrack-test-missing-codex"
+    import os
+    settings.daily_codex_command = "" if os.environ.get("DAILY_TEST_LOCAL_CODEX") else "contrack-test-missing-codex"
     settings.daily_codex_model = "test-only-no-provider"
     # Browser startup makes concurrent requests: each needs its own SQLite connection.
     with TemporaryDirectory(prefix="contrack-daily-report-test-") as temp:

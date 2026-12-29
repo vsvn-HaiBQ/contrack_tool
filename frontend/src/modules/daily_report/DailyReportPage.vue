@@ -15,6 +15,8 @@ import "./report-colors.css";
 import { translate, readReportLanguage, saveReportLanguage } from "./i18n";
 import { boxApi } from "../box/api";
 import { startBoxAuthorization } from "../box/connection";
+import { sessionState } from "../../shared/session";
+import { startLocalReview, syncLocalReviews } from "./codexReview";
 
 const router = useRouter();
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -111,7 +113,16 @@ async function publish() {
   await run(async () => { await save(); await dailyApi.publish(day.value, report.value!.revision); apply(await dailyApi.report(day.value)); notice.value = "Đã chốt báo cáo. Có thể mở Trình bày."; });
 }
 async function present() { await run(async () => { await save(); const data = await dailyApi.presentation(day.value); presentation.value = data; }); }
-async function analyze() { codexOpen.value = true; await run(async () => { await save(); await dailyApi.analyze(day.value, report.value!.revision); apply(await dailyApi.report(day.value)); }); }
+async function analyze() {
+  codexOpen.value = true;
+  await run(async () => {
+    await save();
+    try {
+      if (report.value!.codex_configured) await dailyApi.analyze(day.value, report.value!.revision);
+      else await startLocalReview(day.value, report.value!.revision, sessionState.userSettings.document_translation ?? {});
+    } finally { apply(await dailyApi.report(day.value)); }
+  });
+}
 function accept(s: Suggestion) {
   const t = report.value?.draft.tickets.find(t => t.key === s.ticket_key); if (!t) return;
   const e = edit(t); e.summary_vi = s.summary_vi; e.summary_jp = s.summary_jp; e.next_vi = s.next_step;
@@ -159,15 +170,20 @@ onBeforeRouteLeave(async () => {
   try { await save(); return true; }
   catch (e) { error.value = e instanceof Error ? e.message : String(e); return false; }
 });
+let syncingAnalysis = false;
 onMounted(async () => {
   window.addEventListener("beforeunload", beforeLeave);
   await run(async () => { const [c, r, h] = await Promise.all([dailyApi.config(), dailyApi.report(day.value), dailyApi.history()]); config.value = c; configJson.value = json(c); apply(r); history.value = h; });
   poll = window.setInterval(async () => {
-    if (!analysisActive.value || dirty.value || busy.value || presentation.value) return;
+    if (!analysisActive.value || busy.value || presentation.value || syncingAnalysis) return;
+    const pollingDay = loadedDay.value;
+    syncingAnalysis = true;
     try {
-      const data = await dailyApi.report(loadedDay.value);
-      if (report.value) report.value.jobs = data.jobs.map(j => ({ ...j, stale: j.stale || data.revision !== report.value!.revision }));
+      await syncLocalReviews(pollingDay, report.value!.jobs);
+      const data = await dailyApi.report(pollingDay);
+      if (report.value && loadedDay.value === pollingDay) report.value.jobs = data.jobs.map(j => ({ ...j, stale: j.stale || dirty.value || data.revision !== report.value!.revision }));
     } catch { /* Keep current draft during transient network failures. */ }
+    finally { syncingAnalysis = false; }
   }, 4000);
 });
 onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("beforeunload", beforeLeave); });
@@ -216,9 +232,9 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
       <section class="panel support-panel">
         <div class="section-head support-head">
           <div class="support-heading"><h2><button type="button" class="support-toggle" :aria-expanded="codexOpen" aria-controls="daily-codex-panel" @click="codexOpen = !codexOpen"><span aria-hidden="true">{{ codexOpen ? '▾' : '▸' }}</span>{{ tMessage("Rà soát cùng Codex") }}</button></h2><span v-if="report.jobs[0]" class="badge dr-tone" :data-report-tone="jobTone(report.jobs[0].status)">{{ stateLabel(report.jobs[0].status) }}</span></div>
-          <button :disabled="busy || analysisActive || !report.codex_configured || !report.draft.tickets.length" @click="analyze">{{ tMessage(analysisActive ? 'Đang phân tích…' : 'Phân tích bản nháp') }}</button>
+          <button :disabled="busy || analysisActive || !report.draft.tickets.length" @click="analyze">{{ tMessage(analysisActive ? 'Đang phân tích…' : 'Phân tích bản nháp') }}</button>
         </div>
-        <div v-show="codexOpen" id="daily-codex-panel" class="support-body"><p class="muted">{{ tMessage(report.codex_configured ? 'Đề xuất gắn với phiên bản nháp. PM chọn đưa vào biên tập rồi duyệt.' : 'Codex chưa được cấu hình trên server. Bạn vẫn có thể chuẩn bị và chốt báo cáo thủ công.') }}</p>
+        <div v-show="codexOpen" id="daily-codex-panel" class="support-body"><p v-if="!report.codex_configured" class="muted">{{ tMessage('Dùng kết nối Codex CLI và model đã thiết lập trong Dịch tài liệu trên Local Server.') }}</p><p class="muted">{{ tMessage('Đề xuất gắn với phiên bản nháp. PM chọn đưa vào biên tập rồi duyệt.') }}</p>
         <details v-for="job in report.jobs" :key="job.id" class="analysis-job" :open="job === report.jobs[0]"><summary>{{ tMessage("Nháp r") }}{{ job.revision }} · <span class="badge dr-tone" :data-report-tone="jobTone(job.status)">{{ stateLabel(job.status) }}</span> <span v-if="job.stale" class="badge">{{ tMessage("Dữ liệu đã thay đổi") }}</span></summary><p v-if="job.error" class="alert danger">{{ tMessage(job.error || '') }}</p><article v-for="s in job.result?.suggestions" :key="s.ticket_key" class="suggestion"><strong><TicketLinks :aliases="s.ticket_codes" :language="language" /> · {{ s.reason }}</strong><p>{{ s.summary_vi }}</p><p v-if="s.summary_jp">{{ s.summary_jp }}</p><p>{{ tMessage("Bước tiếp theo:") }} {{ s.next_step }}</p><p>{{ tMessage("Cần xác minh:") }} {{ s.verify.join(' · ') || '—' }}</p><details><summary>{{ tMessage("Căn cứ dữ liệu") }}</summary><p v-for="e in s.evidence" :key="e">{{ e }}</p></details><button :disabled="job.stale || busy || !report.draft.tickets.some(t => t.key === s.ticket_key)" @click="accept(s)">{{ tMessage("Đưa vào biên tập") }}</button></article></details>
         </div>
       </section>

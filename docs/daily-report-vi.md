@@ -169,9 +169,17 @@ Có thể mở ngày **đã chốt** rồi đánh dấu tuần để dùng làm 
 
 Lịch sử có nhãn **Báo cáo tuần** cho ngày được đánh dấu. Bản trình bày đã chốt ở chế độ tuần có nhãn tuần cạnh ngày; các role chỉ xem vẫn xem được nội dung đã chốt và không có quyền đổi dấu. Quyền chỉnh sửa, kể cả đổi dấu, dùng quyền Daily Report hiện có của admin, PM, PA và role được cấp quyền. Dấu tuần lưu trong JSON của `daily_reports.draft.is_weekly`, được chụp vào bản chốt mới; dữ liệu cũ thiếu trường này được hiểu là daily, không cần migration database.
 
-## Codex CLI phía server
+## Rà soát cùng Codex: dùng kết nối hiện có
 
-Chạy theo `BackgroundTasks` như các tác vụ hiện có của repo, lưu trạng thái/input/output trong PostgreSQL. Không cần PM chạy CLI hay Node trên máy cá nhân. Tác vụ nhận snapshot nháp, diff và việc theo dõi còn mở; kết quả được validate JSON schema và mã ticket, gắn revision, hiển thị stale khi đầu vào thay đổi.
+Khi backend chưa đặt cấu hình Codex riêng, nút **Phân tích bản nháp** dùng Codex CLI của **Local Server**, cùng kết nối đăng nhập đang dùng cho Dịch tài liệu. Không tạo thêm OAuth hay lưu/copy token Codex vào database. Cần chạy bản Local Server có chức năng Daily Report mới; bản cũ được thông báo cập nhật ngay khi bấm phân tích.
+
+Model và mức suy luận ưu tiên thiết lập **Codex config** đã lưu trong Dịch tài liệu của tài khoản đang dùng. Nếu chưa chọn, dùng biến môi trường Codex hiện có của Local Server (`CODEX_DEFAULT_MODEL`/`CONTRACK_CODEX_MODEL`, tương tự cho reasoning); nếu model vẫn trống thì lấy model đầu tiên trong danh sách CLI trả về. Command và `CODEX_HOME` dùng chung Local Server; không yêu cầu cài CLI hay đăng nhập thêm trong container backend. Thư mục tạm, chế độ read-only, tắt web search/subagents và bỏ cấu hình tool cá nhân vẫn được áp dụng cho tác vụ rà soát.
+
+Backend giữ snapshot đầu vào và revision trong `daily_analysis_jobs`; CLI chạy trên máy Local Server. Trình duyệt chuyển kết quả về backend để kiểm tra schema và mã ticket trước khi lưu. Tải lại trang trên cùng máy vẫn tiếp tục theo dõi tác vụ. Nếu đóng trang, tác vụ Local vẫn chạy; mở lại đúng báo cáo trên cùng máy trong thời gian timeout để nhận kết quả. Local Server giữ kết quả trong bộ nhớ tối đa một giờ; khởi động lại Local Server làm mất tác vụ đang chạy và có thể chạy lại. Đề xuất chỉ được đưa vào nội dung sau khi PM chọn, kiểm tra và duyệt. Đầu vào thay đổi thì kết quả được đánh dấu cũ; không tự sửa số liệu hoặc tự duyệt.
+
+### Cấu hình riêng cho Codex CLI phía server
+
+Nếu đã đặt đủ command/model phía backend, hệ thống tiếp tục ưu tiên cấu hình server này. Chạy theo `BackgroundTasks` như các tác vụ hiện có của repo, lưu trạng thái/input/output trong PostgreSQL. Ở chế độ này không cần PM chạy CLI hay Node trên máy cá nhân. Tác vụ nhận snapshot nháp, diff và việc theo dõi còn mở; kết quả được validate JSON schema và mã ticket, gắn revision, hiển thị stale khi đầu vào thay đổi.
 
 Cấu hình môi trường backend:
 
@@ -193,9 +201,11 @@ docker compose -f docker-compose.yml -f deploy/daily-report.compose.yml exec bac
 
 CLI được pin `0.180.0` trong build arg `CONTRACK_CODEX_VERSION`; chỉ override khi đã kiểm tra CLI tương thích. Backend Dockerfile mặc định không cài CLI; bật bằng `CONTRACK_INSTALL_CODEX=true`. File override đã bật sẵn và thêm Node cần cho launcher. Mọi lần rebuild/deploy sau cần giữ cùng các file `-f` để duy trì cấu hình/volume. Worker Celery không chạy job này.
 
-Nếu chưa cấu hình CLI, nút phân tích được vô hiệu; PM vẫn nhập và chốt thủ công. Lỗi CLI/JSON/timeout lưu trạng thái failed. Job đang chạy khi process bị dừng được đánh dấu quá hạn sau timeout + 120 giây khi đọc trạng thái; không tự chạy lại. Có thể bấm phân tích lại. Đây là tác vụ hỗ trợ của một PM, chưa dùng durable queue cho khôi phục process.
+Nếu chưa cấu hình CLI phía server, nút phân tích chuyển sang kết nối Local Server đã có. Lỗi CLI/JSON/timeout lưu trạng thái failed. Job đang chạy khi process bị dừng được đánh dấu quá hạn sau timeout + 120 giây khi đọc trạng thái; không tự chạy lại. Có thể bấm phân tích lại. Đây là tác vụ hỗ trợ của một PM, chưa dùng durable queue cho khôi phục process.
 
 ## Xác minh
+
+Kiểm thử kết nối Local Server: khởi động harness mới với `$env:DAILY_TEST_LOCAL_CODEX='1'`, sau đó chạy `node frontend/tests/daily-report-codex.browser.cjs`. Script tự khởi động Local Server thật trên cổng kiểm thử 33219 với CLI giả lập, dùng file Estimate mẫu, kiểm tra model/reasoning đã lưu, khôi phục theo dõi sau reload, schema/kết quả lưu phía backend, lỗi JSON/đăng nhập và thông báo VI/JP. Không dùng account hay token thật. Kiểm thử CLI cục bộ: `node --test local-server/tests/daily-report-review.test.cjs`. Đã kiểm tra thêm một lượt kết nối thật với CLI 0.180.0 và đăng nhập có sẵn bằng ticket hoàn toàn giả lập; tác vụ hoàn tất và trả JSON hợp lệ.
 
 Backend: `PYTHONPATH=backend:backend/tests .venv/bin/python -m unittest discover -s backend/tests -p test_daily_report.py -v` (Windows dùng `.venv\Scripts\python.exe`, dấu `;` trong PYTHONPATH).
 

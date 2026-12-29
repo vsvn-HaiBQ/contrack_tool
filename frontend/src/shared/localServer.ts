@@ -147,6 +147,11 @@ export const localServerApi = {
   box: {
     uploadArtifacts: (payload: unknown) => localHttp<import("./types").BoxUploadResult>("/box/upload-artifacts", jsonBody(payload))
   },
+  dailyReport: {
+    health: () => localHttp<{ ok: boolean; message: string }>("/daily-report/codex/health"),
+    start: (payload: unknown) => localHttp<LocalDailyReview>("/daily-report/codex/review", jsonBody(payload)),
+    job: (id: string) => localHttp<LocalDailyReview>(`/daily-report/codex/jobs/${encodeURIComponent(id)}`)
+  },
   documentTranslation: {
     health: (fileProcessor: DocumentFileProcessor = "openxml") =>
       localHttp<{
@@ -217,4 +222,10 @@ export const localServerApi = {
     pushWorkingTree: (payload: unknown) =>
       localHttp<import("./types").GitEolPushResult>("/git-eol/working-tree/push", jsonBody(payload))
   }
+};
+
+export type LocalDailyReview = {
+  id: string; status: "running" | "succeeded" | "failed";
+  result: { suggestions: import("../modules/daily_report/api").Suggestion[] } | null;
+  error: "authentication" | "timeout" | "invalid_result" | "cli_failed" | null;
 };

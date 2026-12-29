@@ -2,6 +2,15 @@ export type ReportLanguage = "vi" | "jp";
 
 // Source cells and PM/AI content stay unchanged. Only application messages use this dictionary.
 export const japanese: Record<string, string> = {
+  "Dùng kết nối Codex CLI và model đã thiết lập trong Dịch tài liệu trên Local Server.": "Local Serverのドキュメント翻訳で設定済みのCodex CLI接続とモデルを使用します。",
+  "Cập nhật Local Server để dùng Rà soát cùng Codex.": "Codexレビューを使用するにはLocal Serverを更新してください。",
+  "Không kết nối được Local Server. Khởi động Local Server đã thiết lập Codex rồi thử lại.": "Local Serverに接続できません。Codex設定済みのLocal Serverを起動して再試行してください。",
+  "Codex CLI trên Local Server chưa sẵn sàng. Kiểm tra kết nối Codex đã thiết lập trên máy chạy Local Server.": "Local ServerのCodex CLIが準備できていません。Local Server実行端末の既存Codex接続を確認してください。",
+  "Không tìm thấy tác vụ trên Local Server. Kiểm tra Local Server rồi chạy phân tích lại.": "Local Serverにタスクがありません。Local Serverを確認して分析を再実行してください。",
+  "Codex CLI trên Local Server chưa đăng nhập. Dùng tài khoản Codex đã thiết lập trên máy chạy Local Server.": "Local ServerのCodex CLIが未ログインです。Local Server実行端末に設定済みのCodexアカウントを使用してください。",
+  "Codex phân tích quá thời gian cho phép. Có thể chạy lại; số liệu được giữ nguyên.": "Codex分析がタイムアウトしました。数値は保持されており、再実行できます。",
+  "Codex trả kết quả không hợp lệ. Có thể chạy lại; số liệu được giữ nguyên.": "Codexの結果が無効です。数値は保持されており、再実行できます。",
+  "Codex CLI trên Local Server bị lỗi. Kiểm tra model và kết nối Codex rồi chạy lại.": "Local ServerのCodex CLIでエラーが発生しました。モデルと接続を確認して再実行してください。",
   "Ticket theo member": "担当者別チケット数",
   "Ticket lớn": "親チケット",
   "Task được giao": "担当子タスク数",

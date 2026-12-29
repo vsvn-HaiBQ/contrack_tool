@@ -126,7 +126,7 @@ def serialize(db, user_id, day):
             db.commit()
         job_data.append({"id": job.id, "revision": job.revision, "status": job.status, "error": job.error,
                          "result": job.result, "stale": not row or job.revision != row.revision,
-                         "created_at": job.created_at.isoformat()})
+                         "executor": job.input.get("_executor", "server"), "created_at": job.created_at.isoformat()})
     draft = deepcopy(row.draft) if row else {"report_date": day.isoformat(), "tickets": [], "issues": [], "editorials": {}, "acknowledgements": {}}
     draft.setdefault("is_weekly", False)
     enrich_saved_comparison(db, user_id, draft)
@@ -231,19 +231,51 @@ def publish(db, user_id, day, revision):
     return row.published["presentation"]
 
 
-def queue_analysis(db, user_id, day, revision):
+def queue_analysis(db, user_id, day, revision, executor="server"):
     from app.core.config import settings
     row = get_report(db, user_id, day, lock=True)
     check_revision(row, revision)
     if not row.draft.get("tickets"):
         raise HTTPException(400, "Lấy dữ liệu trước khi phân tích")
-    if not settings.daily_codex_command or not settings.daily_codex_model:
+    if executor == "server" and (not settings.daily_codex_command or not settings.daily_codex_model):
         raise HTTPException(503, "Server chưa cấu hình CONTRACK_DAILY_CODEX_COMMAND và CONTRACK_DAILY_CODEX_MODEL")
     active = db.query(DailyAnalysisJob).filter(DailyAnalysisJob.report_id == row.id, DailyAnalysisJob.status.in_(["queued", "running"])).first()
     if active:
         raise HTTPException(409, "Đang có tác vụ phân tích; đợi kết quả hoặc tải lại khi tác vụ quá hạn")
-    payload = {"draft": deepcopy(row.draft), "followups": [f for f in followups(db, user_id) if f["status"] == "open"]}
+    payload = {"draft": deepcopy(row.draft), "followups": [f for f in followups(db, user_id) if f["status"] == "open"], "_executor": executor}
     job = DailyAnalysisJob(id=str(uuid4()), report_id=row.id, revision=row.revision, status="queued", input=payload, created_at=now())
     db.add(job)
     db.commit()
     return job.id
+
+
+def local_analysis_job(db, user_id, day, job_id):
+    row = get_report(db, user_id, day, lock=True)
+    job = db.query(DailyAnalysisJob).filter_by(id=job_id, report_id=row.id).with_for_update().first()
+    if not job or job.input.get("_executor") != "local":
+        raise HTTPException(404, "Không tìm thấy tác vụ Codex Local")
+    return job
+
+
+def complete_local_analysis(db, user_id, day, job_id, body):
+    from .analysis import AnalysisResult, validate_result
+    job = local_analysis_job(db, user_id, day, job_id)
+    if job.status not in {"queued", "running"}:
+        return  # Idempotent when multiple tabs finish the same local task.
+    if body.status == "succeeded":
+        try:
+            job.result = validate_result(job.input, AnalysisResult.model_validate(body.result))
+        except ValueError:
+            raise HTTPException(422, "Kết quả Codex không hợp lệ hoặc chứa ticket ngoài báo cáo")
+        job.status, job.error = "succeeded", None
+    else:
+        errors = {
+            "unavailable": "Không tìm thấy tác vụ trên Local Server. Kiểm tra Local Server rồi chạy phân tích lại.",
+            "authentication": "Codex CLI trên Local Server chưa đăng nhập. Dùng tài khoản Codex đã thiết lập trên máy chạy Local Server.",
+            "timeout": "Codex phân tích quá thời gian cho phép. Có thể chạy lại; số liệu được giữ nguyên.",
+            "invalid_result": "Codex trả kết quả không hợp lệ. Có thể chạy lại; số liệu được giữ nguyên.",
+            "cli_failed": "Codex CLI trên Local Server bị lỗi. Kiểm tra model và kết nối Codex rồi chạy lại.",
+        }
+        job.status, job.error = "failed", errors[body.error]
+    job.finished_at = now()
+    db.commit()

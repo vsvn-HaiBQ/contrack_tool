@@ -13,7 +13,8 @@ export const dailyApi = {
   upload: (day: string, body: FormData) => http<Report>(`${root}/${day}/upload`, { method: "POST", body }),
   publish: (day: string, revision: number) => http<Presentation>(`${root}/${day}/publish`, { method: "POST", body: JSON.stringify({ revision }) }),
   presentation: (day: string) => http<Presentation>(`${root}/${day}/presentation`),
-  analyze: (day: string, revision: number) => http(`${root}/${day}/analyze`, { method: "POST", body: JSON.stringify({ revision }) }),
+  analyze: (day: string, revision: number, executor: "server" | "local" = "server") => http<ReviewRequest>(`${root}/${day}/analyze`, { method: "POST", body: JSON.stringify({ revision, executor }) }),
+  completeAnalysis: (day: string, id: string, body: unknown) => http(`${root}/${day}/analysis/${encodeURIComponent(id)}/complete`, { method: "POST", body: JSON.stringify(body) }),
   followup: (day: string, value: FollowUp) => http(`${root}/${day}/followups${value.id ? `/${value.id}` : ""}`, {
     method: value.id ? "PUT" : "POST", body: JSON.stringify(value)
   }),
@@ -77,6 +78,7 @@ export type Suggestion = {
   verify: string[]; summary_vi: string; summary_jp: string; next_step: string;
 };
 export type Source = { name?: string; fetched_at?: string; version?: string; provider?: string; sheet?: string; layouts?: string[] };
+export type ReviewRequest = { job_id: string; prompt?: string; schema?: unknown; timeout_seconds?: number };
 export type Report = {
   revision: number; published_at: string | null; last_error: string | null; codex_configured: boolean;
   available_baseline_date: string | null;
@@ -88,7 +90,7 @@ export type Report = {
     member_work?: MemberWorkItem[];
   };
   followups: FollowUp[];
-  jobs: { id: string; revision: number; status: string; stale: boolean; error?: string; result?: { suggestions: Suggestion[] } }[];
+  jobs: { id: string; revision: number; status: string; stale: boolean; executor?: "server" | "local"; error?: string; result?: { suggestions: Suggestion[] } }[];
 };
 export type Presentation = { report_date: string; is_weekly?: boolean; baseline_date: string | null; source: Source; groups: Record<string, Ticket[]>; member_work?: MemberWorkItem[] };
 export type SharedReport = { id: number; report_date: string; is_weekly?: boolean; published_at: string; author: { id: number; username: string } };

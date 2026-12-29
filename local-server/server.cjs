@@ -42,6 +42,7 @@ const {
 const { defaultPaths, getSetting, setSetting } = requireLocalModule("settings.cjs");
 const { prepareUpdate, updateStatus } = requireLocalModule("updater.cjs");
 const { localServerVersion } = requireLocalModule("version.cjs");
+const { dailyCodexHealth, getDailyReview, startDailyReview } = requireLocalModule("daily-report-review.cjs");
 
 const host = process.env.CONTRACK_LOCAL_SERVER_HOST || "127.0.0.1";
 const port = Number(process.env.CONTRACK_LOCAL_SERVER_PORT || 3219);
@@ -594,6 +595,19 @@ async function route(req, res) {
     } catch (error) {
       sendJson(req, res, 500, { ok: false, message: error && error.message ? error.message : "Failed to create directory" });
     }
+    return;
+  }
+  if (req.method === "GET" && pathname === "/daily-report/codex/health") {
+    sendJson(req, res, 200, await dailyCodexHealth());
+    return;
+  }
+  if (req.method === "POST" && pathname === "/daily-report/codex/review") {
+    sendJson(req, res, 202, await startDailyReview(await readJson(req)));
+    return;
+  }
+  if (req.method === "GET" && pathname.startsWith("/daily-report/codex/jobs/")) {
+    const job = getDailyReview(decodeURIComponent(pathname.slice("/daily-report/codex/jobs/".length)));
+    sendJson(req, res, job ? 200 : 404, job || { message: "Daily Report review not found" });
     return;
   }
   if (req.method === "GET" && pathname === "/document-translation/health") {

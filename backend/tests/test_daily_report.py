@@ -467,6 +467,61 @@ class DailyReportWebTests(unittest.TestCase):
         updated = self.upload("2026-12-24", sample_bytes(0.9))
         self.assertTrue(updated["jobs"][0]["stale"])
 
+    def test_local_codex_reuses_connection_without_server_config_and_validates_result(self):
+        initial = self.upload("2026-12-24")
+        ticket = initial["draft"]["tickets"][0]
+        suggestion = {"ticket_key": ticket["key"], "ticket_codes": ticket["aliases"], "recommend_pin": True,
+                      "reason": "Review", "evidence": ["Estimate!2"], "verify": [],
+                      "summary_vi": "Kiểm tra", "summary_jp": "確認", "next_step": "Confirm"}
+        with patch.object(settings, "daily_codex_command", ""), patch.object(settings, "daily_codex_model", ""), patch("app.modules.daily_report.router.execute_job") as server_cli:
+            queued = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"], "executor": "local"})
+            self.assertEqual(queued.status_code, 202, queued.text)
+            request = queued.json()
+            self.assertIn('"followups"', request["prompt"])
+            self.assertNotIn('"_executor"', request["prompt"])
+            self.assertEqual(request["schema"]["properties"]["suggestions"]["type"], "array")
+            server_cli.assert_not_called()
+        job_id = request["job_id"]
+        complete = f"{self.root}/2026-12-24/analysis/{job_id}/complete"
+        self.assertEqual(self.read("2026-12-24")["jobs"][0]["executor"], "local")
+        duplicate = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"], "executor": "local"})
+        self.assertEqual(duplicate.status_code, 409)
+        invalid = {**suggestion, "ticket_codes": ["JP:999999999"]}
+        self.assertEqual(self.client.post(complete, json={"status": "succeeded", "result": {"suggestions": [invalid]}}).status_code, 422)
+        other = TestClient(self.harness.app)
+        other.post("/api/auth/login", json={"username": "daily-member", "password": "DailyReport-test-123!"})
+        self.assertEqual(other.post(complete, json={"status": "failed"}).status_code, 403)
+        other.close()
+        # Another editor cannot complete a job belonging to this account.
+        editor = TestClient(self.harness.app)
+        with self.harness.sessions() as db:
+            from app.core.security import hash_password
+            db.add(User(username="other-pm", password_hash=hash_password("DailyReport-test-123!"), role="pm"))
+            db.commit()
+        editor.post("/api/auth/login", json={"username": "other-pm", "password": "DailyReport-test-123!"})
+        self.assertEqual(editor.post(complete, json={"status": "failed"}).status_code, 404)
+        editor.close()
+        updated = self.upload("2026-12-24", sample_bytes(0.9))
+        self.assertEqual(self.client.post(complete, json={"status": "succeeded", "result": {"suggestions": [suggestion]}}).status_code, 200)
+        result = self.read("2026-12-24")
+        self.assertEqual(result["jobs"][0]["status"], "succeeded")
+        self.assertTrue(result["jobs"][0]["stale"])
+        self.assertEqual(result["draft"], updated["draft"])
+        self.assertEqual(self.client.post(complete, json={"status": "failed"}).status_code, 200)
+        self.assertEqual(self.read("2026-12-24")["jobs"][0]["status"], "succeeded")
+
+    def test_local_codex_failure_does_not_change_report_and_server_jobs_reject_local_completion(self):
+        initial = self.upload("2026-12-24")
+        queued = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"], "executor": "local"}).json()
+        complete = f"{self.root}/2026-12-24/analysis/{queued['job_id']}/complete"
+        self.assertEqual(self.client.post(complete, json={"status": "failed", "error": "timeout"}).status_code, 200)
+        result = self.read("2026-12-24")
+        self.assertEqual(result["jobs"][0]["status"], "failed")
+        self.assertEqual(result["draft"], initial["draft"])
+        with patch.object(settings, "daily_codex_command", "test-cli"), patch.object(settings, "daily_codex_model", "test-model"), patch("app.modules.daily_report.router.execute_job"):
+            server = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"]}).json()
+        self.assertEqual(self.client.post(f"{self.root}/2026-12-24/analysis/{server['job_id']}/complete", json={"status": "failed"}).status_code, 404)
+
     def test_auth_permissions_and_revision_conflicts(self):
         guest = TestClient(self.harness.app)
         self.assertEqual(guest.get(f"{self.root}/config").status_code, 401)

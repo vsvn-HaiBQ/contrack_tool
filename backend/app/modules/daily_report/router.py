@@ -14,9 +14,9 @@ from app.modules.audit.service import write_audit_log
 from app.modules.box.service import BoxClientError, BoxConfigError
 
 from . import service
-from .analysis import execute_job
+from .analysis import AnalysisResult, execute_job, review_prompt
 from .models import DailyFollowUp, DailyReport, DailyReportSource
-from .schemas import EditDraft, FollowUpIn, Revision, SourceConfig
+from .schemas import AnalyzeRequest, EditDraft, FollowUpIn, LocalAnalysisCompletion, Revision, SourceConfig
 from .workbook import MAX_BYTES
 
 actor = require_menu_permission("daily_report")
@@ -144,10 +144,21 @@ def get_presentation(day: date, db: Session = Depends(get_db), user: User = Depe
 
 
 @router.post("/{day}/analyze", status_code=202)
-def analyze(day: date, body: Revision, tasks: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(actor)):
-    job_id = service.queue_analysis(db, user.id, day, body.revision)
-    tasks.add_task(execute_job, job_id)
-    return {"job_id": job_id}
+def analyze(day: date, body: AnalyzeRequest, tasks: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(actor)):
+    job_id = service.queue_analysis(db, user.id, day, body.revision, body.executor)
+    if body.executor == "server":
+        tasks.add_task(execute_job, job_id)
+        return {"job_id": job_id}
+    from app.core.config import settings
+    job = service.local_analysis_job(db, user.id, day, job_id)
+    return {"job_id": job_id, "prompt": review_prompt(job.input), "schema": AnalysisResult.model_json_schema(),
+            "timeout_seconds": settings.daily_codex_timeout}
+
+
+@router.post("/{day}/analysis/{job_id}/complete")
+def complete_analysis(day: date, job_id: str, body: LocalAnalysisCompletion, db: Session = Depends(get_db), user: User = Depends(actor)):
+    service.complete_local_analysis(db, user.id, day, job_id, body)
+    return {"ok": True}
 
 
 @router.post("/{day}/followups", status_code=201)

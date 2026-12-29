@@ -1480,6 +1480,7 @@ module.exports = {
   judgeDocumentSlides,
   judgeOfficeSheets,
   listCodexModels,
+  runProcess,
   startDocumentTranslationJob,
   translateDocument,
   translateOfficeDocument,
