@@ -139,7 +139,9 @@ Các nháp và báo cáo cũ thiếu trường Spent trước được bổ sung
 
 ## Công việc theo member
 
-Trong **Tiến độ & nội dung báo cáo** có hai tab **Tiến độ theo ticket** và **Công việc theo member**. Tab member nhóm toàn bộ task theo người phụ trách, một người có thể có nhiều task ở nhiều ticket. Mỗi nhóm có số phân công, số In progress/Pending và bảng STT, ticket, tên task/User Story, nhịp cập nhật, % trước → hiện tại, Spent trước → hiện tại. Có tìm kiếm theo member/ticket/task và lọc trạng thái. Chuyển tab không lưu hay làm mất nội dung ticket đang soạn. Bản Trình bày và màn hình chỉ xem cũng có hai tab VI/JP; bộ lọc chỉ đổi cách xem, không ghi dữ liệu.
+Trong **Tiến độ & nội dung báo cáo** có hai tab **Tiến độ theo ticket** và **Công việc theo member**. Tab member dùng một bảng tổng hợp với các cột STT, Member, Ticket lớn, Task được giao, Tổng hợp và Chi tiết. Mỗi member có một dòng cho mỗi ticket lớn; các task con được gộp vào dòng đó, không lặp ticket cho từng task. Dòng tổng hợp hiển thị số task và số task theo trạng thái. Có ít nhất một task thay đổi thì ticket của member là In progress; tất cả task không đổi thì Pending; chưa đủ dữ liệu so sánh thì hiển thị trạng thái tương ứng. Tổng số ticket được tính theo cặp member–ticket; một ticket có nhiều member sẽ có một dòng cho mỗi member.
+
+Mặc định các dòng thu gọn. Bấm **Chi tiết** để xem task/User Story của member trong ticket đó, nhịp cập nhật, % trước → hiện tại và Spent trước → hiện tại; bấm **Thu gọn** để đóng lại. Không cộng Spent hoặc lấy trung bình % giữa các task để tạo số liệu ticket. Có tìm kiếm theo member/ticket/task và lọc theo trạng thái tổng hợp của ticket; tìm thấy một task vẫn giữ đủ số task của member trong ticket đó. Chuyển tab không lưu hay làm mất nội dung ticket đang soạn. Bản Trình bày và màn hình chỉ xem cũng dùng bảng thu gọn này với hai ngôn ngữ VI/JP; bộ lọc chỉ đổi cách xem, không ghi dữ liệu.
 
 Trạng thái được tính từ **số gốc**, trước khi làm tròn % để hiển thị:
 

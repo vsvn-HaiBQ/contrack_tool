@@ -2,6 +2,12 @@ export type ReportLanguage = "vi" | "jp";
 
 // Source cells and PM/AI content stay unchanged. Only application messages use this dictionary.
 export const japanese: Record<string, string> = {
+  "Ticket theo member": "担当者別チケット数",
+  "Ticket lớn": "親チケット",
+  "Task được giao": "担当子タスク数",
+  "Tổng hợp": "集計",
+  "Chi tiết task được giao": "担当子タスクの詳細",
+  "Mỗi dòng là một ticket lớn của member. Có task đổi Spent/%: In progress; tất cả không đổi: Pending. Mở Chi tiết để xem task con.": "担当者ごとに親チケットを1行で集計します。実績工数・進捗率が変わった子タスクがあれば「進行中」、すべて変化がなければ「保留」です。「詳細」で子タスクを確認できます。",
   "Tiến độ theo ticket": "チケット別進捗",
   "Công việc theo member": "担当者別の作業",
   "Góc nhìn báo cáo": "報告の表示切り替え",
