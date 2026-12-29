@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, '../src/modules/daily_report
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 } });
 const loaded = { exports: {} };
 new Function('module', 'exports', outputText)(loaded, loaded.exports);
-const { summarizeMemberTickets } = loaded.exports;
+const { summarizeMemberTickets, groupTicketsByMember } = loaded.exports;
 const item = (key, values = {}) => ({
   key, assignee: 'An', ticket_key: 'parent-1', aliases: ['JP:8001'], ticket_title: 'Parent ticket',
   ticket_status: 'Testing', kind: 'task', task_key: key, status: 'pending', metrics: [], ...values
@@ -57,4 +57,29 @@ test('task count uses child identities and keeps a ticket without children as a 
   assert.equal(fallback.taskCount, 0);
   assert.equal(fallback.items.length, 1);
   assert.deepEqual(summarizeMemberTickets([]), []);
+});
+
+test('each member appears once with all their parent tickets, including nonconsecutive input rows', () => {
+  const tickets = summarizeMemberTickets([
+    item('a'), item('b', { assignee: 'Binh' }), item('c', { ticket_key: 'parent-2', status: 'in_progress' }),
+    item('d', { assignee: null }), item('e', { assignee: null, ticket_key: 'parent-2' })
+  ]);
+  const before = structuredClone(tickets);
+  const groups = groupTicketsByMember(tickets);
+  assert.deepEqual(groups.map(group => group.assignee), ['An', 'Binh', null]);
+  assert.deepEqual(groups[0].tickets.map(ticket => ticket.ticketKey), ['parent-1', 'parent-2']);
+  assert.deepEqual(groups[0].tickets.map(ticket => ticket.status), ['pending', 'in_progress']);
+  assert.equal(groups[2].tickets.length, 2);
+  assert.deepEqual(tickets, before);
+});
+
+test('filtering parent tickets rebuilds member groups without empty or repeated names', () => {
+  const tickets = summarizeMemberTickets([
+    item('a'), item('b', { ticket_key: 'parent-2', status: 'in_progress' }), item('c', { assignee: 'Binh' })
+  ]);
+  const groups = groupTicketsByMember(tickets.filter(ticket => ticket.status === 'in_progress'));
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].assignee, 'An');
+  assert.equal(groups[0].tickets.length, 1);
+  assert.deepEqual(groupTicketsByMember([]), []);
 });

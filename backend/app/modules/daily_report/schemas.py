@@ -62,7 +62,7 @@ class LocalAnalysisCompletion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["succeeded", "failed"]
     result: dict | None = None
-    error: Literal["unavailable", "authentication", "timeout", "invalid_result", "cli_failed"] = "cli_failed"
+    error: Literal["unavailable", "authentication", "timeout", "invalid_result", "model_unavailable", "reasoning_unsupported", "input_too_large", "cli_failed"] = "cli_failed"
 
 
 class Editorial(BaseModel):

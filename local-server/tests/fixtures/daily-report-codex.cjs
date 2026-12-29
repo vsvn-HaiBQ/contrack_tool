@@ -6,7 +6,7 @@ if (args[0] === '--version') console.log('codex-cli fixture');
 else if (args[0] === 'login' && args[1] === 'status') {
   console.log(mode() === 'auth' ? 'Not logged in' : 'Using existing fixture auth');
   process.exitCode = mode() === 'auth' ? 1 : 0;
-} else if (args[0] === 'debug' && args[1] === 'models') console.log(JSON.stringify({ models: [{ slug: 'catalog-fixture-model' }] }));
+} else if (args[0] === 'debug' && args[1] === 'models') console.log(JSON.stringify({ models: ['catalog-fixture-model', 'saved-fixture-model'].map(slug => ({ slug, supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }] })) }));
 else if (args[0] === 'exec') {
   let prompt = '';
   process.stdin.setEncoding('utf8');

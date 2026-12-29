@@ -119,7 +119,10 @@ async function analyze() {
     await save();
     try {
       if (report.value!.codex_configured) await dailyApi.analyze(day.value, report.value!.revision);
-      else await startLocalReview(day.value, report.value!.revision, sessionState.userSettings.document_translation ?? {});
+      else {
+        const codex = await startLocalReview(day.value, report.value!.revision, sessionState.userSettings.document_translation ?? {});
+        notice.value = `${tMessage('Đang rà soát với Codex:')} ${codex.model} · ${codex.reasoning_effort || 'default'}`;
+      }
     } finally { apply(await dailyApi.report(day.value)); }
   });
 }
@@ -234,7 +237,7 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
           <div class="support-heading"><h2><button type="button" class="support-toggle" :aria-expanded="codexOpen" aria-controls="daily-codex-panel" @click="codexOpen = !codexOpen"><span aria-hidden="true">{{ codexOpen ? '▾' : '▸' }}</span>{{ tMessage("Rà soát cùng Codex") }}</button></h2><span v-if="report.jobs[0]" class="badge dr-tone" :data-report-tone="jobTone(report.jobs[0].status)">{{ stateLabel(report.jobs[0].status) }}</span></div>
           <button :disabled="busy || analysisActive || !report.draft.tickets.length" @click="analyze">{{ tMessage(analysisActive ? 'Đang phân tích…' : 'Phân tích bản nháp') }}</button>
         </div>
-        <div v-show="codexOpen" id="daily-codex-panel" class="support-body"><p v-if="!report.codex_configured" class="muted">{{ tMessage('Dùng kết nối Codex CLI và model đã thiết lập trong Dịch tài liệu trên Local Server.') }}</p><p class="muted">{{ tMessage('Đề xuất gắn với phiên bản nháp. PM chọn đưa vào biên tập rồi duyệt.') }}</p>
+        <div v-show="codexOpen" id="daily-codex-panel" class="support-body"><p v-if="!report.codex_configured" class="muted">{{ tMessage('Dùng kết nối Codex CLI hiện có trên Local Server. Model và Reasoning được kiểm tra trước khi chạy.') }}</p><p class="muted">{{ tMessage('Đề xuất gắn với phiên bản nháp. PM chọn đưa vào biên tập rồi duyệt.') }}</p>
         <details v-for="job in report.jobs" :key="job.id" class="analysis-job" :open="job === report.jobs[0]"><summary>{{ tMessage("Nháp r") }}{{ job.revision }} · <span class="badge dr-tone" :data-report-tone="jobTone(job.status)">{{ stateLabel(job.status) }}</span> <span v-if="job.stale" class="badge">{{ tMessage("Dữ liệu đã thay đổi") }}</span></summary><p v-if="job.error" class="alert danger">{{ tMessage(job.error || '') }}</p><article v-for="s in job.result?.suggestions" :key="s.ticket_key" class="suggestion"><strong><TicketLinks :aliases="s.ticket_codes" :language="language" /> · {{ s.reason }}</strong><p>{{ s.summary_vi }}</p><p v-if="s.summary_jp">{{ s.summary_jp }}</p><p>{{ tMessage("Bước tiếp theo:") }} {{ s.next_step }}</p><p>{{ tMessage("Cần xác minh:") }} {{ s.verify.join(' · ') || '—' }}</p><details><summary>{{ tMessage("Căn cứ dữ liệu") }}</summary><p v-for="e in s.evidence" :key="e">{{ e }}</p></details><button :disabled="job.stale || busy || !report.draft.tickets.some(t => t.key === s.ticket_key)" @click="accept(s)">{{ tMessage("Đưa vào biên tập") }}</button></article></details>
         </div>
       </section>

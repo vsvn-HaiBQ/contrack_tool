@@ -17,7 +17,9 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
     wb=load_workbook(BytesIO(member_bytes(first=spent,owner=owner,second_owner=owner)))
     ws=wb.active
     for cell,value in {'D7':'Fixture story','E7':'Fixture task C','G7':8,'J7':pct,'M7':1,'S7':'Binh'}.items(): ws[cell]=value
+    for cell,value in {'A9':'#120004','B9':'#8004','C9':'Fixture second parent','F9':2,'G9':8,'J9':.1,'L9':2,'M9':1,'S9':owner,'T9':'Open'}.items(): ws[cell]=value
     ws['J7'].number_format='0%'
+    ws['J9'].number_format='0%'
     wb.save(Path('.tmp/daily-report-e2e')/f'members-{name}.xlsx')`],
 { cwd: root, env: { ...process.env, PYTHONPATH: [path.join(root, 'backend'), path.join(root, 'backend/tests')].join(path.delimiter) } });
 
@@ -69,8 +71,11 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
   const memberTab = () => page.getByRole('tab', { name: 'Công việc theo member', exact: true });
   const board = page.getByTestId('member-work-view');
   const overview = board.getByTestId('member-ticket-overview');
-  const summaries = overview.locator('tbody.member-ticket > tr.member-summary');
-  const an = overview.locator('tbody.member-ticket[data-member="An"]');
+  const summaries = overview.locator('tbody.member-group > tr.member-summary');
+  const an = overview.locator('tbody.member-group[data-member="An"]');
+  const anPrimary = an.locator('.member-summary').filter({ hasText: 'Fixture report' });
+  const anSecond = an.locator('.member-summary').filter({ hasText: 'Fixture second parent' });
+  const anToggle = anPrimary.locator('.member-toggle');
   const anTasks = an.locator('.member-task-table tbody tr');
   try {
     await login(page, 'daily-pm'); await ready();
@@ -79,13 +84,21 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
     const key = first.draft.tickets.find(ticket => ticket.aliases.includes('JP:8001')).key;
     const beforeTabs = mutations.length;
     await memberTab().click();
-    await expect(summaries).toHaveCount(3);
-    await expect(an.locator('.member-summary > .task-total')).toHaveText('2');
+    await expect(summaries).toHaveCount(4);
+    await expect(overview.locator('tbody.member-group')).toHaveCount(3);
+    await expect(an.locator('.member-name')).toHaveCount(1);
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '2');
+    await expect(an.locator('.member-summary')).toHaveCount(2);
+    await expect(anPrimary.locator('.work-ticket')).toContainText('#8001');
+    await expect(anPrimary.locator('.work-ticket')).toContainText('#8002');
+    await expect(board).not.toContainText('120001');
+    await expect(anPrimary.locator('.source-status,.task-total,.task-counts')).toHaveCount(0);
     await expect(board.locator('.member-detail-row')).toHaveCount(0);
     await expect(board.getByText('Fixture task A', { exact: true })).toHaveCount(0);
-    await expect(overview.locator('tr.member-summary[data-work-status="uncompared"]')).toHaveCount(3);
+    await expect(overview.locator('tr.member-summary[data-work-status="uncompared"]')).toHaveCount(4);
     await board.getByLabel('Tìm member hoặc task', { exact: true }).fill('An');
-    await expect(summaries).toHaveCount(1);
+    await expect(summaries).toHaveCount(2);
+    await expect(overview.locator('tbody.member-group')).toHaveCount(1);
     await board.getByLabel('Tìm member hoặc task', { exact: true }).fill('no-matching-assignment');
     await expect(board.locator('.member-empty')).toBeVisible();
     await memberTab().press('ArrowLeft');
@@ -105,13 +118,21 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
     await approve('2026-12-24'); await publish('2026-12-24');
     await setDay('2026-12-25'); await upload('2026-12-25', 'after');
     await memberTab().click();
-    await expect(an.locator('.member-summary')).toHaveAttribute('data-work-status', 'pending');
+    await expect(anPrimary).toHaveAttribute('data-work-status', 'pending');
+    await expect(anSecond).toHaveAttribute('data-work-status', 'pending');
     await expect(anTasks).toHaveCount(0);
     await mark('2026-12-25');
     await expect(board.locator('.member-intro')).toContainText('2026-12-18');
-    await expect(an.locator('.member-summary')).toHaveAttribute('data-work-status', 'in_progress');
-    await expect(an.locator('.member-toggle')).toHaveAttribute('aria-expanded', 'false');
-    await an.locator('.member-toggle').click();
+    await expect(anPrimary).toHaveAttribute('data-work-status', 'in_progress');
+    await expect(anSecond).toHaveAttribute('data-work-status', 'pending');
+    await expect(anToggle).toHaveAttribute('aria-expanded', 'false');
+    await anToggle.click();
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '3');
+    await expect(an.locator('.member-name')).toHaveCount(1);
+    await anSecond.locator('.member-toggle').click();
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '4');
+    await expect(an.locator('.member-detail-row > td[colspan="3"]')).toHaveCount(2);
+    await anSecond.locator('.member-toggle').click();
     await expect(anTasks).toHaveCount(2);
     await expect(an.locator('.member-task-table tr[data-work-status="in_progress"]')).toHaveCount(1);
     await expect(an.locator('.member-task-table tr[data-work-status="pending"]')).toHaveCount(1);
@@ -119,19 +140,22 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
     await expect(taskA).toContainText('7h → 10,25h');
     await expect(taskA.locator('.work-status')).toHaveCSS('color', 'rgb(29, 78, 216)');
     await expect(anTasks.filter({ hasText: 'Fixture task B' }).locator('.work-status')).toHaveCSS('color', 'rgb(146, 64, 14)');
-    await expect(overview.locator('tbody.member-ticket[data-member="Binh"] > tr.member-summary')).toHaveAttribute('data-work-status', 'in_progress');
+    await expect(overview.locator('tbody.member-group[data-member="Binh"] > tr.member-summary')).toHaveAttribute('data-work-status', 'in_progress');
     await board.getByLabel('Lọc nhịp cập nhật', { exact: true }).selectOption('in_progress');
     await expect(summaries).toHaveCount(2);
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '2');
     await board.getByLabel('Lọc nhịp cập nhật', { exact: true }).selectOption('pending');
-    await expect(summaries).toHaveCount(1);
+    await expect(summaries).toHaveCount(2);
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '1');
     await board.getByLabel('Lọc nhịp cập nhật', { exact: true }).selectOption('all');
-    await expect(overview.locator('tbody.member-ticket[data-member="__unassigned"]')).toBeVisible();
+    await expect(overview.locator('tbody.member-group[data-member="__unassigned"]')).toBeVisible();
     await board.locator('input[type="search"]').fill('Fixture task B');
     await expect(summaries).toHaveCount(1);
-    await expect(an.locator('.member-summary > .task-total')).toHaveText('2');
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '2');
     await expect(anTasks).toHaveCount(2);
     await board.locator('input[type="search"]').fill('');
-    await an.locator('.member-toggle').click();
+    await anToggle.click();
+    await expect(an.locator('.member-name')).toHaveAttribute('rowspan', '2');
     await expect(board.locator('.member-detail-row')).toHaveCount(0);
     await page.screenshot({ path: path.join(artifacts, 'members-desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -145,8 +169,8 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
     assert.ok(!JSON.stringify(frozen).includes('PRIVATE CHILD'));
     await page.getByRole('button', { name: 'Trình bày ↗', exact: true }).click();
     await memberTab().click();
-    await expect(an.locator('.member-toggle')).toHaveAttribute('aria-expanded', 'false');
-    await an.locator('.member-toggle').click();
+    await expect(anToggle).toHaveAttribute('aria-expanded', 'false');
+    await anToggle.click();
     await expect(anTasks).toHaveCount(2);
     await page.getByTestId('daily-language-toggle').click();
     await expect(page.getByRole('tab', { name: '担当者別の作業', exact: true })).toHaveAttribute('aria-selected', 'true');
@@ -165,10 +189,13 @@ for name,spent,pct,owner in [('before',7,.2,'An'),('middle',10.25,.2,'An'),('aft
     reader.on('request', request => { if (request.url().includes('/daily-reports/') && (request.method() !== 'GET' || !request.url().includes('/daily-reports/shared/'))) forbidden.push(request.url()); });
     await login(reader, 'daily-member');
     await reader.getByRole('tab', { name: 'Công việc theo member', exact: true }).click();
-    const readerAn = reader.getByTestId('member-work-view').locator('tbody.member-ticket[data-member="An"]');
-    await expect(readerAn.locator('.member-toggle')).toHaveAttribute('aria-expanded', 'false');
+    const readerAn = reader.getByTestId('member-work-view').locator('tbody.member-group[data-member="An"]');
+    const readerToggle = readerAn.locator('.member-summary').filter({ hasText: 'Fixture report' }).locator('.member-toggle');
+    await expect(readerAn.locator('.member-name')).toHaveCount(1);
+    await expect(readerAn.locator('.member-name')).toHaveAttribute('rowspan', '2');
+    await expect(readerToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(readerAn.locator('.member-detail-row')).toHaveCount(0);
-    await readerAn.locator('.member-toggle').click();
+    await readerToggle.click();
     await expect(readerAn.locator('.member-task-table tbody tr')).toHaveCount(2);
     await expect(reader.getByRole('button', { name: 'Duyệt toàn bộ', exact: true })).toHaveCount(0);
     await expect(reader.locator('textarea, input[type="file"]')).toHaveCount(0);

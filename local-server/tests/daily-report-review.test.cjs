@@ -5,7 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
 
-function reviewer(overrides = {}) {
+function reviewer(overrides = {}, saved = {}) {
   const filename = require.resolve('../lib/daily-report-review.cjs');
   const loaded = new Module(filename, module);
   loaded.filename = filename;
@@ -15,13 +15,13 @@ function reviewer(overrides = {}) {
   const cli = {
     checkCodexAvailability: async () => ({ ok: true, message: 'Existing login' }),
     defaultTranslationConfig: () => ({ codex_command: 'existing-codex', model: 'existing-model', reasoning_effort: 'high' }),
-    listCodexModels: async () => [{ slug: 'catalog-model' }],
+    listCodexModels: async () => ['catalog-model', 'existing-model', 'saved-model'].map(slug => ({ slug, supported_reasoning_levels: ['low', 'medium', 'high'].map(effort => ({ effort })) })),
     runProcess: async (command, args, options) => {
       calls.push({ command, args, options });
       fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], '{"suggestions":[]}');
     }, ...overrides
   };
-  loaded.require = id => id === './codex-translation.cjs' ? cli : realRequire(id);
+  loaded.require = id => id === './codex-translation.cjs' ? cli : id === './settings.cjs' ? { getSetting: key => saved[key] } : realRequire(id);
   loaded._compile(fs.readFileSync(filename, 'utf8'), filename);
   return { ...loaded.exports, calls };
 }
@@ -91,4 +91,44 @@ test('rejects invalid job IDs and returns not found for a lost local task', asyn
   const api = reviewer();
   await assert.rejects(api.startDailyReview(input({ id: '../bad' })), /Invalid/);
   assert.equal(api.getDailyReview(crypto.randomUUID()), null);
+});
+
+test('unsupported saved model and reasoning are rejected before starting a CLI process', async () => {
+  const api = reviewer();
+  const unavailable = await api.dailyCodexHealth({ model: 'gpt-5.5', reasoning_effort: 'medium' });
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.error, 'model_unavailable');
+  const request = input({ model: 'gpt-5.5', reasoning_effort: 'medium' });
+  await api.startDailyReview(request);
+  assert.equal((await finished(api, request.id)).error, 'model_unavailable');
+  const unsupported = await api.dailyCodexHealth({ model: 'existing-model', reasoning_effort: 'xhigh' });
+  assert.equal(unsupported.error, 'reasoning_unsupported');
+  assert.equal(api.calls.length, 0);
+});
+
+test('Daily Report model override takes precedence without changing saved translation choices', async () => {
+  const saved = { 'daily_report.codex.model': 'saved-model', 'daily_report.codex.reasoning_effort': 'medium' };
+  const api = reviewer({}, saved);
+  const request = input({ model: 'gpt-5.5', reasoning_effort: 'low' });
+  await api.startDailyReview(request);
+  assert.equal((await finished(api, request.id)).status, 'succeeded');
+  const args = api.calls[0].args;
+  assert.equal(args[args.indexOf('-m') + 1], 'saved-model');
+  assert.ok(args.includes('model_reasoning_effort="medium"'));
+  assert.equal(request.model, 'gpt-5.5');
+});
+
+test('CLI model rejection, unsupported reasoning and context errors have specific safe codes', async () => {
+  for (const [message, expected] of [
+    ["ERROR: The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.", 'model_unavailable'],
+    ['Unsupported reasoning effort medium', 'reasoning_unsupported'],
+    ['Your input exceeds the maximum context length PRIVATE', 'input_too_large']
+  ]) {
+    const api = reviewer({ runProcess: async () => { throw new Error(message); } });
+    const request = input();
+    await api.startDailyReview(request);
+    const result = await finished(api, request.id);
+    assert.equal(result.error, expected);
+    assert.equal(JSON.stringify(result).includes('PRIVATE'), false);
+  }
 });

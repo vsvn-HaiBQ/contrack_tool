@@ -598,7 +598,7 @@ async function route(req, res) {
     return;
   }
   if (req.method === "GET" && pathname === "/daily-report/codex/health") {
-    sendJson(req, res, 200, await dailyCodexHealth());
+    sendJson(req, res, 200, await dailyCodexHealth({ model: url.searchParams.get("model"), reasoning_effort: url.searchParams.get("reasoning_effort") }));
     return;
   }
   if (req.method === "POST" && pathname === "/daily-report/codex/review") {

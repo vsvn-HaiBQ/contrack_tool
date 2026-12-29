@@ -1,15 +1,33 @@
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { checkCodexAvailability, defaultTranslationConfig, listCodexModels, runProcess } = require('./codex-translation.cjs');
+const { getSetting } = require('./settings.cjs');
 
 const jobs = new Map();
-const efforts = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
-
-async function dailyCodexHealth() {
+async function dailyCodexHealth(input = {}) {
   const codex = await checkCodexAvailability();
-  return { ok: codex.ok, message: codex.message };
+  if (!codex.ok) return { ok: false, error: 'authentication', message: codex.message };
+  const defaults = defaultTranslationConfig();
+  const models = await listCodexModels();
+  const model = String(getSetting('daily_report.codex.model') || input.model || defaults.model || '').trim() || models[0]?.slug;
+  const selected = models.find(item => item.slug === model);
+  if (!selected) return { ok: false, error: 'model_unavailable', message: 'Selected model is not available to this Codex account.', model };
+  const effort = String(getSetting('daily_report.codex.reasoning_effort') || input.reasoning_effort || defaults.reasoning_effort || selected.default_reasoning_level || '').trim();
+  const levels = selected.supported_reasoning_levels || [];
+  if (effort && levels.length && !levels.some(level => level.effort === effort)) {
+    return { ok: false, error: 'reasoning_unsupported', message: 'Selected reasoning effort is not supported by this model.', model };
+  }
+  return { ok: true, message: codex.message, model, reasoning_effort: effort };
+}
+
+function cliErrorKind(error) {
+  const text = String(error?.message || '');
+  if (/timed out/i.test(text)) return 'timeout';
+  if (/model[^\r\n]*(?:not supported|not available|does not exist|not found)|(?:unsupported|unknown|invalid)[^\r\n]*model/i.test(text)) return 'model_unavailable';
+  if (/reasoning[^\r\n]*(?:not supported|unsupported|invalid)|(?:unsupported|invalid)[^\r\n]*reasoning/i.test(text)) return 'reasoning_unsupported';
+  if (/context[_ ](?:length|window)|maximum context|too many tokens|input[^\r\n]*too (?:large|long)/i.test(text)) return 'input_too_large';
+  return 'cli_failed';
 }
 
 function publicJob(job) {
@@ -44,14 +62,13 @@ async function executeReview(job, input) {
   let work;
   try {
     const defaults = defaultTranslationConfig();
-    const health = await dailyCodexHealth();
+    const health = await dailyCodexHealth(input);
     if (!health.ok) {
-      job.error = 'authentication';
-      throw new Error('Codex is not authenticated');
+      job.error = health.error;
+      throw new Error(health.message);
     }
-    const model = String(input.model || defaults.model || '').trim() || (await listCodexModels())[0]?.slug;
-    if (!model) throw new Error('No Codex model available');
-    const effort = String(input.reasoning_effort || defaults.reasoning_effort || '').trim();
+    const model = health.model;
+    const effort = health.reasoning_effort;
     work = fs.mkdtempSync(path.join(os.tmpdir(), 'contrack-daily-review-'));
     const schema = path.join(work, 'schema.json');
     const output = path.join(work, 'result.json');
@@ -59,7 +76,7 @@ async function executeReview(job, input) {
     const args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral',
       '--ignore-user-config', '--ignore-rules', '--web-search', 'disabled', '--no-subagents',
       '-m', model, '--output-schema', schema, '--output-last-message', output];
-    if (efforts.has(effort)) args.push('-c', `model_reasoning_effort="${effort}"`);
+    if (/^[a-z_]+$/.test(effort)) args.push('-c', `model_reasoning_effort="${effort}"`);
     args.push('-');
     await runProcess(defaults.codex_command, args, {
       input: input.prompt, cwd: work,
@@ -80,7 +97,7 @@ async function executeReview(job, input) {
   } catch (error) {
     job.status = 'failed';
     job.result = null;
-    job.error ||= /timed out/i.test(error.message) ? 'timeout' : 'cli_failed';
+    job.error ||= cliErrorKind(error);
   } finally {
     job.finishedAt = Date.now();
     if (work && path.dirname(path.resolve(work)) === path.resolve(os.tmpdir()) && path.basename(work).startsWith('contrack-daily-review-')) {

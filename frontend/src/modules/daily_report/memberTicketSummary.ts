@@ -32,3 +32,20 @@ export function summarizeMemberTickets(items: MemberWorkItem[]): MemberTicketSum
   }
   return [...grouped.values()];
 }
+
+export type MemberTicketGroup = {
+  key: string;
+  assignee: string | null;
+  tickets: MemberTicketSummary[];
+};
+
+export function groupTicketsByMember(tickets: MemberTicketSummary[]): MemberTicketGroup[] {
+  const members = new Map<string | null, MemberTicketGroup>();
+  for (const ticket of tickets) {
+    if (!members.has(ticket.assignee)) members.set(ticket.assignee, {
+      key: JSON.stringify(ticket.assignee), assignee: ticket.assignee, tickets: []
+    });
+    members.get(ticket.assignee)!.tickets.push(ticket);
+  }
+  return [...members.values()];
+}

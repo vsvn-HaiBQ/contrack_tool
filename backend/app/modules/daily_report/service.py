@@ -275,6 +275,9 @@ def complete_local_analysis(db, user_id, day, job_id, body):
             "timeout": "Codex phân tích quá thời gian cho phép. Có thể chạy lại; số liệu được giữ nguyên.",
             "invalid_result": "Codex trả kết quả không hợp lệ. Có thể chạy lại; số liệu được giữ nguyên.",
             "cli_failed": "Codex CLI trên Local Server bị lỗi. Kiểm tra model và kết nối Codex rồi chạy lại.",
+            "model_unavailable": "Model đang chọn không được tài khoản Codex hiện tại hỗ trợ. Chọn model từ danh sách CLI trong Dịch tài liệu rồi thử lại.",
+            "reasoning_unsupported": "Mức Reasoning đang chọn không được model Codex hỗ trợ. Kiểm tra Codex config trong Dịch tài liệu rồi thử lại.",
+            "input_too_large": "Dữ liệu báo cáo vượt giới hạn đầu vào của model Codex. Giảm dữ liệu gửi hoặc chọn model có cửa sổ ngữ cảnh lớn hơn.",
         }
         job.status, job.error = "failed", errors[body.error]
     job.finished_at = now()

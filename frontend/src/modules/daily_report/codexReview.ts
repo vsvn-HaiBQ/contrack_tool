@@ -5,12 +5,16 @@ import type { DocumentTranslationSettings } from "../../shared/types";
 
 export async function startLocalReview(day: string, revision: number, saved: DocumentTranslationSettings) {
   let health;
-  try { health = await localServerApi.dailyReport.health(); }
+  try { health = await localServerApi.dailyReport.health(saved.model || "", saved.reasoning_effort || ""); }
   catch (error) {
     if (error instanceof HttpError && error.status === 404) throw new Error("Cập nhật Local Server để dùng Rà soát cùng Codex.");
     throw new Error("Không kết nối được Local Server. Khởi động Local Server đã thiết lập Codex rồi thử lại.");
   }
-  if (!health.ok) throw new Error("Codex CLI trên Local Server chưa sẵn sàng. Kiểm tra kết nối Codex đã thiết lập trên máy chạy Local Server.");
+  if (!health.ok) {
+    if (health.error === "model_unavailable") throw new Error("Model đang chọn không được tài khoản Codex hiện tại hỗ trợ. Chọn model từ danh sách CLI trong Dịch tài liệu rồi thử lại.");
+    if (health.error === "reasoning_unsupported") throw new Error("Mức Reasoning đang chọn không được model Codex hỗ trợ. Kiểm tra Codex config trong Dịch tài liệu rồi thử lại.");
+    throw new Error("Codex CLI trên Local Server chưa sẵn sàng. Kiểm tra kết nối Codex đã thiết lập trên máy chạy Local Server.");
+  }
   const request = await dailyApi.analyze(day, revision, "local");
   try {
     await localServerApi.dailyReport.start({
@@ -21,6 +25,7 @@ export async function startLocalReview(day: string, revision: number, saved: Doc
     await dailyApi.completeAnalysis(day, request.job_id, { status: "failed", error: "unavailable" });
     throw error;
   }
+  return health;
 }
 
 export async function syncLocalReviews(day: string, jobs: Report["jobs"]) {

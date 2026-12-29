@@ -522,6 +522,18 @@ class DailyReportWebTests(unittest.TestCase):
             server = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"]}).json()
         self.assertEqual(self.client.post(f"{self.root}/2026-12-24/analysis/{server['job_id']}/complete", json={"status": "failed"}).status_code, 404)
 
+    def test_local_codex_specific_failures_are_saved_without_raw_cli_output(self):
+        initial = self.upload("2026-12-24")
+        for code, expected in [("model_unavailable", "Model đang chọn"), ("reasoning_unsupported", "Reasoning"), ("input_too_large", "giới hạn đầu vào")]:
+            with self.subTest(code=code):
+                queued = self.client.post(f"{self.root}/2026-12-24/analyze", json={"revision": initial["revision"], "executor": "local"}).json()
+                completed = self.client.post(f"{self.root}/2026-12-24/analysis/{queued['job_id']}/complete", json={"status": "failed", "error": code})
+                self.assertEqual(completed.status_code, 200, completed.text)
+                report = self.read("2026-12-24")
+                self.assertEqual(report["jobs"][0]["status"], "failed")
+                self.assertIn(expected, report["jobs"][0]["error"])
+                self.assertEqual(report["draft"], initial["draft"])
+
     def test_auth_permissions_and_revision_conflicts(self):
         guest = TestClient(self.harness.app)
         self.assertEqual(guest.get(f"{self.root}/config").status_code, 401)

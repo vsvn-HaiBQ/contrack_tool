@@ -23,6 +23,7 @@ execFileSync(path.join(root, '.venv/Scripts/python.exe'), ['-c', "from pathlib i
     ...process.env, CONTRACK_CODEX_COMMAND: launcher, CONTRACK_CODEX_AUTO_BOOTSTRAP: 'false',
     CODEX_HOME: path.join(artifacts, 'existing-fixture-auth'),
     CONTRACK_TEST_CODEX_MODE_FILE: modeFile, CONTRACK_TEST_CODEX_CALLS_FILE: callsFile,
+    CONTRACK_LOCAL_DATA_DIR: path.join(artifacts, 'codex-fixture-settings'),
     CONTRACK_LOCAL_SERVER_PORT: '33219', CONTRACK_LOCAL_SERVER_HOST: '127.0.0.1'
   } });
   let output = '';
@@ -76,12 +77,14 @@ execFileSync(path.join(root, '.venv/Scripts/python.exe'), ['-c', "from pathlib i
     await expect(page.locator('.analysis-job').first()).toContainText('không hợp lệ');
     assert.equal((await page.locator('body').innerText()).includes('PRIVATE'), false);
     await expect(analyze()).toBeEnabled();
+    const unavailable = await page.request.get('http://127.0.0.1:33219/daily-report/codex/health?model=gpt-5.5&reasoning_effort=medium');
+    assert.equal((await unavailable.json()).error, 'model_unavailable');
     fs.writeFileSync(modeFile, 'auth');
     await analyze().click();
     await expect(page.locator('.alert.danger').first()).toContainText('chưa sẵn sàng');
     assert.equal((await (await page.request.get(url)).json()).jobs.length, 2);
     await page.getByTestId('daily-language-toggle').click();
-    await expect(page.locator('#daily-codex-panel')).toContainText('Local Serverのドキュメント翻訳');
+    await expect(page.locator('#daily-codex-panel')).toContainText('Local Serverの既存Codex CLI接続');
     await expect(page.locator('.analysis-job').first()).toContainText('無効');
     await page.screenshot({ path: path.join(artifacts, 'codex-local-review.png'), fullPage: true });
     assert.deepEqual(errors, []);

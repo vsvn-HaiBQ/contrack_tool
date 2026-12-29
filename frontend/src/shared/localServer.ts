@@ -148,7 +148,7 @@ export const localServerApi = {
     uploadArtifacts: (payload: unknown) => localHttp<import("./types").BoxUploadResult>("/box/upload-artifacts", jsonBody(payload))
   },
   dailyReport: {
-    health: () => localHttp<{ ok: boolean; message: string }>("/daily-report/codex/health"),
+    health: (model = "", reasoning = "") => localHttp<{ ok: boolean; message: string; error?: LocalDailyReview["error"]; model?: string; reasoning_effort?: string }>(`/daily-report/codex/health?${new URLSearchParams({ model, reasoning_effort: reasoning })}`),
     start: (payload: unknown) => localHttp<LocalDailyReview>("/daily-report/codex/review", jsonBody(payload)),
     job: (id: string) => localHttp<LocalDailyReview>(`/daily-report/codex/jobs/${encodeURIComponent(id)}`)
   },
@@ -227,5 +227,5 @@ export const localServerApi = {
 export type LocalDailyReview = {
   id: string; status: "running" | "succeeded" | "failed";
   result: { suggestions: import("../modules/daily_report/api").Suggestion[] } | null;
-  error: "authentication" | "timeout" | "invalid_result" | "cli_failed" | null;
+  error: "authentication" | "timeout" | "invalid_result" | "model_unavailable" | "reasoning_unsupported" | "input_too_large" | "cli_failed" | null;
 };

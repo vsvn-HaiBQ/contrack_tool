@@ -2,6 +2,13 @@ export type ReportLanguage = "vi" | "jp";
 
 // Source cells and PM/AI content stay unchanged. Only application messages use this dictionary.
 export const japanese: Record<string, string> = {
+  "Ticket JP": "JPチケット",
+  "Mỗi member chỉ hiện tên một lần, bên cạnh là các ticket JP. Có thay đổi % hoặc logtime: In progress; không đổi: Pending. Mở Chi tiết để xem task con.": "担当者名は1回だけ表示し、担当するJPチケットを並べます。進捗率または実績工数に変化があれば「進行中」、変化がなければ「保留」です。「詳細」で子タスクを確認できます。",
+  "Dùng kết nối Codex CLI hiện có trên Local Server. Model và Reasoning được kiểm tra trước khi chạy.": "Local Serverの既存Codex CLI接続を使用します。実行前にモデルとReasoningを確認します。",
+  "Đang rà soát với Codex:": "Codexでレビュー中：",
+  "Model đang chọn không được tài khoản Codex hiện tại hỗ trợ. Chọn model từ danh sách CLI trong Dịch tài liệu rồi thử lại.": "選択したモデルは現在のCodexアカウントでは利用できません。ドキュメント翻訳のCLIモデル一覧から選択して再試行してください。",
+  "Mức Reasoning đang chọn không được model Codex hỗ trợ. Kiểm tra Codex config trong Dịch tài liệu rồi thử lại.": "選択したReasoningはCodexモデルでサポートされていません。ドキュメント翻訳のCodex設定を確認してください。",
+  "Dữ liệu báo cáo vượt giới hạn đầu vào của model Codex. Giảm dữ liệu gửi hoặc chọn model có cửa sổ ngữ cảnh lớn hơn.": "報告データがCodexモデルの入力上限を超えています。入力を減らすか、コンテキスト上限が大きいモデルを選択してください。",
   "Dùng kết nối Codex CLI và model đã thiết lập trong Dịch tài liệu trên Local Server.": "Local Serverのドキュメント翻訳で設定済みのCodex CLI接続とモデルを使用します。",
   "Cập nhật Local Server để dùng Rà soát cùng Codex.": "Codexレビューを使用するにはLocal Serverを更新してください。",
   "Không kết nối được Local Server. Khởi động Local Server đã thiết lập Codex rồi thử lại.": "Local Serverに接続できません。Codex設定済みのLocal Serverを起動して再試行してください。",
