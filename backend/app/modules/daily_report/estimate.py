@@ -118,12 +118,14 @@ def read_estimate(sheet, cached, config, identifiers, issue):
             # budget is not evidence that a Done ticket still has unfinished work.
             metrics["required"] = name in config.required_stages and "percent" in mapping
             phases[name] = metrics
+        task_assignee = cells.get("S") if not has_ids else None
         entry = {"ids": parent["ids"], "fields": fields, "stages": phases if has_ids else {},
                  "source": f"{sheet.title}!{row}", "raw": dict(cells.raw)}
         if not has_ids:
             name = task or story
             task_key = str(uuid5(NAMESPACE_URL, f"estimate-task:{story or ''}|{name}"))
             entry["task"] = {"key": task_key, "name": name, "story": story, "source": entry["source"],
+                             "assignee": task_assignee,
                              "notes": fields.get("notes"), "notes_jp": fields.get("notes_jp"),
                              "stages": [{"key": f"{task_key}:{phase}", "name": phase, "source": entry["source"], **{key: None for key in METRICS}, **metrics} for phase, metrics in phases.items()]}
         rows.append(entry)

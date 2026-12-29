@@ -68,7 +68,7 @@ def recompare(db, user_id, day, draft):
 
 
 def enrich_saved_comparison(db, user_id, draft):
-    if any("previous_spent" not in ticket or "task_changes" not in ticket for ticket in draft.get("tickets", [])):
+    if "member_work" not in draft or any("previous_spent" not in ticket or "task_changes" not in ticket for ticket in draft.get("tickets", [])):
         base_date = draft.get("baseline_date")
         base = get_report(db, user_id, date.fromisoformat(base_date)) if base_date else None
         spent_comparison(draft, base.published["snapshot"] if base and base.published else None)
@@ -78,11 +78,13 @@ def enrich_saved_comparison(db, user_id, draft):
 def published_presentation(db, row):
     stored = deepcopy(row.published["presentation"])
     tickets = [ticket for group in stored["groups"].values() for ticket in group]
-    if any("previous_spent" not in ticket or "task_changes" not in ticket for ticket in tickets):
+    if "member_work" not in stored or any("previous_spent" not in ticket or "task_changes" not in ticket for ticket in tickets):
         # Older reports gain derived fields from their frozen sources, preserving
         # the saved grouping, ordering, percentages and approved narrative.
         snapshot = enrich_saved_comparison(db, row.user_id, deepcopy(row.published["snapshot"]))
-        safe = {ticket["key"]: ticket for group in presentation(snapshot)["groups"].values() for ticket in group}
+        safe_presentation = presentation(snapshot)
+        stored["member_work"] = safe_presentation["member_work"]
+        safe = {ticket["key"]: ticket for group in safe_presentation["groups"].values() for ticket in group}
         for ticket in tickets:
             source = safe.get(ticket["key"])
             if not source:

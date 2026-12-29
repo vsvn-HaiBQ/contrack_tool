@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import type { Editorial, Presentation } from "./api";
 import { reportGroups, reportGroupLabels, statusKind } from "./grouping";
 import type { ReportLanguage } from "./i18n";
 import { translate } from "./i18n";
 import TicketProgress from "./TicketProgress.vue";
 import TaskChanges from "./TaskChanges.vue";
+import ReportTabs from "./ReportTabs.vue";
+import MemberWorkView from "./MemberWorkView.vue";
 import TicketLinks from "./TicketLinks.vue";
 import "./report-colors.css";
 
 const props = defineProps<{ report: Presentation; language: ReportLanguage }>();
+const reportTab = ref<"tickets" | "members">("tickets");
+watch(() => props.report.report_date, () => { reportTab.value = "tickets"; });
 const legacyLabels: Record<string, [string, string]> = { detail: ["Cần báo cáo chi tiết", "詳細報告"], updated: ["Có cập nhật", "更新あり"], pending: ["Pending", "保留"], unchanged: ["Chưa thay đổi", "変更なし"], done: ["Đã hoàn thành", "完了"], new: ["Chưa bắt đầu", "未着手"] };
 const currentGrouping = computed(() => "confirm" in props.report.groups);
 const groupOrder = computed(() => currentGrouping.value ? reportGroups.filter(group => group in props.report.groups) : Object.keys(legacyLabels));
@@ -21,7 +25,9 @@ const hasNarrative = (editorial?: Partial<Editorial>) => narrativeFields.some(fi
 </script>
 
 <template>
-  <div :key="report.report_date" class="report-groups">
+  <div class="presentation-views">
+  <ReportTabs v-model="reportTab" :language="language" id-prefix="published-report" />
+  <div v-show="reportTab === 'tickets'" :key="report.report_date" id="published-report-panel-tickets" role="tabpanel" aria-labelledby="published-report-tab-tickets" class="report-groups">
     <section v-for="group in groupOrder" :key="group" class="present-group" :data-report-group="group">
       <details :open="(currentGrouping ? ['confirm', 'active', 'pending', 'new'] : ['detail', 'updated', 'pending']).includes(group)">
         <summary class="group-title dr-tone" :data-report-tone="groupTone(group)">{{ groupLabel(group) }} <span class="count">{{ report.groups[group].length }}</span></summary>
@@ -33,6 +39,8 @@ const hasNarrative = (editorial?: Partial<Editorial>) => narrativeFields.some(fi
         </details>
       </details>
     </section>
+  </div>
+  <div v-if="reportTab === 'members'" id="published-report-panel-members" role="tabpanel" aria-labelledby="published-report-tab-members"><MemberWorkView :items="report.member_work || []" :language="language" :report-date="report.report_date" :baseline-date="report.baseline_date" /></div>
   </div>
 </template>
 

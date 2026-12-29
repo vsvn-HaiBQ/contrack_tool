@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 from .workbook import issue
+from .member_work import member_work, public_member_work
 
 
 def status_kind(value):
@@ -35,6 +36,7 @@ def spent_comparison(snapshot, baseline):
             for stage in task["stages"]:
                 enrich(stage, stages.get(stage["key"]))
         ticket["task_changes"] = task_progress_changes(ticket.get("tasks", []), old_tasks) if old_ticket else []
+    snapshot["member_work"] = member_work(snapshot, baseline)
     return snapshot
 
 
@@ -169,4 +171,5 @@ def presentation(draft):
         safe["editorial"] = {k: v for k, v in edit.items() if k not in {"internal_note", "approved"}} if edit.get("approved") else {}
         groups[group].append(safe)
     return {"report_date": draft["report_date"], "is_weekly": bool(draft.get("is_weekly")),
-            "baseline_date": draft.get("baseline_date"), "source": draft.get("source"), "groups": groups}
+            "baseline_date": draft.get("baseline_date"), "source": draft.get("source"), "groups": groups,
+            "member_work": public_member_work(draft.get("member_work", []))}

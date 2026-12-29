@@ -54,6 +54,14 @@ export type TaskProgressChange = {
   previous_percent: number | null; percent: number | null; percent_changed: boolean;
   previous_spent: number | null; spent: number | null; spent_changed: boolean; spent_delta: number | null;
 };
+export type MemberWorkItem = {
+  key: string; assignee: string | null; assignment_source: "stage" | "task" | "ticket" | "unassigned";
+  kind: "task" | "ticket"; ticket_key: string; aliases: string[]; ticket_title: string | null; ticket_status: string | null;
+  task_key: string | null; task_name: string; task_story: string | null; phases: string[];
+  status: "in_progress" | "pending" | "uncompared";
+  metrics: { key: string; name: string; percent: number | null; previous_percent: number | null; percent_changed: boolean;
+    spent: number | null; previous_spent: number | null; spent_changed: boolean; spent_delta: number | null }[];
+};
 export type FollowUp = {
   id?: number; ticket_key: string; question: string; responsible: string; due_date: string | null;
   status: string; outcome: string; ticket_codes?: string[];
@@ -77,11 +85,12 @@ export type Report = {
     editorials: Record<string, Editorial>; acknowledgements: Record<string, string>;
     issues: { id: string; code: string; reason: string; source: string; raw: unknown; ticket_key?: string }[];
     missing_tickets?: { key: string; aliases: string[]; title: string }[];
+    member_work?: MemberWorkItem[];
   };
   followups: FollowUp[];
   jobs: { id: string; revision: number; status: string; stale: boolean; error?: string; result?: { suggestions: Suggestion[] } }[];
 };
-export type Presentation = { report_date: string; is_weekly?: boolean; baseline_date: string | null; source: Source; groups: Record<string, Ticket[]> };
+export type Presentation = { report_date: string; is_weekly?: boolean; baseline_date: string | null; source: Source; groups: Record<string, Ticket[]>; member_work?: MemberWorkItem[] };
 export type SharedReport = { id: number; report_date: string; is_weekly?: boolean; published_at: string; author: { id: number; username: string } };
 
 export const emptyEditorial = (): Editorial => ({

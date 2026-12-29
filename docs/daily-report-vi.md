@@ -137,6 +137,24 @@ Mở **Chi tiết** để xem bảng **Task con thay đổi Spent / %**, gồm S
 
 Các nháp và báo cáo cũ thiếu trường Spent trước được bổ sung khi đọc từ snapshot nguồn và **đúng mốc đã lưu của bản đó**, không cần nhập lại Excel hay gọi Box. Với báo cáo đã chốt, chỉ bổ sung thông tin so sánh suy ra từ snapshot đã chốt; không sửa dữ liệu lưu, số hiện tại, mốc ngày, nhóm/thứ tự cũ hay nội dung đã duyệt. Nhập Excel mới sau khi chốt không làm đổi Spent và task con đang trình bày. Dữ liệu JSON bổ sung `previous_spent`, `spent_delta`, `task_changes`, không cần migration bảng.
 
+## Công việc theo member
+
+Trong **Tiến độ & nội dung báo cáo** có hai tab **Tiến độ theo ticket** và **Công việc theo member**. Tab member nhóm toàn bộ task theo người phụ trách, một người có thể có nhiều task ở nhiều ticket. Mỗi nhóm có số phân công, số In progress/Pending và bảng STT, ticket, tên task/User Story, nhịp cập nhật, % trước → hiện tại, Spent trước → hiện tại. Có tìm kiếm theo member/ticket/task và lọc trạng thái. Chuyển tab không lưu hay làm mất nội dung ticket đang soạn. Bản Trình bày và màn hình chỉ xem cũng có hai tab VI/JP; bộ lọc chỉ đổi cách xem, không ghi dữ liệu.
+
+Trạng thái được tính từ **số gốc**, trước khi làm tròn % để hiển thị:
+
+| Nhịp cập nhật | Điều kiện |
+| --- | --- |
+| **In progress** — xanh dương | Có ít nhất một cặp Spent hoặc % trước/hiện tại đủ dữ liệu và khác nhau. Chỉ đổi Spent vẫn là In progress. |
+| **Pending** — cam | Các chỉ số đang áp dụng đều đủ dữ liệu so sánh và không thay đổi. |
+| **Chưa đủ dữ liệu so sánh** — xám | Chưa có mốc, task/công đoạn mới hoặc thiếu số liệu khiến chưa thể xác nhận thay đổi hay giữ nguyên. Không tự coi ô trống là 0. |
+
+Tab member dùng **đúng mốc của tab tiến độ**: ngày đánh dấu báo cáo tuần so với bản tuần trước đã chốt, không tự đổi sang mốc daily. Nhịp cập nhật này khác trạng thái ticket gốc; trạng thái gốc vẫn được ghi cạnh mã ticket. Thay đổi người phụ trách, ghi chú hoặc trạng thái ticket mà không đổi Spent/% không tự làm task thành In progress.
+
+Người phụ trách ưu tiên theo công đoạn nếu có, sau đó theo task, rồi theo ticket. Sheet Estimate đọc cột **S** ở dòng task con, gồm cả ô merge; dòng task trống người phụ trách dùng thông tin ticket và hiện nhãn **Người phụ trách theo ticket**. Không có tên thì gom nhóm **Chưa có người phụ trách**. Các tên phân cách bằng dấu phẩy, chấm phẩy hoặc xuống dòng được xem là phân công chung, loại tên trùng khi khác chữ hoa/thường. Mỗi member có một dòng cho task được giao chung; không chia Spent hay cộng thành tổng giờ của member. Nếu ticket có task con thì không đếm dòng tổng thành một task nữa; ticket chưa có task con được ghi rõ.
+
+Dữ liệu cũ được bổ sung view member từ snapshot và mốc đã lưu, giữ nguyên nhóm ticket/nội dung đã chốt và không gọi Box khi xem. Snapshot cũ chưa lưu người phụ trách trên dòng task chỉ có thể dùng người phụ trách ticket; **nhập lại Excel/lấy lại Box một lần** để đọc cột S task con cho bản nháp mới. Sau khi chốt, task/người phụ trách/số liệu của bản trình bày không đổi khi sửa nguồn hoặc nhập lại. Payload chia sẻ chỉ chứa phân công và chỉ số cần thiết, không có ghi chú riêng PM, ghi chú nguồn, raw rows hay đề xuất AI. Trường JSON `member_work` không cần migration bảng.
+
 ## Ngày báo cáo tuần
 
 Đánh dấu **Báo cáo tuần / 週次報告** cạnh **Ngày báo cáo** để ngày đó dùng mốc là **báo cáo tuần đã chốt gần nhất trước ngày đang chọn**, cùng tài khoản. Các bản daily xen giữa và bản tuần chưa chốt không được dùng làm mốc tuần. Ngày thường vẫn so với bản đã chốt gần nhất, kể cả khi bản đó là một ngày báo cáo tuần. Mỗi ngày vẫn có một báo cáo, dùng cùng bảng, nhóm ticket, nội dung, định dạng và luồng duyệt/chốt hiện tại; không tạo bản báo cáo thứ hai.
@@ -195,6 +213,8 @@ Harness cổng 8019, user `daily-pm`, mật khẩu test `DailyReport-test-123!`.
 Để kiểm tra báo cáo tuần, khởi động harness mới rồi chạy `node frontend/tests/daily-report-weekly.browser.cjs`. Test tạo tài khoản role PM thật trong database kiểm thử, thao tác qua UI để đánh dấu ngày đã chốt, nhập các kỳ daily/weekly, đổi mốc và kiểm tra duyệt lại, tải lại/nhập lại vẫn giữ dấu tuần, chốt 68% → 76% qua một bản daily 74%, tuần tiếp theo lấy mốc tuần mới nhất, hiển thị VI/JP và role chỉ xem. Không gọi Box/Codex và không thay đổi định dạng bảng. Kiểm tra bổ sung tại workspace: 38 ca backend Daily Report, 84 ca frontend, build production và ba luồng browser daily/weekly/file Estimate đều đạt; `vue-tsc` vẫn còn các lỗi cũ ở LoginView và DocumentTranslationPage.
 
 Kiểm thử Spent/task con: với harness mới, chạy `node frontend/tests/daily-report-spent.browser.cjs`. Fixture Estimate giả lập kiểm tra % số nguyên và Spent giờ lẻ trong cùng cột, mốc weekly bỏ qua daily, task đổi cả hai chỉ số hoặc chỉ Spent, số cha không bị cộng lại từ con, nội dung chốt giữ nguyên sau nhập lại, trình bày VI/JP và role chỉ xem. Backend kiểm tra thêm missing/0/Spent giảm, thêm hoặc mất task, nháp/báo cáo cũ được bổ sung từ đúng snapshot và nhóm lịch sử được giữ nguyên. Tại workspace: 44 ca backend Daily Report và 89 ca frontend đạt; build production và luồng browser Spent đạt. File Excel người dùng không bị thay đổi.
+
+Kiểm thử tab member: khởi động harness mới và chạy `node frontend/tests/daily-report-members.browser.cjs`. Luồng UI kiểm tra người có nhiều task, đổi Spent hoặc % và Pending không đổi, mốc tuần giống tab ticket, tìm/lọc, tab điều khiển bằng bàn phím và giữ nháp chưa lưu, desktop/mobile, trình bày VI/JP, role chỉ xem và snapshot không đổi sau nhập nguồn mới. Backend kiểm tra thêm người phụ trách task/ô merge/công đoạn, fallback ticket, phân công chung, missing/0, đổi thứ tự task, so sánh trước khi làm tròn và không lộ ghi chú riêng. Bộ Daily Report backend hiện có 51 ca.
 
 Các ca kiểm tra bao gồm hai kỳ và delta từng công đoạn; % giữ nguyên; Testing với Dev 100%; Pending ghim xuất hiện một lần; việc VSJP chuyển kỳ và ghi kết quả; nguồn thay đổi sau chốt; lỗi Box/Codex vẫn biên tập được. Backend kiểm tra thêm quyền 401/403, xung đột revision, dữ liệu trống/0, mã nhiều/thiếu bên, mapping lỗi, công thức thiếu cache, cảnh báo Done/Remain, ưu tiên Done mới và không lộ nội dung chưa duyệt.
 

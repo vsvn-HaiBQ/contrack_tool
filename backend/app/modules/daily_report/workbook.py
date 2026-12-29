@@ -217,7 +217,8 @@ def read_workbook(content: bytes, config: SourceConfig, aliases: dict[str, str])
                     stage_key += ":" + row["source"]
                 stage_keys.add(stage_key)
                 ticket["stages"].append({"key": stage_key, "name": name, "required": name in config.required_stages,
-                                         "source": row["source"], **{k: None for k in METRICS}, **metrics})
+                                         "source": row["source"], **{k: None for k in METRICS}, **metrics,
+                                         "assignee": metrics.get("assignee") or row["fields"].get("assignee")})
         tickets.append(ticket)
     locations = {row["source"]: ticket["key"] for ticket in tickets for row in ticket["rows"]}
     for warning in errors:

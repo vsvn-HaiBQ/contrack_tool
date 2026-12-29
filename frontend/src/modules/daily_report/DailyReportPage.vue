@@ -5,6 +5,8 @@ import { dailyApi, emptyEditorial, type Editorial, type FollowUp, type Presentat
 import TicketProgress from "./TicketProgress.vue";
 import TaskProgress from "./TaskProgress.vue";
 import TaskChanges from "./TaskChanges.vue";
+import ReportTabs from "./ReportTabs.vue";
+import MemberWorkView from "./MemberWorkView.vue";
 import TicketReportTable from "./TicketReportTable.vue";
 import { compareReportTickets } from "./grouping";
 import ReportPresentation from "./ReportPresentation.vue";
@@ -37,6 +39,7 @@ const stateLabel = (value: string) => tMessage(({ open: "Còn mở", resolved: "
 const jobTone = (value: string) => ({ queued: "new", running: "active", succeeded: "done", failed: "danger" } as Record<string, string>)[value] || "new";
 const followEdit = ref<FollowUp | null>(null);
 const search = ref("");
+const reportTab = ref<"tickets" | "members">("tickets");
 let poll: number | undefined;
 const stages = ["Dev", "Checklist", "Run test", "Fixbug", "Study & Est", "Test"];
 const fieldLabels: Record<string, string> = { jp: "VSJP", vn: "VSVN", title: "Tiêu đề", group: "Nhóm / version", assignee: "Phụ trách", status: "Trạng thái", stage: "Công đoạn (dạng nhiều dòng)", task_id: "Mã công đoạn ổn định", percent: "% tổng / công đoạn", est: "Est", spent: "Spent", remain: "Remain", expected_date: "Ngày dự kiến", actual_date: "Ngày thực tế", push_date: "Ngày push", updated_at: "Dấu cập nhật đáng tin cậy", notes: "Ghi chú" };
@@ -228,7 +231,9 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
       </section>
       </div>
 
-      <section><div class="section-head ticket-list-head"><div><h2>{{ tMessage("Tiến độ & nội dung báo cáo") }}</h2><p class="muted">{{ tMessage("% giữ nguyên chỉ có nghĩa là chưa thấy thay đổi; PM đối chiếu dấu cập nhật nếu nguồn có.") }}</p></div><div class="toolbar ticket-list-actions"><input v-model="search" type="search" :aria-label='tMessage("Tìm ticket")' :placeholder='tMessage("Tìm mã, tiêu đề, người phụ trách…")' /><button class="primary" :disabled="busy || !unapproved" @click="approveAll">{{ tMessage("Duyệt toàn bộ") }}</button></div></div>
+      <section><div class="section-head ticket-list-head"><div><h2>{{ tMessage("Tiến độ & nội dung báo cáo") }}</h2><p class="muted">{{ tMessage("% giữ nguyên chỉ có nghĩa là chưa thấy thay đổi; PM đối chiếu dấu cập nhật nếu nguồn có.") }}</p></div><div class="toolbar ticket-list-actions"><input v-show="reportTab === 'tickets'" v-model="search" type="search" :aria-label='tMessage("Tìm ticket")' :placeholder='tMessage("Tìm mã, tiêu đề, người phụ trách…")' /><button class="primary" :disabled="busy || !unapproved" @click="approveAll">{{ tMessage("Duyệt toàn bộ") }}</button></div></div>
+        <ReportTabs v-model="reportTab" :language="language" id-prefix="draft-report" />
+        <div v-show="reportTab === 'tickets'" id="draft-report-panel-tickets" role="tabpanel" aria-labelledby="draft-report-tab-tickets">
         <div v-if="!report.draft.tickets.length" class="panel empty"><h2>{{ tMessage("Bắt đầu báo cáo ngày") }} {{ day }}</h2><p>{{ tMessage("Nhập file Excel có sheet Estimate để kiểm thử. Ánh xạ cột trong Cấu hình nguồn cần khớp với file bạn cung cấp.") }}</p><button @click="configOpen = true">{{ tMessage("Mở cấu hình nguồn") }}</button></div>
         <TicketReportTable v-if="report.draft.tickets.length" :key="loadedDay" :tickets="tickets" :editorials="report.draft.editorials" :language="language" :baseline-date="report.draft.baseline_date" :report-date="report.draft.report_date" :searching="!!search.trim()" @toggle-priority="togglePriority">
           <template #detail="{ ticket: t }">
@@ -239,6 +244,8 @@ onBeforeUnmount(() => { window.clearInterval(poll); window.removeEventListener("
           </div>
           </template>
         </TicketReportTable>
+        </div>
+        <div v-if="reportTab === 'members'" id="draft-report-panel-members" role="tabpanel" aria-labelledby="draft-report-tab-members"><MemberWorkView :items="report.draft.member_work || []" :language="language" :report-date="report.draft.report_date" :baseline-date="report.draft.baseline_date" /></div>
       </section>
     </template>
   </main>
