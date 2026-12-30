@@ -10,6 +10,7 @@
     "format": "properties",
     "property": "hibernate.connection.url"
   },
+  "collection_jdbc_profile_file": "",
   "schema_version_query": "",
   "command_cwd": "runtime/server/bin",
   "start_command": ["/bin/bash", "./startup.sh"],

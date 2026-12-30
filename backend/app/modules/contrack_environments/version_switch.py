@@ -231,6 +231,8 @@ class VersionSwitchService:
         current = self.runtime.get_current_environment()
         if current and current.get("status") in ("UNKNOWN", "SWITCHING"):
             raise EnvironmentError("Inspect and repair the interrupted deployment before starting another version switch.", "PREVIOUS_SWITCH_UNCERTAIN", 409)
+        if current and current.get("operation_mode") == "masked_dump":
+            recipe["source_mode"] = "masked_dump"
         return recipe
 
     def _check_host(self):
@@ -249,13 +251,18 @@ class VersionSwitchService:
         actual["parallel_deployments"] = parallel
         return actual
 
-    def validate(self, payload):
-        recipe = self.resolve(payload)
-        actual = self._check_host()
+    def _checked_recipe(self, recipe, actual):
         if Path(recipe["war_file"]).name != actual.get("war_filename"):
             raise EnvironmentError("Selected WAR filename must match war_filename in the host runner configuration.", "WAR_FILENAME_MISMATCH")
+        if recipe.get("source_mode") == "masked_dump" and actual.get("collection_jdbc_profile_supported") is not True:
+            raise EnvironmentError("Update the Linux host runner before switching from a masked database.",
+                                   "COLLECTION_JDBC_HOST_UPDATE_REQUIRED", 409)
         recipe["schema_verification"] = actual["schema_verification"]
         recipe["parallel_deployments"] = actual["parallel_deployments"]
+
+    def validate(self, payload):
+        recipe = self.resolve(payload)
+        self._checked_recipe(recipe, self._check_host())
         return {"valid": True, "recipe": recipe}
 
     def _host_access(self, actual, directory):
@@ -284,10 +291,7 @@ class VersionSwitchService:
         try:
             recipe = self.resolve(payload)
             actual = self._check_host()
-            if Path(recipe["war_file"]).name != actual.get("war_filename"):
-                raise EnvironmentError("Selected WAR filename must match war_filename in the host runner configuration.", "WAR_FILENAME_MISMATCH")
-            recipe["schema_verification"] = actual["schema_verification"]
-            recipe["parallel_deployments"] = actual["parallel_deployments"]
+            self._checked_recipe(recipe, actual)
             run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S-") + uuid.uuid4().hex[:12]
             directory = self.history.directory(run_id)
             directory.mkdir(parents=True, mode=0o700)

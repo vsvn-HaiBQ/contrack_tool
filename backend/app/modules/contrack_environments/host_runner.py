@@ -210,31 +210,60 @@ def jdbc_database(url, database):
     return match[1] + database + (match[3] or "")
 
 
+def jdbc_resource(text, name):
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise RunnerError("JDBC_XML_INVALID") from exc
+    resources = [node for node in root.iter("Resource") if node.get("name") == name]
+    if len(resources) != 1 or not resources[0].get("url"):
+        raise RunnerError("JDBC_RESOURCE_NOT_UNIQUE")
+    matches = []
+    for tag in re.finditer(r'''<Resource\b(?:[^>"']|"[^"]*"|'[^']*')*>''', text):
+        fragment = tag.group().rstrip()
+        try:
+            node = ET.fromstring(fragment if fragment.endswith("/>") else fragment[:-1] + "/>")
+        except ET.ParseError:
+            continue
+        if node.get("name") == name:
+            matches.append(tag)
+    if len(matches) != 1:
+        raise RunnerError("JDBC_RESOURCE_NOT_UNIQUE")
+    return resources[0], matches[0]
+
+
+def replace_jdbc_connection(text, config, url, username, password):
+    if config["format"] == "properties":
+        key = config["property"]
+        prefix = key[:-4] if key.endswith(".url") else ""
+        names = (key, config.get("user_property") or (prefix + ".username" if prefix else ""),
+                 config.get("password_property") or (prefix + ".password" if prefix else ""))
+        if not all(isinstance(name, str) and name for name in names) or len(set(names)) != 3:
+            raise RunnerError("JDBC_CONNECTION_UNSUPPORTED")
+        for name, value in zip(names, (url, username, password)):
+            pattern = re.compile(r"^([ \t]*" + re.escape(name) + r"[ \t]*[=:][ \t]*)([^\r\n]*)(\r?)$", re.M)
+            matches = list(pattern.finditer(text))
+            if len(matches) != 1 or matches[0][2].endswith("\\"):
+                raise RunnerError("JDBC_CONNECTION_UNSUPPORTED")
+            value = value.replace("\\", "\\\\").replace(" ", "\\ ")
+            text = pattern.sub(lambda match: match[1] + value + match[3], text, count=1)
+        return text
+    if config["format"] == "xml_resource":
+        resource, tag = jdbc_resource(text, config["resource_name"])
+        values = {"url": url, "username": username, "password": password}
+        if not values.keys() <= resource.attrib.keys():
+            raise RunnerError("JDBC_CONNECTION_UNSUPPORTED")
+        updated = re.sub(r'''(\s+([^\s=]+)\s*=\s*)(["'])(.*?)\3''',
+                         lambda match: match[1] + match[3] + html.escape(values[match[2]], quote=True) + match[3]
+                         if match[2] in values else match[0], tag.group(), flags=re.S)
+        return text[:tag.start()] + updated + text[tag.end():]
+    raise RunnerError("JDBC_FORMAT_UNSUPPORTED")
+
+
 def change_jdbc(text, config, database):
     if config["format"] == "xml_resource":
-        try:
-            root = ET.fromstring(text)
-        except ET.ParseError as exc:
-            raise RunnerError("JDBC_XML_INVALID") from exc
-        resources = [node for node in root.iter() if node.tag == "Resource" and node.get("name") == config["resource_name"]]
-        if len(resources) != 1 or not resources[0].get("url"):
-            raise RunnerError("JDBC_RESOURCE_NOT_UNIQUE")
-        old = resources[0].get("url")
-        new = jdbc_database(old, database)
-        # Edit the selected tag in place; retain comments, credentials and unrelated resources byte-for-byte.
-        tags = list(re.finditer(r'''<Resource\b(?:[^>"']|"[^"]*"|'[^']*')*>''', text))
-        matches = []
-        for tag in tags:
-            fragment = tag.group().rstrip()
-            try:
-                node = ET.fromstring(fragment if fragment.endswith("/>") else fragment[:-1] + "/>")
-            except ET.ParseError:
-                continue
-            if node.get("name") == config["resource_name"]:
-                matches.append(tag)
-        if len(matches) != 1:
-            raise RunnerError("JDBC_RESOURCE_NOT_UNIQUE")
-        tag = matches[0]
+        resource, tag = jdbc_resource(text, config["resource_name"])
+        new = jdbc_database(resource.attrib["url"], database)
         updated, count = re.subn(r'''(\burl\s*=\s*)(["'])(.*?)\2''',
                                  lambda match: match[1] + match[2] + html.escape(new, quote=True) + match[2],
                                  tag.group(), count=1, flags=re.S)
@@ -373,6 +402,32 @@ class HostRunner:
         if result.returncode:
             raise RunnerError("HOST_COMMAND_FAILED")
         return (result.stdout or b"").decode("utf-8").strip() if capture else None
+
+    def collection_connection(self, database):
+        configured = self.config.get("collection_jdbc_profile_file")
+        if configured in (None, ""):
+            raise RunnerError("COLLECTION_JDBC_PROFILE_REQUIRED")
+        try:
+            if not isinstance(configured, str):
+                raise ValueError()
+            path = Path(configured)
+            if not path.is_absolute() or path.is_symlink() or not path.is_file():
+                raise ValueError()
+            if os.name == "posix" and path.stat().st_mode & 0o077:
+                raise ValueError()
+            profile = load_host_config(path)
+            url, username, password = (profile[key] for key in ("url", "username", "password"))
+            if any(not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f]", value)
+                   for value in (url, username, password)) or not username.strip():
+                raise ValueError()
+            updated = jdbc_database(url, database)
+            endpoint = urlsplit(updated.removeprefix("jdbc:"))
+            if (not endpoint.hostname or "," in endpoint.netloc or "@" in endpoint.netloc
+                    or endpoint.fragment or endpoint.port == 0):
+                raise ValueError()
+            return updated, username, password
+        except (KeyError, OSError, ValueError, RunnerError) as exc:
+            raise RunnerError("COLLECTION_JDBC_PROFILE_INVALID") from exc
 
     def pg_command(self, tool, args, **kwargs):
         return self.command(["docker", "exec", "-i", self.pg["container"], tool, *args], **kwargs)
@@ -535,6 +590,7 @@ class HostRunner:
                 "http_connector_ports": ports,
                 "data_samples_protocol": sampling_protocol(Path(__file__).parent),
                 "sampling_helper_fingerprint": sampling_helper_fingerprint(Path(__file__).parent, __file__),
+                "collection_jdbc_profile_supported": True,
                 "masked_dumps": masked_capabilities(self.config),
                 "uid": os.getuid() if hasattr(os, "getuid") else 0,
                 "gid": os.getgid() if hasattr(os, "getgid") else 0}
@@ -760,9 +816,25 @@ class HostRunner:
                                   Path(recipe["baseline_file"]).relative_to(self.layout["databases"]).as_posix())
                 if war.name != self.filename or sha256(war) != recipe["war_sha256"] or sha256(baseline) != recipe["baseline_sha256"]:
                     raise RunnerError("ARTIFACT_MISMATCH")
-                return war, baseline
+                from_masked = recipe.get("source_mode") == "masked_dump"
+                if not from_masked and (current / "run-id").is_file():
+                    # The pointer also identifies a masked deployment when an older backend omits source_mode.
+                    previous_id = (current / "run-id").read_text(encoding="utf-8").strip()
+                    if RUN_ID.fullmatch(previous_id):
+                        from_masked = (inside(inside(self.root, self.layout["runs"]),
+                                              f"masked-dumps/{previous_id}") / "state.yaml").is_file()
+                profile_jdbc = None
+                if from_masked:
+                    connection = self.collection_connection(database)
+                    original = self.jdbc.read_bytes()
+                    try:
+                        updated = replace_jdbc_connection(original.decode("utf-8"), self.config["jdbc"], *connection)
+                    except (RunnerError, UnicodeError) as exc:
+                        raise RunnerError("COLLECTION_JDBC_TARGET_INVALID") from exc
+                    profile_jdbc = (original, updated.encode("utf-8"))
+                return war, baseline, profile_jdbc
 
-            war, baseline = perform("validate", validate)
+            war, baseline, profile_jdbc = perform("validate", validate)
             perform("database_create", lambda: self.pg_command("createdb", ["--no-password", "-U", self.pg["user"], "--template=template0", "--", database]))
 
             def restore():
@@ -791,7 +863,12 @@ class HostRunner:
             def stage():
                 backup.mkdir(mode=0o700)
                 original = self.jdbc.read_bytes()
-                updated = change_jdbc(original.decode("utf-8"), self.config["jdbc"], database).encode("utf-8")
+                if profile_jdbc is None:
+                    updated = change_jdbc(original.decode("utf-8"), self.config["jdbc"], database).encode("utf-8")
+                else:
+                    if original != profile_jdbc[0]:
+                        raise RunnerError("JDBC_CHANGED_DURING_SWITCH")
+                    updated = profile_jdbc[1]
                 atomic(backup / "jdbc.original", original)
                 atomic(directory / "jdbc.staged", updated)
                 shutil.copyfile(war, directory / "war.staged")
@@ -871,8 +948,13 @@ class HostRunner:
             code = exc.code if isinstance(exc, RunnerError) else "HOST_OPERATION_FAILED"
             state["steps"][step] = "FAILED"
             detail = stop_diagnostic(exc) + health_diagnostic(exc)
+            guidance = {
+                "COLLECTION_JDBC_PROFILE_REQUIRED": "Configure collection_jdbc_profile_file on the host before switching from a masked database.",
+                "COLLECTION_JDBC_PROFILE_INVALID": "Check the private collection_jdbc_profile_file and its PostgreSQL URL, username and password.",
+                "COLLECTION_JDBC_TARGET_INVALID": "Check that the configured JDBC URL, username and password can be replaced in the live JDBC file.",
+            }.get(code, "Inspect host configuration and this run's backups.")
             state.update(status="FAILED", failed_step=step, deployment_started=files_changed, error={"code": code,
-                         "message": f"Host switch failed at {step}{detail}. Inspect host configuration and this run's backups."}, completed_at=stamp())
+                         "message": f"Host switch failed at {step}{detail}. {guidance}"}, completed_at=stamp())
             log(step, f"FAILED {code} [{type(exc).__name__}]{detail}; candidate database retained")
             if not files_changed:
                 log(step, "Runtime WAR/JDBC and webapps have not been modified by this run.")

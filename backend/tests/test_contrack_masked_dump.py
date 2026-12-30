@@ -29,6 +29,7 @@ from app.modules.contrack_environments.masked_repository import MaskedSVNError, 
 from app.modules.contrack_environments.masked_runner import MASKED_PROTOCOL, MaskedRunner, demo_jdbc, failure_details, masked_fingerprint
 from app.modules.contrack_environments.masked_service import MaskedDumpService
 from app.modules.contrack_environments.state import EnvironmentLock, RuntimeStateService, read_yaml, write_yaml
+from app.modules.contrack_environments.version_switch import SwitchVersionRequest, VersionSwitchService
 
 ENV_ID = '20261224T010101-aaaaaaaaaaaa'
 SCOPE = {'project_id': 'p1', 'branch_uuid': 'b1'}
@@ -393,6 +394,131 @@ class MaskedServiceCase(EnvironmentTestCase):
         save_json(folder / 'environment.json', value)
         return folder, value
 
+    def activate_masked(self):
+        folder, value = self.add_environment(status='READY')
+        war = 'catalog/wars/5.2.0/release/app.war'
+        value.update(schema_version='5.2.0', postgres={'port': 5432, 'host': PRIVATE_HOST},
+                     war={'id': 'WAR-520-release', 'schema': '5.2.0', 'file': war, 'sha256': sha256(self.root / war)})
+        save_json(folder / 'environment.json', value)
+        save_json(folder / 'built-plan.json', {})
+        save_json(folder / 'credentials.json', {'application_password': 'masked-fixture'})
+        with patch.object(MaskedRunner, 'validate', return_value={}):
+            job, lock = self.s.begin('activate', {'environment_id': ENV_ID}, 'qa')
+            self.s.execute(job, lock)
+        self.assertEqual(self.s.get_job(job['run_id'])['status'], 'SUCCESS')
+
+    def collection_switch(self):
+        service = VersionSwitchService(self.settings, self.s.runner)
+        payload = SwitchVersionRequest(war_id='WAR-520-release', database_profile_id='DB-520')
+        return service, payload
+
+    def run_collection(self, *, omit_source_mode=False):
+        service, payload = self.collection_switch()
+        state, lock = service.begin(payload, 'qa')
+        if omit_source_mode:
+            path = service.history.directory(state['run_id']) / 'host-request.json'
+            request = read_yaml(path)
+            request['recipe'].pop('source_mode')
+            save_json(path, request)
+        command = self.host.command
+        def simulate_postgres(argv, **kwargs):
+            if argv[:3] == ['docker', 'exec', '-i']:
+                self.assertEqual(argv[3], 'existing-pg')
+                self.host.events.append(argv[4])
+                return None
+            return command(argv, **kwargs)
+        with patch.object(self.host, 'command', side_effect=simulate_postgres):
+            service.execute(state, lock)
+        return service.history.get(state['run_id'])
+
+    def set_collection_profile(self):
+        path = self.root / 'collection-jdbc.json'
+        save_json(path, {'url': 'jdbc:postgresql://baseline.internal:5439/original?sslmode=require',
+                         'username': 'collection_app', 'password': 'collection-fixture'})
+        self.config['collection_jdbc_profile_file'] = str(path)
+        return path
+
+    def test_collection_switch_after_masked_activation_uses_separate_jdbc_profile(self):
+        self.assertEqual(self.run_collection()['status'], 'READY')
+        self.activate_masked()
+        masked_jdbc = self.host.jdbc.read_bytes()
+        with self.host.jdbc.open('ab') as jdbc:
+            jdbc.write(b'other.setting=KEEP\n')
+        self.set_collection_profile()
+        run = self.run_collection()
+        self.assertEqual(run['status'], 'READY', run['log'])
+        self.assertEqual(run['steps']['database_restore'], 'SUCCESS')
+        self.assertEqual(self.s.runtime.get_current_environment()['database'], run['working_database'])
+        updated = self.host.jdbc.read_text()
+        self.assertIn(f'baseline.internal:5439/{run["working_database"]}?sslmode=require', updated)
+        self.assertIn('hibernate.connection.username=collection_app', updated)
+        self.assertIn('hibernate.connection.password=collection-fixture', updated)
+        self.assertIn('other.setting=KEEP', updated)
+        self.assertNotIn(PRIVATE_HOST, updated)
+        self.assertNotIn('collection-fixture', json.dumps(run))
+        backup = VersionSwitchService(self.settings).history.directory(run['run_id']) / 'backup/jdbc.original'
+        self.assertEqual(backup.read_bytes(), masked_jdbc + b'other.setting=KEEP\n')
+
+    def test_missing_or_invalid_collection_profile_cannot_touch_masked_environment(self):
+        self.activate_masked()
+        masked_jdbc = self.host.jdbc.read_bytes()
+        self.host.events.clear()
+        missing = self.run_collection(omit_source_mode=True)
+        self.assertEqual(missing['error']['code'], 'COLLECTION_JDBC_PROFILE_REQUIRED')
+        path = self.set_collection_profile()
+        save_json(path, {'url': 'not-jdbc', 'username': 'collection_app', 'password': 'collection-fixture'})
+        invalid = self.run_collection()
+        self.assertEqual(invalid['error']['code'], 'COLLECTION_JDBC_PROFILE_INVALID')
+        self.assertEqual(self.host.events, [])
+        self.assertEqual(self.host.jdbc.read_bytes(), masked_jdbc)
+        self.assertEqual(self.s.runtime.get_current_environment()['operation_mode'], 'masked_dump')
+        service, payload = self.collection_switch()
+        old_check = self.host.check()
+        del old_check['collection_jdbc_profile_supported']
+        with patch.object(self.host, 'check', return_value=old_check), self.assertRaises(EnvironmentError) as caught:
+            service.validate(payload)
+        self.assertEqual(caught.exception.code, 'COLLECTION_JDBC_HOST_UPDATE_REQUIRED')
+
+    def test_failed_collection_health_restores_masked_jdbc_and_runtime(self):
+        self.activate_masked()
+        self.set_collection_profile()
+        masked_jdbc = self.host.jdbc.read_bytes()
+        current = self.s.runtime.get_current_environment()
+        self.host.fail_health = True
+        run = self.run_collection()
+        self.assertEqual((run['failed_step'], run['rollback_status']), ('health_check', 'SUCCESS'))
+        self.assertEqual(self.host.jdbc.read_bytes(), masked_jdbc)
+        self.assertEqual(self.s.runtime.get_current_environment(), current)
+
+    def test_failed_manual_masked_rollback_marks_shared_runtime_unknown(self):
+        previous = self.run_collection()
+        self.assertEqual(previous['status'], 'READY')
+        self.activate_masked()
+        with patch.object(self.host, 'health', side_effect=RunnerError('APPLICATION_HEALTH_FAILED')):
+            job, lock = self.s.begin('rollback', {'environment_id': ENV_ID}, 'qa')
+            self.s.execute(job, lock)
+        self.assertEqual(self.s.get_job(job['run_id'])['status'], 'FAILED')
+        self.assertEqual(self.s.get_environment(ENV_ID)['status'], 'UNCERTAIN')
+        current = self.s.runtime.get_current_environment()
+        self.assertEqual((current['status'], current['attempt_run_id']), ('UNKNOWN', job['run_id']))
+        service, payload = self.collection_switch()
+        with self.assertRaises(EnvironmentError) as caught:
+            service.begin(payload, 'qa')
+        self.assertEqual(caught.exception.code, 'PREVIOUS_SWITCH_UNCERTAIN')
+
+    def test_manual_masked_rollback_restores_collection_runtime_and_jdbc(self):
+        previous = self.run_collection()
+        self.assertEqual(previous['status'], 'READY')
+        collection_jdbc = self.host.jdbc.read_bytes()
+        self.activate_masked()
+        job, lock = self.s.begin('rollback', {'environment_id': ENV_ID}, 'qa')
+        self.s.execute(job, lock)
+        self.assertEqual(self.s.get_job(job['run_id'])['status'], 'SUCCESS')
+        self.assertEqual(self.s.get_environment(ENV_ID)['status'], 'READY')
+        current = self.s.runtime.get_current_environment()
+        self.assertEqual((current['status'], current['run_id']), ('RUNNING', previous['run_id']))
+        self.assertEqual(self.host.jdbc.read_bytes(), collection_jdbc)
+
     def test_upload_is_streamed_header_checked_limited_and_not_using_input_path(self):
         with self.assertRaises(EnvironmentError):
             self.s.import_dump(io.BytesIO(b'not postgres'), 'input.dump', 'Demo', 'qa')
@@ -458,10 +584,15 @@ class MaskedServiceCase(EnvironmentTestCase):
         self.assertNotIn('original/customer', result)
         with self.assertRaises(RunnerError):
             demo_jdbc('hibernate.connection.url=jdbc:postgresql://old/db\n', self.config['jdbc'], 1, 'db', 'secret')
-        xml = '<Context><!--keep--><Resource name="jdbc/ConTrack" url="old" username="u" password="p"/><Resource name="other" url="KEEP"/></Context>'
-        changed = demo_jdbc(xml, {'format': 'xml_resource', 'resource_name': 'jdbc/ConTrack'}, 54321, 'ct_md_demo', 'new-secret')
+        xml = """<Context><!--keep--><Resource name="jdbc/ConTrack" description='keep username="u"' url="old" username="u" password="p"/><Resource name="other" url="KEEP"/></Context>"""
+        changed = demo_jdbc(xml, {'format': 'xml_resource', 'resource_name': 'jdbc/ConTrack'}, 54321, 'ct_md_demo', 'new&"secret')
         self.assertIn('<!--keep-->', changed)
-        self.assertEqual(ET.fromstring(changed).findall('Resource')[1].get('url'), 'KEEP')
+        selected, other = ET.fromstring(changed).findall('Resource')
+        self.assertIn('127.0.0.1:54321/ct_md_demo', selected.attrib['url'])
+        self.assertEqual(selected.attrib['username'], 'contrack_demo')
+        self.assertEqual(selected.attrib['password'], 'new&"secret')
+        self.assertEqual(selected.attrib['description'], 'keep username="u"')
+        self.assertEqual(other.attrib['url'], 'KEEP')
         private = demo_jdbc(original, self.config['jdbc'], 5432, 'ct_md_demo', 'new-secret', host=PRIVATE_HOST)
         self.assertIn(PRIVATE_HOST + ':5432/ct_md_demo', private)
         with self.assertRaises(RunnerError):

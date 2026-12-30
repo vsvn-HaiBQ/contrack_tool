@@ -104,6 +104,7 @@ nano /home/vsvndev/Contrack-Recreate/config/host-switch.json
 | `jdbc.file` | Server hiện tại: `runtime/server/conf/universal/application.properties` |
 | `jdbc.property` | Server hiện tại: `hibernate.connection.url` khi `format: properties` |
 | `jdbc.resource_name` | Chỉ dùng khi chọn XML Resource, không dùng với cấu hình properties hiện tại |
+| `collection_jdbc_profile_file` | File JSON JDBC riêng của Collection. Chỉ bắt buộc khi chuyển từ môi trường Masked DB đang chạy về Collection. |
 | `schema_version_query` | Tùy chọn: SELECT schema thật; bỏ hoặc để `""` để chỉ đối chiếu manifest |
 | `start_command` | Mặc định `['/bin/bash', './startup.sh']` trong JSON phải dùng dấu nháy kép |
 | `stop_command` | Mặc định `['/bin/bash', './shutdown.sh']` |
@@ -114,6 +115,22 @@ nano /home/vsvndev/Contrack-Recreate/config/host-switch.json
 Runner chạy lệnh trong `runtime/server/bin`. Server hiện tại dùng `startup.sh` và `shutdown.sh`. Nếu tên script khác, sửa đúng tên trong JSON. Script start phải chạy nền Tomcat và trả về. `jdbc.file` trong mẫu chỉ là ví dụ: thư mục `conf/Catalina/localhost` trống không đồng nghĩa ứng dụng đang dùng `app.xml`; phải tìm cấu hình DB thật thay vì tạo file giả để vượt kiểm tra.
 
 Server đã xác nhận key URL `hibernate.connection.url` nằm tại `runtime/server/conf/universal/application.properties` bên ngoài WAR. Mẫu dùng file này với `format: properties`, `property: hibernate.connection.url`. File `webapps/app##5.2.0.20/WEB-INF/classes/application.properties` là bản bên trong WAR; không sửa trực tiếp bản đó. Các dòng `hibernate.dialect`, `hibernate.connection.driver_class`, `hibernate.hbm2ddl.auto` không phải URL kết nối và được giữ nguyên. URL hiện có cần chứa địa chỉ/port thật trỏ tới PostgreSQL ứng dụng; runner giữ nguyên endpoint và chỉ thay tên DB.
+
+### Chuyển từ Masked DB về Collection
+
+Nếu hiện tại đang chạy DB masking, **không lấy URL và tài khoản từ JDBC đang chạy để làm cấu hình Collection**. Quản trị viên đặt `collection_jdbc_profile_file` trong `host-switch.json` thành đường dẫn tuyệt đối đến một file JSON riêng trên Linux host. File lưu bên ngoài thư mục được backend phục vụ, không commit vào Git, không dùng symlink, có quyền `0600` và đọc được bởi user SSH runner. Dùng cấu hình Collection đã xác nhận trước khi kích hoạt DB masking:
+
+```json
+{
+  "url": "jdbc:postgresql://127.0.0.1:5439/collection_db?sslmode=disable",
+  "username": "collection_app",
+  "password": "<mật khẩu tài khoản ứng dụng Collection>"
+}
+```
+
+URL phải trỏ đến chính PostgreSQL mà tool restore baseline cho Collection; dùng host, port và tùy chọn kết nối thật của hệ thống, không lấy nguyên giá trị mẫu. Tool giữ URL (ngoại trừ tên DB), username và password của profile, chỉ đổi tên DB thành DB mới restore. Với JDBC properties, mặc định dùng các key `.username` và `.password` cùng tiền tố với key `.url`; cấu hình `jdbc.user_property` và `jdbc.password_property` nếu dùng tên khác. Với XML, Resource phải có đủ thuộc tính `url`, `username`, `password`. Những cấu hình JDBC khác không đổi.
+
+Nếu profile thiếu, không đọc được hoặc không áp dụng được vào file JDBC, lần switch dừng trước khi tạo DB và dừng Tomcat; môi trường Masked DB được giữ nguyên. Nếu bản Collection mới không qua health check, runner thử khôi phục JDBC/WAR của môi trường trước đó. Luồng Collection → Collection không cần file profile. Cập nhật backend và host helpers đồng bộ trước khi sử dụng luồng chuyển trực tiếp.
 
 Nếu webapps có bản cùng context như `app##5.2.0.20` hoặc `app##5.2.0.20.war`, runner liệt kê chúng trong preview. Sau khi stop Tomcat, các mục này được rename vào `runs/<run_id>/backup/parallel-webapps` để `app.war` được chọn phục vụ request. Các context khác được giữ nguyên. Rollback khôi phục cả các bản parallel này. Danh sách được kiểm tra lại để phát hiện thay đổi giữa validate/execute. Nếu có descriptor `conf/Catalina/localhost/app##*.xml`, runner dừng trước khi tạo DB để quản trị viên kiểm tra mapping; không tự sửa descriptor.
 

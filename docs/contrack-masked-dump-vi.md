@@ -74,7 +74,7 @@ Giới hạn upload backend mặc định 10 GiB; có thể thêm `masked_dump_m
 4. Tool tạo SVN, file demo và cập nhật **DB tạm**: URI demo, revision SVN thực tế, `base_revision`, missing/invalid `file.created_at` trong scope. Timestamp hợp lệ giữ nguyên; không lấy `tree.created_at` thay thế. Các URL repository ngoài scope chuyển sang `unprepared.invalid` để không liên hệ repository khách hàng.
 5. Khi **Sẵn sàng**, bấm **Kích hoạt môi trường**. Tool sao lưu JDBC/WAR/exploded/parallel deployment và trạng thái trước, dừng Tomcat, chuyển DB/repository/WAR rồi kiểm tra HTTP và kết nối DB.
 6. Mở ConTrack client bằng tài khoản còn dùng được trong DB masking; thử đăng nhập, mở/refresh project, mở file. Nếu muốn parse/nhảy tới element, cần kiểm thử thêm với nội dung template và parsing rule tương ứng. Dùng working copy mới cho repository demo.
-7. **Quay lại môi trường trước** khôi phục JDBC/WAR và trạng thái trước activation. Chỉ cho rollback nếu môi trường này còn đang active và các file triển khai chưa bị thay ngoài luồng.
+7. **Quay lại môi trường trước** khôi phục JDBC/WAR và trạng thái trước activation. Chỉ cho rollback nếu môi trường này còn đang active và các file triển khai chưa bị thay ngoài luồng. Nếu rollback lỗi sau khi bắt đầu khôi phục, môi trường chung chuyển `UNKNOWN` và cả hai tab chặn kích hoạt/switch tiếp cho đến khi kiểm tra deployment và backup. Để chuyển trực tiếp sang baseline của Collection, cấu hình [JDBC riêng của Collection](contrack-version-switch.md#chuyển-từ-masked-db-về-collection).
 
 ## Cách lưu và cách ly
 

@@ -10,19 +10,18 @@ import re
 import shutil
 from types import SimpleNamespace
 from urllib.parse import urlsplit
-import xml.etree.ElementTree as ET
 import errno
 import subprocess
 import ipaddress
 
 if __package__:
-    from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
+    from .host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, replace_jdbc_connection, save_json, sha256, stamp
     from .masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
     from .masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, repository_demo_account, scope_key
     from .sample_profile import literal, qi
     from .sample_runner import SampleRunner
 else:
-    from host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, save_json, sha256, stamp
+    from host_runner import RUN_ID, RunnerError, atomic, health_diagnostic, inside, replace_jdbc_connection, save_json, sha256, stamp
     from masked_database import ADMIN, APP_USER, MaskedDatabase, MaskedRestoreError
     from masked_repository import MaskedSVNError, SVNRepositories, digest, make_repository_plan, public_base, repository_compatible_version, repository_demo_account, scope_key
     from sample_profile import literal, qi
@@ -159,14 +158,6 @@ def capabilities(config):
             'max_files': value.get('max_files', 10000)}
 
 
-def _property(text, key, value):
-    pattern = re.compile(r'^(\s*' + re.escape(key) + r'\s*[=:]\s*)([^\r\n]*)(\r?)$', re.M)
-    found = list(pattern.finditer(text))
-    if len(found) != 1 or found[0][2].endswith('\\'):
-        raise RunnerError('MASKED_JDBC_UNSUPPORTED')
-    return pattern.sub(lambda m: m[1] + value + m[3], text, count=1)
-
-
 def demo_jdbc(original, jdbc, port, database, password, *, host='127.0.0.1'):
     """Keep unrelated configuration intact; replace credentials and URL as one staged file."""
     try:
@@ -176,42 +167,10 @@ def demo_jdbc(original, jdbc, port, database, password, *, host='127.0.0.1'):
     except (ValueError, TypeError) as exc:
         raise RunnerError('MASKED_DATABASE_ENDPOINT_INVALID') from exc
     url = f'jdbc:postgresql://{host}:{port}/{database}?ApplicationName=ConTrackDemo&sslmode=disable'
-    if jdbc['format'] == 'properties':
-        key = jdbc['property']
-        prefix = key[:-4] if key.endswith('.url') else ''
-        user = jdbc.get('user_property') or (prefix + '.username' if prefix else '')
-        secret = jdbc.get('password_property') or (prefix + '.password' if prefix else '')
-        if not user or not secret:
-            raise RunnerError('MASKED_JDBC_UNSUPPORTED')
-        for name, value in ((key, url), (user, APP_USER), (secret, password)):
-            original = _property(original, name, value)
-        return original
-    if jdbc['format'] == 'xml_resource':
-        root = ET.fromstring(original)
-        matches = [n for n in root.iter('Resource') if n.get('name') == jdbc['resource_name']]
-        if len(matches) != 1 or not all(k in matches[0].attrib for k in ('url', 'username', 'password')):
-            raise RunnerError('MASKED_JDBC_UNSUPPORTED')
-        node = matches[0]
-        node.set('url', url)
-        node.set('username', APP_USER)
-        node.set('password', password)
-        # Preserve the rest of the document, including comments and unrelated Resources.
-        from xml.sax.saxutils import quoteattr
-        tags = list(re.finditer(r'''<Resource\b(?:[^>"']|"[^"]*"|'[^']*')*>''', original))
-        selected = []
-        for tag in tags:
-            fragment = tag[0].rstrip()
-            item = ET.fromstring(fragment if fragment.endswith('/>') else fragment[:-1] + '/>')
-            if item.get('name') == jdbc['resource_name']:
-                selected.append(tag)
-        if len(selected) != 1:
-            raise RunnerError('MASKED_JDBC_UNSUPPORTED')
-        tag = selected[0]
-        content = tag[0]
-        for key, value in (('url', url), ('username', APP_USER), ('password', password)):
-            content = re.sub(r'''\b''' + key + r'''\s*=\s*(["'])(.*?)\1''', lambda _m: key + '=' + quoteattr(value), content, count=1, flags=re.S)
-        return original[:tag.start()] + content + original[tag.end():]
-    raise RunnerError('MASKED_JDBC_UNSUPPORTED')
+    try:
+        return replace_jdbc_connection(original, jdbc, url, APP_USER, password)
+    except RunnerError as exc:
+        raise RunnerError('MASKED_JDBC_UNSUPPORTED') from exc
 
 
 class MaskedRunner:
@@ -603,7 +562,14 @@ class MaskedRunner:
                         or sha256(self.h.jdbc) != environment.get('active_jdbc_sha256')
                         or not self.h.target.exists() or sha256(self.h.target) != environment.get('active_war_sha256')):
                     raise RunnerError('MASKED_ROLLBACK_UNAVAILABLE')
-                self.restore_previous(self.job(environment['activation_job_id']), log)
+                save_json(current, {'status': 'SWITCHING', 'operation_mode': 'masked_dump', 'attempt_run_id': directory.name})
+                try:
+                    self.restore_previous(self.job(environment['activation_job_id']), log)
+                except Exception:
+                    environment['status'] = 'UNCERTAIN'
+                    save_json(current, {'status': 'UNKNOWN', 'operation_mode': 'masked_dump', 'attempt_run_id': directory.name})
+                    log('rollback', 'FAILED. Inspect backups before retrying.')
+                    raise
                 environment.update(status='READY', rolled_back_at=stamp())
                 state['result'] = {'environment_id': environment['id'], 'status': 'READY'}
             else:
@@ -630,8 +596,6 @@ class MaskedRunner:
                     environment['latest_validation'] = {'status': 'FAILED', 'checked_at': stamp(), 'code': code}
                 elif request['action'] == 'analyze':
                     environment['status'] = 'FAILED'
-                elif request['action'] == 'rollback' and code != 'MASKED_ROLLBACK_UNAVAILABLE':
-                    environment['status'] = 'UNCERTAIN'
                 if request['action'] == 'activate':
                     environment['latest_validation'] = {'status': 'FAILED', 'checked_at': stamp(), 'code': code}
                 environment['last_error'] = state['error']
