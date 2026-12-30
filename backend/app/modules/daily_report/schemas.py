@@ -35,6 +35,8 @@ class SourceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     box_file_id: str = Field(default="", pattern=r"^\d*$", max_length=100)
     layout: Literal["auto", "mapped", "estimate"] = "auto"
+    include_defects: bool = True
+    include_test: bool = True
     sheets: list[SheetMapping] = Field(min_length=1, max_length=30)
     percent_scale: Literal["points", "fraction"] = "points"
     remain_is_effort: bool = True

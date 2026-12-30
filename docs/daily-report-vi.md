@@ -2,7 +2,7 @@
 
 Màn hình: mục **Daily Report** riêng trên thanh menu, hiển thị cho mọi role đã đăng nhập. Người có quyền biên tập mở `/daily-report`; các role còn lại được chuyển đến `/daily-report/published` để xem báo cáo đã chốt. Tất cả thao tác chạy qua API FastAPI hiện có tại `/api/daily-reports`; không yêu cầu Node server trên máy PM hoặc Redmine API key. Dùng đăng nhập cookie, database và phân quyền của ConTrack.
 
-Phạm vi kiểm thử hiện tại: dùng **Nhập workbook** với file Excel người dùng cung cấp, chỉ đọc sheet **Estimate**, không cần cấu hình hoặc kết nối Box. Các sheet khác không tham gia báo cáo, kể cả khi có ánh xạ cũ. Ánh xạ cột mặc định bên dưới chỉ dành cho workbook mẫu; sẽ đối chiếu lại khi có file thực tế. Nếu cấu hình đã lưu còn tên sheet `Progress`, đổi thành `Estimate` trước khi nhập.
+Nguồn hiện tại: dùng **Nhập workbook** với file Excel người dùng cung cấp, đọc ticket từ **Estimate** và **Defect/Defects**; ghép tiến độ kiểm thử từ **Est_Test** vào các ticket này theo mã JP. Không cần kết nối Box khi nhập file. Các sheet khác không tham gia upload. Hai nguồn bổ sung được bật mặc định, đọc khi có trong file; có thể tắt từng nguồn trong **Cấu hình nguồn**. Workbook cũ chỉ có Estimate tiếp tục dùng được. Nếu cấu hình đã lưu còn tên sheet `Progress`, đổi thành `Estimate` trước khi nhập.
 
 Daily Report hỗ trợ **Tiếng Việt / 日本語** ở cả chế độ Chuẩn bị và Trình bày. Bấm nút ngôn ngữ ở đầu màn hình; trình duyệt ghi nhớ lựa chọn cho các lần mở sau. Nhãn thao tác, cấu hình, thông báo, cảnh báo và bảng tiến độ thay đổi theo ngôn ngữ. Hai cột biên tập VI/JP luôn hiển thị cùng nhau, với nhãn tương ứng từng ngôn ngữ.
 
@@ -11,6 +11,30 @@ Chuyển ngôn ngữ không gọi tác vụ nhập/phân tích, không sửa s�
 ## File Estimate thực tế đã cung cấp
 
 File `aaaaaaaaa.xlsx` được người dùng cung cấp để kiểm thử, có duy nhất sheet `estimate` viết thường. Bộ đọc chấp nhận `Estimate`/`estimate` và khoảng trắng quanh tên nếu chỉ có một sheet khớp. Không đổi tên hoặc ghi lại file gốc, không truy cập Box.
+
+## Bổ sung Defects và Est_Test
+
+Đã đối chiếu thêm workbook `Estimation Ver5.3.0 (1).xlsx` do người dùng cung cấp. **Defects** có cùng cấu trúc ba dòng tiêu đề và dòng ticket/task con với Estimate; hỗ trợ cả tên `Defect` và `Defects`, không phân biệt hoa/thường và khoảng trắng ngoài tên. Giữ nguyên thông tin ticket, ghi chú, trạng thái và số liệu nguồn; không cộng trùng dòng tổng với task con. Màn hình nguồn ghi rõ các sheet thực tế đã đọc.
+
+**Est_Test** dùng các cột:
+
+| Cột | Dữ liệu |
+| --- | --- |
+| B / C | Mã JP / tiêu đề tham khảo; giữ tiêu đề ticket gốc khi ghép |
+| D / I / L | Ước tính / Spent / ngân sách còn lại cho Study & Est của kiểm thử |
+| E / G / J / M | Ước tính / % / Spent / công sức còn lại cho Checklist |
+| F / H / K / N | Ước tính / % / Spent / công sức còn lại cho Execute, hiển thị là Run test |
+| O / P | Người phụ trách Checklist / Execute |
+
+Chỉ ghép khi **tất cả mã JP trong dòng** cùng trỏ tới đúng một ticket đã có trong Estimate/Defects. Không ghép theo tiêu đề hoặc vị trí dòng, không dùng Est_Test để tạo ticket mới hay gộp hai ticket khác nhau. Mã không khớp, liên kết nhiều ticket hoặc nhiều dòng Est_Test cho cùng ticket được cảnh báo để PM xác minh; không tự chọn hoặc cộng số liệu. Bỏ qua dòng tổng, nhóm và ô công thức của khung mẫu không có mã JP.
+
+Một dòng Est_Test khớp hợp lệ là nguồn chính cho tiến độ test của ticket: thêm Checklist và Run test; không cộng hoặc hiển thị thêm Test tổng của Estimate/Defects như một phần việc riêng. Các ô Test gốc vẫn giữ trong dữ liệu nguồn để đối chiếu. Dòng Est_Test thiếu số thì giữ thiếu, không lấy số cũ từ Estimate để điền hoặc coi Remain=0 mặc định là đã xong. Không lấy trung bình Checklist/Execute để tạo % test tổng. Study & Est kiểm thử giữ trong phần chi tiết công việc Est_Test, không cộng vào Study của phát triển.
+
+Chi tiết Est_Test được gắn làm công việc con bên trong ticket, để so %/Spent trước–hiện tại, ghi nhận thay đổi và hiển thị trong tab member. O/P dùng đúng người của từng công đoạn; phần kiểm thử không ghi người phụ trách được đưa vào nhóm Chưa có người phụ trách, không tự gán cho developer của ticket. Dấu `+` là cùng phụ trách; theo xác nhận của người dùng, `A => B` là bàn giao xong và hiện tại dùng B. Nếu ticket chỉ có dòng tổng phát triển, bổ sung công việc test vẫn giữ công việc của developer và không đếm tester hai lần.
+
+Hai công tắc `include_defects` và `include_test` được lưu trong JSON cấu hình nguồn; không cần migration database. Chúng áp dụng cho lần nhập Excel/lấy Box tiếp theo. Báo cáo cũ không tự có số liệu mới: **nhập lại workbook** để cập nhật bản nháp. Bản đã chốt và mốc ngày/tuần vẫn giữ nguyên; lần đầu thêm Est_Test chưa có dữ liệu test của kỳ trước thì hiện thiếu mốc so sánh.
+
+Kiểm tra nguồn thực tế chỉ đọc: đặt `DAILY_REPORT_MULTI_WORKBOOK` tới workbook đầy đủ rồi chạy `python -m unittest test_daily_report_sources` với `PYTHONPATH=backend;backend/tests`. Bộ test còn có workbook giả lập để kiểm tra ghép mã, duplicate/unmatched, %/Spent, phân công, upload thật và giữ nguyên bản chốt.
 
 Trong **Cấu hình nguồn → Cấu trúc dữ liệu**, mặc định **Tự nhận diện mẫu Estimate**. Mẫu được xác nhận bằng bộ tiêu đề Redmine / User Story / Task / Estimation / Progress cùng A3=VN, B3=JP; không đoán từ tên file. Chọn **Mẫu Estimate (ticket và công việc con)** để bắt buộc mẫu này hoặc **Ánh xạ cột thủ công** để dùng cấu hình bảng thông thường.
 
@@ -75,7 +99,7 @@ Dùng lại cấu hình OAuth dùng chung trong **Settings → Admin Settings �
 
 ## Ánh xạ Excel
 
-Trong chế độ **Ánh xạ cột thủ công**, mỗi sheet có tên, dòng tiêu đề và ánh xạ bằng **chữ cột** Excel. Dữ liệu bắt đầu ngay sau dòng tiêu đề. Bỏ trống trường không có. Có thể thêm nhiều sheet cho nguồn Box; upload hiện chỉ chọn Estimate. Chế độ tự nhận diện có adapter riêng cho mẫu thực tế mô tả ở trên; các bảng khác dùng ánh xạ đã lưu.
+Trong chế độ **Ánh xạ cột thủ công**, mỗi sheet có tên, dòng tiêu đề và ánh xạ bằng **chữ cột** Excel. Dữ liệu bắt đầu ngay sau dòng tiêu đề. Bỏ trống trường không có. Có thể thêm nhiều sheet cho nguồn Box; upload chọn Estimate và các sheet bổ sung được hỗ trợ ở trên. Defect/Defects cùng mẫu thực tế được tự nhận diện; Est_Test dùng adapter ghép tiến độ riêng, bật bằng công tắc và không cần thêm ánh xạ ticket. Các bảng khác dùng ánh xạ đã lưu ở nguồn Box.
 
 Workbook mẫu tải từ nút **Tải workbook mẫu** là bảng đơn giản dùng sheet `Estimate`, dòng tiêu đề 1 (khác adapter 3 dòng tiêu đề của file thực tế):
 

@@ -3,12 +3,17 @@ import re
 import unicodedata
 
 
+def current_assignee(value):
+    return re.split(r"=>|->|→", str(value or ""))[-1].strip() or None
+
+
 def assignees(value):
     names = {}
-    for part in re.split(r"[,;\n\r、]+", str(value or "")):
-        name = " ".join(unicodedata.normalize("NFC", part).split())
-        if name:
-            names.setdefault(name.casefold(), name)
+    for assignment in re.split(r"[,;\n\r、]+", str(value or "")):
+        for part in (current_assignee(assignment) or "").split("+"):
+            name = " ".join(unicodedata.normalize("NFC", part).split())
+            if name:
+                names.setdefault(name.casefold(), name)
     return list(names.values()) or [None]
 
 
@@ -35,12 +40,17 @@ def member_work(snapshot, baseline):
         old_tasks = {task["key"]: task for task in (old_ticket or {}).get("tasks", [])}
         # When child tasks exist, never count the ticket rollup as another task.
         tasks = ticket.get("tasks") or [ticket]
+        test_tasks = [task for task in tasks if task.get("source_kind") == "est_test"]
+        if test_tasks and len(test_tasks) == len(tasks):
+            tasks = [ticket, *tasks]  # Preserve the developer's parent-only work.
         for task in tasks:
             is_ticket = task is ticket
             old_task = old_ticket if is_ticket else old_tasks.get(task["key"])
             old_stages = {stage["key"]: stage for stage in (old_task or {}).get("stages", [])}
             groups = {}
             stages = list(task.get("stages", []))
+            if is_ticket and test_tasks:
+                stages = [stage for stage in stages if not stage["key"].startswith("Est_Test:")]
             if is_ticket and any(task.get(field) is not None for field in ("percent", "spent")):
                 stages.append({**task, "key": "__total", "name": "Tiến độ chung", "assignee": None})
             if not stages:
@@ -48,6 +58,8 @@ def member_work(snapshot, baseline):
             for stage in stages:
                 owner = stage.get("assignee") or task.get("assignee") or ticket.get("assignee")
                 source = "stage" if stage.get("assignee") else "task" if not is_ticket and task.get("assignee") else "ticket" if ticket.get("assignee") else "unassigned"
+                if stage.get("assignment_unassigned"):
+                    owner, source = None, "unassigned"
                 old = old_task if stage["key"] == "__total" else old_stages.get(stage["key"])
                 for name in assignees(owner):
                     member_key = name.casefold() if name else ""

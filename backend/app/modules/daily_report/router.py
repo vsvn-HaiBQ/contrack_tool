@@ -98,9 +98,10 @@ def upload(day: date, revision: int = Form(ge=0), file: UploadFile = File(...),
         estimate = [mapping for mapping in config.sheets if mapping.sheet.strip().casefold() == "estimate"]
         if not estimate:
             raise ValueError("Chưa có ánh xạ sheet Estimate. Mở Cấu hình nguồn để chọn đúng sheet và cột")
-        config = config.model_copy(update={"sheets": estimate})
+        config = config.model_copy(update={"sheets": [mapping for mapping in config.sheets
+            if mapping.sheet.strip().casefold() in {"estimate", "defect", "defects", "est_test"}]})
         return service.import_content(db, user.id, day, revision, content,
-                                      {"provider": "upload", "name": file.filename, "version": None, "sheet": "Estimate"}, config)
+                                      {"provider": "upload", "name": file.filename, "version": None}, config)
     except ValueError as exc:
         service.import_failure(db, user.id, day, str(exc))
         return service.serialize(db, user.id, day)

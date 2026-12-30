@@ -145,6 +145,8 @@ def import_content(db, user_id, day, revision, content, metadata, config):
     metadata = {**metadata, "sheets": snapshot.get("source_sheets", []), "layouts": snapshot.get("layouts", [])}
     if len(metadata["sheets"]) == 1:
         metadata["sheet"] = metadata["sheets"][0]
+    else:
+        metadata.pop("sheet", None)
     weekly = bool(row.draft.get("is_weekly"))
     latest = baseline(db, user_id, day)
     base = baseline(db, user_id, day, weekly=True) if weekly else latest

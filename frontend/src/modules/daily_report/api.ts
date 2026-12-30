@@ -69,6 +69,7 @@ export type FollowUp = {
 };
 export type SourceConfig = {
   layout: "auto" | "mapped" | "estimate";
+  include_defects: boolean; include_test: boolean;
   box_file_id: string; percent_scale: string; remain_is_effort: boolean; required_stages: string[];
   stage_names: Record<string, string>;
   sheets: { sheet: string; header_row: number; columns: Record<string, string>; stages: Record<string, Record<string, string>> }[];
@@ -77,7 +78,7 @@ export type Suggestion = {
   ticket_key: string; ticket_codes: string[]; recommend_pin: boolean; reason: string; evidence: string[];
   verify: string[]; summary_vi: string; summary_jp: string; next_step: string;
 };
-export type Source = { name?: string; fetched_at?: string; version?: string; provider?: string; sheet?: string; layouts?: string[] };
+export type Source = { name?: string; fetched_at?: string; version?: string; provider?: string; sheet?: string; sheets?: string[]; layouts?: string[] };
 export type ReviewRequest = { job_id: string; prompt?: string; schema?: unknown; timeout_seconds?: number };
 export type Report = {
   revision: number; published_at: string | null; last_error: string | null; codex_configured: boolean;

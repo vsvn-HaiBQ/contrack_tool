@@ -2,6 +2,15 @@ export type ReportLanguage = "vi" | "jp";
 
 // Source cells and PM/AI content stay unchanged. Only application messages use this dictionary.
 export const japanese: Record<string, string> = {
+  "Đọc ticket từ Estimate và Defect/Defects; ghép tiến độ Est_Test vào ticket tương ứng. Các sheet bổ sung được đọc khi có trong file và được bật trong cấu hình nguồn.": "EstimateとDefect/Defectsからチケットを読み込み、Est_Testの進捗を対応するチケットに統合します。追加シートはファイル内に存在し、データ設定で有効な場合に読み込みます。",
+  "Dùng nút Nhập workbook để thử bằng Excel; không cần kết nối Box.": "「Excelを読み込む」で確認できます。Box接続は不要です。",
+  "Thêm ticket từ Defect / Defects": "Defect / Defectsのチケットを追加",
+  "Ghép tiến độ từ Est_Test": "Est_Testの進捗を統合",
+  "Defect/Defects dùng cùng mẫu Estimate. Est_Test: B = mã JP; G/H = % Checklist/Execute; J/K = Spent; O/P = người phụ trách. Không tạo ticket riêng từ Est_Test.": "Defect/DefectsはEstimateと同じ形式です。Est_Test：B=JP番号、G/H=チェックリスト・実行の進捗率、J/K=実績工数、O/P=担当者。Est_Testから独立したチケットは作成しません。",
+  "Sheet Est_Test không khớp mẫu Checklist / Execute / Spent": "Est_TestがChecklist / Execute / Spent形式と一致しません",
+  "Est_Test chưa khớp duy nhất một ticket từ Estimate/Defects; không tạo ticket test riêng": "Est_Testの対応先をEstimate/Defectsの1チケットに特定できません。独立したテストチケットは作成しません",
+  "Nhiều dòng Est_Test cùng tham chiếu một ticket; cần xác minh trước khi lấy tiến độ test": "Est_Testの複数行が同じチケットを参照しています。テスト進捗の読み込み前に確認してください",
+  "Các sheet đã đọc:": "読み込みシート：",
   "Ticket JP": "JPチケット",
   "Mỗi member chỉ hiện tên một lần, bên cạnh là các ticket JP. Có thay đổi % hoặc logtime: In progress; không đổi: Pending. Mở Chi tiết để xem task con.": "担当者名は1回だけ表示し、担当するJPチケットを並べます。進捗率または実績工数に変化があれば「進行中」、変化がなければ「保留」です。「詳細」で子タスクを確認できます。",
   "Dùng kết nối Codex CLI hiện có trên Local Server. Model và Reasoning được kiểm tra trước khi chạy.": "Local Serverの既存Codex CLI接続を使用します。実行前にモデルとReasoningを確認します。",
@@ -327,6 +336,7 @@ export function translate(language: ReportLanguage, message: string): string {
     [/^Ticket ưu tiên chưa được PM duyệt \(bấm Duyệt toàn bộ\): (.+)$/, m => `優先チケットがPM未承認です。「すべて承認」を押してください：${m[1]}`],
     [/^Không tìm thấy sheet: (.+)$/, m => `シートが見つかりません：${m[1]}`],
     [/^Nhiều sheet cùng tên sau khi chuẩn hóa: (.+)$/, m => `正規化後に同名のシートが複数あります：${m[1]}`],
+    [/^Sheet (.+) không khớp mẫu Estimate\/Defects; cần cấu hình ánh xạ riêng$/, m => `${m[1]}がEstimate/Defects形式と一致しません。個別の列設定が必要です`],
     [/^Mã ticket không hợp lệ: (.+)$/, m => `チケット番号が不正です：${m[1]}`],
     [/^Cột (.+) nằm ngoài dữ liệu$/, m => `指定した列がデータ範囲外です：${m[1]}`],
     [/^Không đọc được (.+); cần kiểm tra giá trị và định dạng ô$/, m => `${translate(language, m[1])}を読み取れません。値とセル書式を確認してください`],

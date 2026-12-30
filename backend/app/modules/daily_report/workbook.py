@@ -16,6 +16,7 @@ from xml.etree.ElementTree import ParseError
 
 from .schemas import METRICS, SourceConfig, STAGES
 from .estimate import matches_layout, read_estimate
+from .test_progress import attach_test_progress, matches_test_layout, read_test_progress
 
 MAX_BYTES = 20 * 1024 * 1024
 
@@ -62,9 +63,19 @@ def read_workbook(content: bytes, config: SourceConfig, aliases: dict[str, str])
         cached = load_workbook(BytesIO(content), data_only=True, keep_links=False)
     except (BadZipFile, KeyError, OSError, InvalidFileException, ParseError) as exc:
         raise ValueError("Không đọc được workbook .xlsx/.xlsm") from exc
-    rows, errors, source_sheets, layouts = [], [], [], []
+    rows, errors, source_sheets, layouts, test_rows = [], [], [], [], []
     try:
-        for mapping in config.sheets:
+        mappings = [mapping for mapping in config.sheets if mapping.sheet.strip().casefold() != "est_test" and
+                    (config.include_defects or mapping.sheet.strip().casefold() not in {"defect", "defects"})]
+        automatic_defects = set()
+        if config.include_defects:
+            configured = {mapping.sheet.strip().casefold() for mapping in mappings}
+            for name in wb.sheetnames:
+                if name.strip().casefold() in {"defect", "defects"} and name.strip().casefold() not in configured:
+                    mappings.append(config.sheets[0].model_copy(update={"sheet": name}))
+                    automatic_defects.add(name)
+                    configured.add(name.strip().casefold())
+        for mapping in mappings:
             matches = [name for name in wb.sheetnames if name.strip().casefold() == mapping.sheet.strip().casefold()]
             if not matches:
                 raise ValueError(f"Không tìm thấy sheet: {mapping.sheet}")
@@ -75,12 +86,14 @@ def read_workbook(content: bytes, config: SourceConfig, aliases: dict[str, str])
             ws, values = wb[sheet_name], cached[sheet_name]
             if ws.max_row > 20000 or ws.max_column > 500:
                 raise ValueError("Sheet vượt giới hạn 20.000 dòng / 500 cột")
-            if config.layout != "mapped" and matches_layout(ws):
+            if (config.layout != "mapped" or sheet_name in automatic_defects) and matches_layout(ws):
                 parsed_rows, parsed_errors = read_estimate(ws, values, config, identifiers, issue)
                 rows.extend(parsed_rows)
                 errors.extend(parsed_errors)
                 layouts.append("estimate")
                 continue
+            if sheet_name in automatic_defects:
+                raise ValueError(f"Sheet {sheet_name} không khớp mẫu Estimate/Defects; cần cấu hình ánh xạ riêng")
             if config.layout == "estimate":
                 raise ValueError("Sheet Estimate không khớp mẫu Redmine / User Story / Task / Estimation / Progress")
             layouts.append("mapped")
@@ -155,6 +168,20 @@ def read_workbook(content: bytes, config: SourceConfig, aliases: dict[str, str])
                     else:
                         stage_values[name] = {key: fields.get(key) for key in METRICS}
                 rows.append({"ids": ids, "fields": fields, "stages": stage_values, "source": source, "raw": original})
+        if config.include_test:
+            names = [name for name in wb.sheetnames if name.strip().casefold() == "est_test"]
+            if len(names) > 1:
+                raise ValueError("Nhiều sheet cùng tên sau khi chuẩn hóa: Est_Test")
+            if names:
+                sheet = wb[names[0]]
+                if sheet.max_row > 20000 or sheet.max_column > 500:
+                    raise ValueError("Sheet vượt giới hạn 20.000 dòng / 500 cột")
+                if not matches_test_layout(sheet):
+                    raise ValueError("Sheet Est_Test không khớp mẫu Checklist / Execute / Spent")
+                test_rows, test_errors = read_test_progress(sheet, cached[names[0]], identifiers, issue)
+                errors.extend(test_errors)
+                source_sheets.append(names[0])
+                layouts.append("est_test")
     finally:
         wb.close()
         cached.close()
@@ -220,6 +247,7 @@ def read_workbook(content: bytes, config: SourceConfig, aliases: dict[str, str])
                                          "source": row["source"], **{k: None for k in METRICS}, **metrics,
                                          "assignee": metrics.get("assignee") or row["fields"].get("assignee")})
         tickets.append(ticket)
+    errors.extend(attach_test_progress(tickets, test_rows, config, issue))
     locations = {row["source"]: ticket["key"] for ticket in tickets for row in ticket["rows"]}
     for warning in errors:
         if warning.get("ticket_key") or "!" not in warning["source"]:
