@@ -33,26 +33,9 @@ if /i "%VERSION_ARG%"=="no-deploy" (
   set "VERSION_ARG="
 )
 
-if "%VERSION_ARG%"=="" (
-  echo.
-  echo Enter new version or bump type.
-  echo Examples: patch, minor, major, 0.2.0
-  echo Press Enter to rebuild the current version without changing package.json.
-  set /p "VERSION_ARG=Version [rebuild current]: "
-)
-
-set "REBUILD_ONLY=0"
-if "%VERSION_ARG%"=="" set "REBUILD_ONLY=1"
-
 echo.
 echo Contrack local server release
 echo =============================
-if "%REBUILD_ONLY%"=="1" (
-  echo Version argument: current version ^(rebuild only^)
-) else (
-  echo Version argument: %VERSION_ARG%
-)
-echo.
 
 where npm >nul 2>nul
 if errorlevel 1 (
@@ -60,16 +43,47 @@ if errorlevel 1 (
   goto failed
 )
 
-if "%REBUILD_ONLY%"=="1" (
-  echo Skipping package version update...
-) else (
-  echo Updating package version...
-  call npm version %VERSION_ARG% --no-git-tag-version
-  if errorlevel 1 goto failed
+set "CURRENT_VERSION="
+for /f "usebackq tokens=1-4" %%v in (`node -e "const v = require('./package.json').version; const m = /^(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?$/.exec(v); if (m) { const [major, minor, patch] = m.slice(1, 4).map(BigInt); const pre = Boolean(m[4]); console.log(v, [major, minor, pre ? patch : patch + 1n].join('.'), [major, pre && patch === 0n ? minor : minor + 1n, 0].join('.'), [pre && minor === 0n && patch === 0n ? major : major + 1n, 0, 0].join('.')); }"`) do (
+  set "CURRENT_VERSION=%%v"
+  set "PATCH_TARGET=%%w"
+  set "MINOR_TARGET=%%x"
+  set "MAJOR_TARGET=%%y"
+)
+if not defined CURRENT_VERSION (
+  echo ERROR: Could not read a valid package.json version.
+  goto failed
+)
+echo Current version: %CURRENT_VERSION%
+
+if not defined VERSION_ARG (
+  echo.
+  echo Choose a bump type or enter an explicit version:
+  echo   1. patch -^> %PATCH_TARGET%
+  echo   2. minor -^> %MINOR_TARGET%
+  echo   3. major -^> %MAJOR_TARGET%
+  echo Press Enter to rebuild the current version without changing package.json.
+  set /p "VERSION_ARG=Version [rebuild current]: "
 )
 
-for /f "usebackq delims=" %%v in (`node -p "require('./package.json').version"`) do set "NEW_VERSION=%%v"
-if "%NEW_VERSION%"=="" (
+if "!VERSION_ARG!"=="1" set "VERSION_ARG=patch"
+if "!VERSION_ARG!"=="2" set "VERSION_ARG=minor"
+if "!VERSION_ARG!"=="3" set "VERSION_ARG=major"
+
+echo.
+if not defined VERSION_ARG (
+  set "NEW_VERSION=%CURRENT_VERSION%"
+  echo Skipping package version update...
+) else (
+  echo Version argument: !VERSION_ARG!
+  echo Updating package version...
+  call npm version !VERSION_ARG! --no-git-tag-version
+  if errorlevel 1 goto failed
+  set "NEW_VERSION="
+  for /f "usebackq delims=" %%v in (`node -p "require('./package.json').version"`) do set "NEW_VERSION=%%v"
+)
+
+if not defined NEW_VERSION (
   echo ERROR: Could not read package.json version.
   goto failed
 )
@@ -121,6 +135,7 @@ echo   create-version.bat minor [--deploy^|--no-deploy]
 echo   create-version.bat major [--deploy^|--no-deploy]
 echo   create-version.bat 0.1.1 [--deploy^|--no-deploy]
 echo.
+echo The version prompt shows the current version and target versions for 1 ^(patch^), 2 ^(minor^), and 3 ^(major^).
 echo Press Enter at the version prompt to rebuild the current version without bumping it.
 echo.
 echo Examples:

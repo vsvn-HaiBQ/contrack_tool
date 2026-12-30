@@ -213,6 +213,8 @@ If the local Node server is offline, the header shows a Download action that fet
 
 Admin shortcut:
 
+On Windows, `create-version.bat` shows the current version and the target version for each choice: `1` (patch), `2` (minor), or `3` (major). You can also enter an explicit version or press Enter to rebuild without changing the version.
+
 ```bat
 create-version.bat patch
 create-version.bat 0.2.0 --deploy
