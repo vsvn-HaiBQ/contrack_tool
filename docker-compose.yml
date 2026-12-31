@@ -77,8 +77,6 @@ services:
     build:
       context: ./redmine-mcp
     profiles: ["mcp"]
-    environment:
-      REDMINE_MCP_ORIGIN: ${REDMINE_MCP_ORIGIN:-}
     ports:
       - "8010:8010"
     healthcheck:

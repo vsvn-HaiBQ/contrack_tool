@@ -1,11 +1,14 @@
 import logging
-import os
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.datastructures import Headers
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from service.tools import register_tools
 
@@ -27,26 +30,54 @@ headers. Never ask them to paste keys into chat or tool arguments.
 """
 
 
-def create_app(public_origin: str):
-    if not public_origin:
-        raise ValueError("Set REDMINE_MCP_ORIGIN to the internal HTTPS origin before starting Redmine MCP")
-    origin = urlsplit(public_origin)
-    if (
-        origin.scheme != "https" or not origin.hostname or origin.username or origin.password
-        or origin.path or origin.query or origin.fragment or public_origin != f"https://{origin.netloc}"
-    ):
-        raise ValueError("REDMINE_MCP_ORIGIN must be an HTTPS origin with no path or credentials")
+def allowed_host(value: str) -> bool:
+    if any(char in value for char in "/\\?#@%") or not value.isascii():
+        return False
+    try:
+        authority = urlsplit(f"//{value}")
+        host = authority.hostname
+        if not host or not value or any(char.isspace() for char in value):
+            return False
+        port = authority.port
+        canonical = f"[{host}]" if ":" in host else host
+        if value.lower() != (canonical if port is None else f"{canonical}:{port}"):
+            return False
+        if host == "localhost":
+            return True
+        address = ip_address(host)
+        return address.is_loopback or (
+            address.is_private and not address.is_unspecified and not address.is_reserved
+            and not address.is_multicast
+        )
+    except ValueError:
+        return False
 
+
+class NativeClientGuard:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            hosts = headers.getlist("host")
+            if len(hosts) != 1 or not allowed_host(hosts[0]):
+                await PlainTextResponse("Invalid Host header", status_code=421)(scope, receive, send)
+                return
+            if "origin" in headers:
+                await PlainTextResponse("Browser origins are not supported", status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def create_app():
     mcp = FastMCP(
         "ConTrack Redmine",
         instructions=INSTRUCTIONS,
         stateless_http=True,
         json_response=True,
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=[origin.netloc],
-            allowed_origins=[public_origin],
-        ),
+        # NativeClientGuard checks Host and Origin without a deployment-specific hostname.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     register_tools(mcp)
 
@@ -54,9 +85,11 @@ def create_app(public_origin: str):
     async def health(_request: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
 
-    return mcp.streamable_http_app()
+    app = mcp.streamable_http_app()
+    app.add_middleware(NativeClientGuard)
+    return app
 
 
 def app():
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    return create_app(os.environ["REDMINE_MCP_ORIGIN"])
+    return create_app()

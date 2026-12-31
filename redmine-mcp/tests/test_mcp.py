@@ -11,8 +11,8 @@ from service.tools import matches_jp_code
 
 class ServiceTest(unittest.TestCase):
     def setUp(self):
-        app = create_app("https://mcp.test")
-        self.client = self.enterContext(TestClient(app, base_url="https://mcp.test"))
+        app = create_app()
+        self.client = self.enterContext(TestClient(app, base_url="http://10.166.136.7:8010"))
         self.calls = []
         self.vn_titles = ["#7824: Example", "BUG_78240"]
         self.real_client = httpx.Client
@@ -86,6 +86,11 @@ class ServiceTest(unittest.TestCase):
         result = self.tool("get_issue", {"project": "jp", "issue_id": 7824}, None)
         self.assertTrue(result["isError"])
         self.assertEqual(self.calls, [])
+
+    def test_rejects_untrusted_hosts_and_browser_origins(self):
+        self.assertEqual(self.rpc("tools/list", who={"Host": "untrusted.test"}).status_code, 421)
+        self.assertEqual(self.rpc("tools/list", who={"Origin": "http://untrusted.test"}).status_code, 403)
+        self.assertEqual(self.rpc("tools/list", who={"Host": "localhost:8010"}).status_code, 200)
 
     def test_initialize_and_list_all_tools(self):
         response = self.rpc("initialize", {

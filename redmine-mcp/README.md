@@ -37,9 +37,9 @@ Mở **MCP: Open User Configuration** và thêm cấu hình dưới đây. Thay 
 
 ## Dành cho quản trị viên
 
-1. Thêm `REDMINE_MCP_ORIGIN=https://redmine-mcp.example.internal` vào `.env` ở thư mục gốc CT Tool. Thay bằng origin HTTPS thực tế, không kèm `/mcp` hoặc dấu `/` cuối.
-2. Từ thư mục gốc, chạy `docker compose up -d --build redmine-mcp`. Để chạy cùng toàn bộ CT Tool, dùng `docker compose --profile mcp up -d --build`.
-3. Cấu hình reverse proxy HTTPS chuyển `/mcp` tới `http://127.0.0.1:8010/mcp`, giữ nguyên `Host` và các header API key. Mapping `8010:8010` mở cổng trên mọi interface của máy chủ; dùng firewall để chặn truy cập trực tiếp từ bên ngoài vào cổng `8010`. Chỉ cho người dùng truy cập qua HTTPS nội bộ/LAN/VPN, và không ghi API key vào log.
+1. Từ thư mục gốc, chạy `docker compose up -d --build redmine-mcp`. Để chạy cùng toàn bộ CT Tool, dùng `docker compose --profile mcp up -d --build`. Không cần khai báo origin trong `.env`.
+2. Kiểm tra `http://<IP-nội-bộ>:8010/healthz` hoặc kết nối thử `http://<IP-nội-bộ>:8010/mcp` bằng MCP client, **không kèm API key**.
+3. Để dùng API key, cấu hình reverse proxy HTTPS chuyển `/mcp` tới `http://127.0.0.1:8010/mcp`, đặt upstream header `Host: localhost:8010` (Nginx: `proxy_set_header Host localhost:8010;`) và chuyển tiếp các header API key. Proxy phải chỉ phục vụ hostname nội bộ đã cấu hình; kết nối từ trình duyệt có `Origin` không được hỗ trợ. Mapping `8010:8010` mở cổng trên mọi interface: dùng firewall để giới hạn truy cập trực tiếp, không gửi khóa qua HTTP và không ghi khóa vào log.
 
 ## Tool và quy tắc
 
