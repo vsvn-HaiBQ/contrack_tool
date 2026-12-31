@@ -73,6 +73,14 @@ services:
     depends_on:
       - backend
 
+  redmine-mcp:
+    extends:
+      file: ./redmine-mcp/compose.yml
+      service: redmine-mcp
+    build:
+      context: ./redmine-mcp
+    profiles: ["mcp"]
+
 volumes:
   postgres_data:
   git_data:
