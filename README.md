@@ -69,7 +69,7 @@ docker compose up -d --build
 
 The backend image builds the frontend and local-server release artifacts inside Docker, then copies them into the Python runtime image. A clean Linux server does not need a pre-existing `build_output` directory before running Docker Compose.
 
-Redmine MCP runs alongside CT Tool via the optional `mcp` Compose profile. See [Redmine MCP deployment](redmine-mcp/DEPLOY.md) for configuration and startup.
+Redmine MCP runs alongside CT Tool via the optional `mcp` Compose profile. See [Redmine MCP setup](redmine-mcp/README.md#dành-cho-quản-trị-viên).
 
 The **ConTrack Rebuild** menu opens the page that imports a customer environment ZIP produced by a separate collection tool. Select a WAR and database baseline, import the ZIP, switch versions, then preview, build, validate and activate a sample database. Server/Database/Repository collection is outside this tool's workflow. See [customer ZIP and sample database workflow](docs/contrack-customer-zip-samples-vi.md).
 

@@ -37,7 +37,9 @@ Mở **MCP: Open User Configuration** và thêm cấu hình dưới đây. Thay 
 
 ## Dành cho quản trị viên
 
-Xem [triển khai service](./DEPLOY.md) để thiết lập Docker và HTTPS.
+1. Thêm `REDMINE_MCP_ORIGIN=https://redmine-mcp.example.internal` vào `.env` ở thư mục gốc CT Tool. Thay bằng origin HTTPS thực tế, không kèm `/mcp` hoặc dấu `/` cuối.
+2. Từ thư mục gốc, chạy `docker compose up -d --build redmine-mcp`. Để chạy cùng toàn bộ CT Tool, dùng `docker compose --profile mcp up -d --build`.
+3. Cấu hình reverse proxy HTTPS chuyển `/mcp` tới `http://127.0.0.1:8010/mcp`, giữ nguyên `Host` và các header API key. Mapping `8010:8010` mở cổng trên mọi interface của máy chủ; dùng firewall để chặn truy cập trực tiếp từ bên ngoài vào cổng `8010`. Chỉ cho người dùng truy cập qua HTTPS nội bộ/LAN/VPN, và không ghi API key vào log.
 
 ## Tool và quy tắc
 

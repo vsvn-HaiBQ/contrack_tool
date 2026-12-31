@@ -74,12 +74,18 @@ services:
       - backend
 
   redmine-mcp:
-    extends:
-      file: ./redmine-mcp/compose.yml
-      service: redmine-mcp
     build:
       context: ./redmine-mcp
     profiles: ["mcp"]
+    environment:
+      REDMINE_MCP_ORIGIN: ${REDMINE_MCP_ORIGIN:-}
+    ports:
+      - "8010:8010"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8010/healthz', timeout=3).close()"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
 
 volumes:
   postgres_data:
